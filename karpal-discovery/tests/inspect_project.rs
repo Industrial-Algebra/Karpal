@@ -241,17 +241,22 @@ fn karpal_discovery_lonis_deps_are_registry() {
     let deps = &crate_of(&snapshot, "karpal-discovery").dependencies;
     // Since Lonis 0.1.0 the lonis deps are crates.io registry deps (the
     // pre-0.1.0 git-pin era is preserved by the `git_source_is_classified`
-    // fixture test).
+    // fixture test). 0.2 is the typed-identity/verification/no-match
+    // release (ADR-0010); schema and core MUST move together — a split
+    // pin is the exact failure dependabot PR #173 produced.
     let lonis = deps.get("lonis-schema").expect("lonis-schema dep");
     assert!(lonis.optional);
     assert!(lonis.features.iter().any(|f| f == "derive"));
     match &lonis.source {
-        DepSource::Registry { version_req } => assert_eq!(version_req, "0.1"),
+        DepSource::Registry { version_req } => assert_eq!(version_req, "0.2"),
         other => panic!("lonis-schema source is {other:?}, expected Registry"),
     }
     let core = deps.get("lonis-core").expect("lonis-core dep");
     assert!(core.optional);
-    assert!(matches!(core.source, DepSource::Registry { .. }));
+    match &core.source {
+        DepSource::Registry { version_req } => assert_eq!(version_req, "0.2"),
+        other => panic!("lonis-core source is {other:?}, expected Registry"),
+    }
     // A plain registry dep for contrast.
     let syn = deps.get("syn").expect("syn dep");
     assert!(matches!(syn.source, DepSource::Registry { .. }));
