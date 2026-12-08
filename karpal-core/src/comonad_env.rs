@@ -9,7 +9,14 @@ use crate::hkt::EnvF;
 /// Laws:
 /// - `extract(local(wa, f)) == extract(wa)` (local doesn't change the focus)
 pub trait ComonadEnv<E>: Comonad {
+    /// Read the environment from the context.
+    ///
+    /// Returns the `E` that `wa` carries alongside its focus.
     fn ask<A>(wa: &Self::Of<A>) -> E;
+
+    /// Modify the environment with `f`, leaving the focus alone.
+    ///
+    /// Returns the context re-tagged with the transformed environment.
     fn local<A>(wa: Self::Of<A>, f: impl Fn(E) -> E) -> Self::Of<A>;
 }
 

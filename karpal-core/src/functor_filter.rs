@@ -14,8 +14,14 @@ use alloc::vec::Vec;
 /// - Identity: `filter_map(fa, Some) == fa`
 /// - Composition: `filter_map(filter_map(fa, f), g) == filter_map(fa, |a| f(a).and_then(g))`
 pub trait FunctorFilter: Functor {
+    /// Map with a partial function, dropping elements that produce `None`.
+    ///
+    /// Returns `Self::Of<B>` containing only the successful results.
     fn filter_map<A, B>(fa: Self::Of<A>, f: impl Fn(A) -> Option<B>) -> Self::Of<B>;
 
+    /// Keep only the elements satisfying `pred`.
+    ///
+    /// Returns the filtered structure, unchanged in element type.
     fn filter<A: Clone>(fa: Self::Of<A>, pred: impl Fn(&A) -> bool) -> Self::Of<A> {
         Self::filter_map(fa, |a| if pred(&a) { Some(a) } else { None })
     }
@@ -39,6 +45,8 @@ impl FunctorFilter for VecF {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(all(not(feature = "std"), feature = "alloc"))]
+    use alloc::vec;
 
     #[test]
     fn option_filter_map_some() {
@@ -58,6 +66,7 @@ mod tests {
         assert_eq!(OptionF::filter(Some(-1), |x| *x > 0), None);
     }
 
+    #[cfg(any(feature = "std", feature = "alloc"))]
     #[test]
     fn vec_filter_map() {
         let result = VecF::filter_map(
@@ -67,6 +76,7 @@ mod tests {
         assert_eq!(result, vec![2, 6]);
     }
 
+    #[cfg(any(feature = "std", feature = "alloc"))]
     #[test]
     fn vec_filter() {
         assert_eq!(VecF::filter(vec![1, -2, 3, -4], |x| *x > 0), vec![1, 3]);
@@ -97,12 +107,14 @@ mod law_tests {
             prop_assert_eq!(left, right);
         }
 
+        #[cfg(any(feature = "std", feature = "alloc"))]
         #[test]
         fn vec_identity(x in prop::collection::vec(any::<i32>(), 0..10)) {
             let result = VecF::filter_map(x.clone(), Some);
             prop_assert_eq!(result, x);
         }
 
+        #[cfg(any(feature = "std", feature = "alloc"))]
         #[test]
         fn vec_composition(x in prop::collection::vec(any::<i8>(), 0..10)) {
             let f = |a: i8| if a > 0 { Some(a) } else { None };

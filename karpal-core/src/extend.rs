@@ -13,12 +13,19 @@ use crate::hkt::{NonEmptyVec, NonEmptyVecF};
 /// "position" in the structure, producing `W<B>`.
 ///
 /// Laws:
-/// - Associativity: `extend(f, extend(g, w)) == extend(|w| f(&extend(g, w.clone())), w)`
+/// - Associativity: `extend(extend(w, g), f) == extend(w, |w| f(&extend(w.clone(), g)))`
 pub trait Extend: Functor {
+    /// Apply `f` to the whole context at every position in `wa`.
+    ///
+    /// Returns `Self::Of<B>`: `f` receives the full structure, not a bare
+    /// element.
     fn extend<A, B>(wa: Self::Of<A>, f: impl Fn(&Self::Of<A>) -> B) -> Self::Of<B>
     where
         A: Clone;
 
+    /// Replace every position with the whole context containing it.
+    ///
+    /// Returns `Self::Of<Self::Of<A>>`, the `extend` of the identity.
     fn duplicate<A>(wa: Self::Of<A>) -> Self::Of<Self::Of<A>>
     where
         A: Clone,
@@ -73,6 +80,8 @@ impl<E> Extend for EnvF<E> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(all(not(feature = "std"), feature = "alloc"))]
+    use alloc::{format, string::ToString, vec};
 
     #[test]
     fn identity_extend() {
@@ -98,6 +107,7 @@ mod tests {
         assert_eq!(result, None);
     }
 
+    #[cfg(any(feature = "std", feature = "alloc"))]
     #[test]
     fn nonemptyvec_extend() {
         let nev = NonEmptyVec::new(1, vec![2, 3]);
@@ -108,6 +118,7 @@ mod tests {
         assert_eq!(result, NonEmptyVec::new(6, vec![5, 3]));
     }
 
+    #[cfg(any(feature = "std", feature = "alloc"))]
     #[test]
     fn env_extend() {
         let result = EnvF::<&str>::extend(("hello", 42), |&(env, val)| format!("{}: {}", env, val));
@@ -126,6 +137,7 @@ mod tests {
         assert_eq!(result, Some(Some(42)));
     }
 
+    #[cfg(any(feature = "std", feature = "alloc"))]
     #[test]
     fn nonemptyvec_duplicate() {
         let nev = NonEmptyVec::new(1, vec![2, 3]);
@@ -142,6 +154,7 @@ mod law_tests {
     use super::*;
     use proptest::prelude::*;
 
+    #[cfg(any(feature = "std", feature = "alloc"))]
     fn nonemptyvec_strategy<T: core::fmt::Debug + Clone + 'static>(
         elem: impl Strategy<Value = T> + Clone + 'static,
     ) -> impl Strategy<Value = NonEmptyVec<T>> {
@@ -156,11 +169,12 @@ mod law_tests {
             let f = |opt: &Option<i16>| opt.map_or(0i16, |v| v.wrapping_add(1));
             let g = |opt: &Option<i16>| opt.map_or(0i16, |v| v.wrapping_mul(2));
 
-            let left = OptionF::extend(OptionF::extend(x.clone(), g), f);
-            let right = OptionF::extend(x, |w| f(&OptionF::extend(w.clone(), g)));
+            let left = OptionF::extend(OptionF::extend(x, g), f);
+            let right = OptionF::extend(x, |w| f(&OptionF::extend(*w, g)));
             prop_assert_eq!(left, right);
         }
 
+        #[cfg(any(feature = "std", feature = "alloc"))]
         #[test]
         fn nonemptyvec_associativity(w in nonemptyvec_strategy(any::<i8>())) {
             let f = |nev: &NonEmptyVec<i8>| nev.head.wrapping_add(1);
@@ -168,6 +182,32 @@ mod law_tests {
 
             let left = NonEmptyVecF::extend(NonEmptyVecF::extend(w.clone(), g), f);
             let right = NonEmptyVecF::extend(w, |w| f(&NonEmptyVecF::extend(w.clone(), g)));
+            prop_assert_eq!(left, right);
+        }
+
+        // Associativity for IdentityF.
+        // extend(f, extend(g, w)) == extend(|w| f(&extend(g, w.clone())), w)
+        #[test]
+        fn identity_associativity_law(x in any::<i32>(), k in any::<i32>()) {
+            let f = move |w: &i32| w.wrapping_add(k);
+            let g = |w: &i32| w.wrapping_mul(2);
+
+            let left = IdentityF::extend(IdentityF::extend(x, g), f);
+            let right = IdentityF::extend(x, |w: &i32| f(&IdentityF::extend(*w, g)));
+            prop_assert_eq!(left, right);
+        }
+
+        // Associativity for EnvF<i32>.
+        #[test]
+        fn env_associativity_law(e in any::<i32>(), a in any::<i32>(), k in any::<i32>()) {
+            let w = (e, a);
+            let f = move |w: &(i32, i32)| w.0.wrapping_add(w.1).wrapping_add(k);
+            let g = |w: &(i32, i32)| w.0.wrapping_mul(2).wrapping_sub(w.1);
+
+            let left = EnvF::<i32>::extend(EnvF::<i32>::extend(w, g), f);
+            let right = EnvF::<i32>::extend(w, |w: &(i32, i32)| {
+                f(&EnvF::<i32>::extend(*w, g))
+            });
             prop_assert_eq!(left, right);
         }
     }

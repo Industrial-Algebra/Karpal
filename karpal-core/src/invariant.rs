@@ -16,6 +16,14 @@ use alloc::vec::Vec;
 /// - Identity: `invmap(fa, id, id) == fa`
 /// - Composition: `invmap(fa, g1 . f1, f2 . g2) == invmap(invmap(fa, f1, f2), g1, g2)`
 pub trait Invariant: HKT {
+    /// Map with `f` forward and `g` backward between `A` and `B`.
+    ///
+    /// Returns `Self::Of<B>`. `g` is the backward-direction function;
+    /// the Invariant laws (identity and composition, see the trait docs)
+    /// do **not** require `g` to be an inverse of `f` — a covariant
+    /// instance may ignore `g` entirely, which is lawful. Round-tripping
+    /// holds only when the supplied `f` and `g` actually form an inverse
+    /// pair, and is not part of the contract.
     fn invmap<A, B>(fa: Self::Of<A>, f: impl Fn(A) -> B, g: impl Fn(B) -> A) -> Self::Of<B>;
 }
 
@@ -60,6 +68,8 @@ impl<E> Invariant for EnvF<E> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(all(not(feature = "std"), feature = "alloc"))]
+    use alloc::vec;
 
     #[test]
     fn option_invmap() {
@@ -79,6 +89,7 @@ mod tests {
         assert_eq!(result, Ok(6));
     }
 
+    #[cfg(any(feature = "std", feature = "alloc"))]
     #[test]
     fn vec_invmap() {
         let result = VecF::invmap(vec![1, 2, 3], |x| x * 2, |x| x / 2);
@@ -91,6 +102,7 @@ mod tests {
         assert_eq!(result, 43);
     }
 
+    #[cfg(any(feature = "std", feature = "alloc"))]
     #[test]
     fn nonemptyvec_invmap() {
         let nev = NonEmptyVec::new(1, vec![2, 3]);
@@ -131,12 +143,14 @@ mod law_tests {
             prop_assert_eq!(left, right);
         }
 
+        #[cfg(any(feature = "std", feature = "alloc"))]
         #[test]
         fn vec_identity(x in prop::collection::vec(any::<i32>(), 0..10)) {
             let result = VecF::invmap(x.clone(), |a| a, |a| a);
             prop_assert_eq!(result, x);
         }
 
+        #[cfg(any(feature = "std", feature = "alloc"))]
         #[test]
         fn vec_composition(x in prop::collection::vec(any::<i16>(), 0..10)) {
             let f1 = |a: i16| a.wrapping_add(1);

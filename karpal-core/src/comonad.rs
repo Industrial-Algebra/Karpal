@@ -16,6 +16,10 @@ use crate::hkt::{NonEmptyVec, NonEmptyVecF};
 /// - Right identity: `extend(w, |w| extract(w)) == w`
 /// - Associativity (inherited from Extend)
 pub trait Comonad: Extend {
+    /// Extract the focused value from the context.
+    ///
+    /// Returns the single `A` that `wa` surrounds; this operation must be
+    /// total for every `Self::Of<A>`.
     fn extract<A: Clone>(wa: &Self::Of<A>) -> A;
 }
 
@@ -53,6 +57,8 @@ impl<E> Comonad for EnvF<E> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(all(not(feature = "std"), feature = "alloc"))]
+    use alloc::vec;
 
     #[test]
     fn identity_extract() {
@@ -62,6 +68,7 @@ mod tests {
     // Note: OptionF::extract tests removed — OptionF is not a Comonad.
     // The previous implementation panicked on None, violating totality.
 
+    #[cfg(any(feature = "std", feature = "alloc"))]
     #[test]
     fn nonemptyvec_extract() {
         let nev = NonEmptyVec::new(1, vec![2, 3]);
@@ -79,6 +86,7 @@ mod law_tests {
     use super::*;
     use proptest::prelude::*;
 
+    #[cfg(any(feature = "std", feature = "alloc"))]
     fn nonemptyvec_strategy<T: core::fmt::Debug + Clone + 'static>(
         elem: impl Strategy<Value = T> + Clone + 'static,
     ) -> impl Strategy<Value = NonEmptyVec<T>> {
@@ -99,10 +107,11 @@ mod law_tests {
         // Right identity: extend(w, |w| extract(w)) == w
         #[test]
         fn identity_right_identity(x in any::<i32>()) {
-            let result = IdentityF::extend(x, |w| IdentityF::extract(w));
+            let result = IdentityF::extend(x, IdentityF::extract);
             prop_assert_eq!(result, x);
         }
 
+        #[cfg(any(feature = "std", feature = "alloc"))]
         #[test]
         fn nonemptyvec_left_identity(w in nonemptyvec_strategy(any::<i16>())) {
             let f = |nev: &NonEmptyVec<i16>| nev.head.wrapping_add(1);
@@ -111,9 +120,10 @@ mod law_tests {
             prop_assert_eq!(left, right);
         }
 
+        #[cfg(any(feature = "std", feature = "alloc"))]
         #[test]
         fn nonemptyvec_right_identity(w in nonemptyvec_strategy(any::<i16>())) {
-            let result = NonEmptyVecF::extend(w.clone(), |w| NonEmptyVecF::extract(w));
+            let result = NonEmptyVecF::extend(w.clone(), NonEmptyVecF::extract);
             prop_assert_eq!(result, w);
         }
 
@@ -129,8 +139,42 @@ mod law_tests {
         #[test]
         fn env_right_identity(e in any::<i8>(), a in any::<i16>()) {
             let w = (e, a);
-            let result = EnvF::<i8>::extend(w, |w| EnvF::<i8>::extract(w));
+            let result = EnvF::<i8>::extend(w, EnvF::<i8>::extract);
             prop_assert_eq!(result, (e, a));
+        }
+
+        // extend(w, extract) == w, for IdentityF.
+        #[test]
+        fn identity_left_identity_law(x in any::<i32>(), _k in any::<i32>()) {
+            let result = IdentityF::extend(x, IdentityF::extract);
+            prop_assert_eq!(result, x);
+        }
+
+        // extract(extend(w, f)) == f(&w), for IdentityF.
+        #[test]
+        fn identity_right_identity_law(x in any::<i32>(), k in any::<i32>()) {
+            let f = move |w: &i32| w.wrapping_add(k);
+            let left = IdentityF::extract(&IdentityF::extend(x, f));
+            let right = f(&x);
+            prop_assert_eq!(left, right);
+        }
+
+        // extend(w, extract) == w, for EnvF<i32>.
+        #[test]
+        fn env_left_identity_law(e in any::<i32>(), a in any::<i32>()) {
+            let w = (e, a);
+            let result = EnvF::<i32>::extend(w, |w: &(i32, i32)| EnvF::<i32>::extract(w));
+            prop_assert_eq!(result, w);
+        }
+
+        // extract(extend(w, f)) == f(&w), for EnvF<i32>.
+        #[test]
+        fn env_right_identity_law(e in any::<i32>(), a in any::<i32>(), k in any::<i32>()) {
+            let w = (e, a);
+            let f = move |w: &(i32, i32)| w.1.wrapping_add(k);
+            let left = EnvF::<i32>::extract(&EnvF::<i32>::extend(w, f));
+            let right = f(&w);
+            prop_assert_eq!(left, right);
         }
     }
 }

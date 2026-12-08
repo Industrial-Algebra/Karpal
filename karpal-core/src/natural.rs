@@ -10,6 +10,9 @@ use alloc::{vec, vec::Vec};
 /// Laws:
 /// - Naturality: `fmap_G(f, transform(fa)) == transform(fmap_F(f, fa))`
 pub trait NaturalTransformation<F: HKT, G: HKT> {
+    /// Map `F`'s value into `G` at the same element type.
+    ///
+    /// Returns `G::Of<A>`; the transformation must commute with `fmap`.
     fn transform<A>(fa: F::Of<A>) -> G::Of<A>;
 }
 
@@ -38,7 +41,7 @@ impl NaturalTransformation<crate::hkt::VecF, crate::hkt::OptionF> for VecHeadToO
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(feature = "std", feature = "alloc")))]
 mod tests {
     use super::*;
 
@@ -63,7 +66,7 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(feature = "std", feature = "alloc")))]
 mod law_tests {
     use super::*;
     use crate::functor::Functor;

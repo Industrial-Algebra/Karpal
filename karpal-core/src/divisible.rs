@@ -14,6 +14,10 @@ use alloc::boxed::Box;
 /// - Left identity: `divide(f, conquer(), fa) ≈ contramap(snd . f, fa)`
 /// - Right identity: `divide(f, fa, conquer()) ≈ contramap(fst . f, fa)`
 pub trait Divisible: Divide {
+    /// The identity for `divide`.
+    ///
+    /// Returns a consumer of any `A` that imposes no constraint — the
+    /// unit of the `divide` combination.
     fn conquer<A: 'static>() -> Self::Of<A>;
 }
 

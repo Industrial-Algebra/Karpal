@@ -15,6 +15,14 @@ use alloc::vec::Vec;
 /// - Associativity: `alt(alt(a, b), c) == alt(a, alt(b, c))`
 /// - Distributivity: `fmap(f, alt(a, b)) == alt(fmap(f, a), fmap(f, b))`
 pub trait Alt: Functor {
+    /// An associative alternative combination of two values.
+    ///
+    /// Instance-dependent: `OptionF` and `ResultF` are **left-biased**
+    /// (return `fa1` when it has a value, else `fa2`); `VecF` and
+    /// `NonEmptyVecF` **concatenate** (`VecF::alt(vec![1], vec![2]) ==
+    /// vec![1, 2]`). The laws every instance satisfies are associativity
+    /// and `fmap`-distributivity (see the trait docs), not a universal
+    /// selection rule.
     fn alt<A>(fa1: Self::Of<A>, fa2: Self::Of<A>) -> Self::Of<A>;
 }
 
@@ -53,6 +61,8 @@ impl Alt for crate::hkt::NonEmptyVecF {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(all(not(feature = "std"), feature = "alloc"))]
+    use alloc::vec;
 
     #[test]
     fn option_alt_some_some() {
@@ -75,6 +85,7 @@ mod tests {
         assert_eq!(ResultF::<&str>::alt(Ok(1), Ok(2)), Ok(1));
     }
 
+    #[cfg(any(feature = "std", feature = "alloc"))]
     #[test]
     fn vec_alt() {
         assert_eq!(VecF::alt(vec![1, 2], vec![3, 4]), vec![1, 2, 3, 4]);
@@ -112,6 +123,7 @@ mod law_tests {
             prop_assert_eq!(left, right);
         }
 
+        #[cfg(any(feature = "std", feature = "alloc"))]
         #[test]
         fn vec_associativity(
             a in prop::collection::vec(any::<i32>(), 0..5),

@@ -12,10 +12,43 @@ use alloc::vec::Vec;
 
 /// Traversable: a Functor + Foldable that can be traversed with an effect.
 ///
-/// Laws:
-/// - Identity: `traverse::<IdentityF, _, _, _, _>(fa, pure) == pure(fa)`
-///   (We test with OptionF as the effect.)
+/// # Laws
+///
+/// Written for `t : Traversable` with `traverse<G>(fa, f) : G<t::Of<B>>`
+/// for `f : A -> G<B>` and any `G : Applicative`. `G::fmap` / `G::pure`
+/// are the effect's own operations.
+///
+/// - **Identity:** `traverse::<G, _, _, _>(fa, G::pure) == G::pure(fa)`
+///   — traversing with the effect's own `pure` is wrapping the whole
+///   structure in `pure`. (Hand-verified on `VecF` with `G = OptionF`.)
+/// - **Composition** (composed effects): for `f : A -> G<B>` and
+///   `g : B -> H<C>`, let `G ∘ H` be the applicative composition of the
+///   two effects (`pure := G::pure ∘ H::pure`, `ap` applied layer by
+///   layer); then
+///   `traverse::<G ∘ H, _, _, _>(fa, |a| G::fmap(f(a), g))
+///     == G::fmap(traverse::<G, _, _, _>(fa, f), |tb| traverse::<H, _, _, _>(tb, g))`.
+///   Both sides have type `G<H<t::Of<C>>>`. (`ComposeF` in `compose.rs`
+///   is the type-level composition of two functors but implements only
+///   `Functor` — it has no `Applicative` instance — so the composed
+///   effect is written `G ∘ H`, not as `traverse::<ComposeF<G, H>, ...>`.)
+/// - **Naturality** (of the effect): for an applicative natural
+///   transformation `η : G -> H` (`η.or_else`-style: `η(G::pure(a)) == H::pure(a)`
+///   and `η(G::ap(gf, ga)) == H::ap(η(gf), η(ga))`),
+///   `η(traverse::<G, _, _, _>(fa, f)) == traverse::<H, _, _, _>(fa, |a| η(f(a)))`.
+///   Both sides have type `H<t::Of<B>>`.
+///
+/// These are stated in mathematical notation because the composed effect
+/// above, and applicative natural transformations, are not expressible as
+/// `impl Trait` arguments of `traverse` itself.
+/// The identity law is the one directly expressible and tested; the
+/// other two are **not yet witnessed by property tests** — see the
+/// audit law inventory.
 pub trait Traversable: Functor + Foldable {
+    /// Traverse `fa`, applying the effectful `f` to each element and
+    /// sequencing the results.
+    ///
+    /// Returns `Self::Of<B>` wrapped in the effect `G`: every effect from
+    /// `f` runs (left to right), and the structure is rebuilt inside `G`.
     fn traverse<G, A, B, F>(fa: Self::Of<A>, f: F) -> G::Of<Self::Of<B>>
     where
         G: Applicative,
@@ -79,6 +112,8 @@ impl Traversable for VecF {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(all(not(feature = "std"), feature = "alloc"))]
+    use alloc::vec;
 
     #[test]
     fn option_traverse_some() {
@@ -110,12 +145,14 @@ mod tests {
         assert_eq!(result, Some(Err("bad")));
     }
 
+    #[cfg(any(feature = "std", feature = "alloc"))]
     #[test]
     fn vec_traverse_all_some() {
         let result = VecF::traverse::<OptionF, _, _, _>(vec![1, 2, 3], |x| Some(x * 2));
         assert_eq!(result, Some(vec![2, 4, 6]));
     }
 
+    #[cfg(any(feature = "std", feature = "alloc"))]
     #[test]
     fn vec_traverse_one_none() {
         let result = VecF::traverse::<OptionF, _, _, _>(vec![1, 2, 3], |x| {
@@ -124,6 +161,7 @@ mod tests {
         assert_eq!(result, None);
     }
 
+    #[cfg(any(feature = "std", feature = "alloc"))]
     #[test]
     fn vec_traverse_empty() {
         let result = VecF::traverse::<OptionF, i32, i32, _>(vec![], |x| Some(x * 2));
@@ -144,6 +182,7 @@ mod law_tests {
             prop_assert_eq!(result, Some(x));
         }
 
+        #[cfg(any(feature = "std", feature = "alloc"))]
         #[test]
         fn vec_identity(x in prop::collection::vec(any::<i32>(), 0..10)) {
             let result = VecF::traverse::<OptionF, _, _, _>(x.clone(), Some);

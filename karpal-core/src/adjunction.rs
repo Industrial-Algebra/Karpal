@@ -29,6 +29,11 @@ use std::rc::Rc;
 /// - `counit(F::fmap(fa, unit)) == fa` for all fa: `F::Of<A>`
 /// - `U::fmap(unit(a), counit) == a` for all a: `U::Of<A>`
 ///
+/// Naturality — for `f: A -> B` and `g: B -> C`, with `fmap` taken over
+/// the composed functor `U . F` respectively `F . U`:
+/// - `fmap(unit(a), f) == unit(f(a))`
+/// - `counit(fmap(fub, g)) == g(counit(fub))`
+///
 /// Every adjunction F ⊣ U gives rise to:
 /// - A monad on `U . F` (via `unit` as pure, derived join)
 /// - A comonad on `F . U` (via `counit` as extract, derived duplicate)
@@ -434,6 +439,19 @@ impl<R: 'static> crate::contravariant::Contravariant for ContF<R> {
 /// The primary instance is the self-adjunction `ContF<R> ⊣ ContF<R>`,
 /// where `unit(a) = |k| k(a)` and `counit(b) = |k| k(b)` are the same operation.
 /// This gives rise to the continuation monad `(A -> R) -> R`.
+///
+/// # Laws
+///
+/// With `contramap` taken over the contravariant `G` respectively `F`:
+///
+/// - **Left triangle:** `contramap(unit(gb), counit) == gb` for all
+///   gb: `G::Of<B>`
+/// - **Right triangle:** `contramap(counit(fa), unit) == fa` for all
+///   fa: `F::Of<A>`
+/// - **Naturality of `unit`:** `fmap(unit(a), f) == unit(f(a))` for
+///   `f: A -> B` (`G . F` is covariant, so `fmap` here is covariant)
+/// - **Naturality of `counit`:** `fmap(counit(b), g) == counit(g(b))` for
+///   `g: B -> C`
 #[cfg(any(feature = "std", feature = "alloc"))]
 pub trait ContravariantAdjunction<F: HKT, G: HKT> {
     /// unit: A -> G(F(A))
@@ -584,6 +602,26 @@ pub trait ProfunctorFunctor {
 /// The primary instance is the identity adjunction `Id ⊣ Id`.
 /// Non-trivial instances (e.g., `Pastro ⊣ Tambara`) require profunctor
 /// transformer types.
+///
+/// # Laws
+///
+/// Stated in mathematical notation: `F`, `U` are the transformer
+/// functors (profunctor-valued), `η : Id -> U ∘ F` the unit and
+/// `ε : F ∘ U -> Id` the counit, and `F(h)` / `U(h)` denote the functor
+/// actions on a morphism. `ProfunctorFunctor` currently exposes only
+/// `Applied`, not the morphism action, so these identities cannot be
+/// written as `impl Trait` arguments here; they are the obligations an
+/// instance must satisfy.
+///
+/// - **Triangle (left):** `ε_(F P) ∘ F(η_P) == id_(F P)` for every `P`.
+/// - **Triangle (right):** `U(ε_Q) ∘ η_(U Q) == id_(U Q)` for every `Q`.
+/// - **Naturality of `η`:** `U(F(h)) ∘ η_P == η_Q ∘ h` for `h : P -> Q`.
+/// - **Naturality of `ε`:** `ε_Q ∘ F(U(h)) == h ∘ ε_P` for `h : P -> Q`.
+///
+/// For the only current instance (`F = U = Id`, `ProfunctorIdentityAdj`),
+/// all functor actions are identities and the two triangles collapse to
+/// `counit(unit(pab)) == pab` — a real constraint (it rules out a
+/// non-inverse pair), but the specialization, not the general schema.
 pub trait ProfunctorAdjunction<F: ProfunctorFunctor, U: ProfunctorFunctor> {
     /// unit: P<A,B> -> U(F(P))<A,B>
     fn unit<P: HKT2, A: 'static, B: 'static>(
@@ -685,6 +723,8 @@ mod tests {
     #[cfg(any(feature = "std", feature = "alloc"))]
     mod curry_adj_tests {
         use super::*;
+        #[cfg(all(not(feature = "std"), feature = "alloc"))]
+        use alloc::{format, string::String, string::ToString};
 
         #[test]
         fn curry_adj_unit() {
@@ -1053,6 +1093,8 @@ mod law_tests {
     #[cfg(any(feature = "std", feature = "alloc"))]
     mod contravariant_adj_tests {
         use super::*;
+        #[cfg(all(not(feature = "std"), feature = "alloc"))]
+        use alloc::{format, string::String};
 
         #[test]
         fn cont_adj_unit() {
@@ -1141,13 +1183,15 @@ mod law_tests {
     #[cfg(any(feature = "std", feature = "alloc"))]
     mod contravariant_adj_law_tests {
         use super::*;
-        use proptest::prelude::*;
+
+        // Continuation function used by the continuation-monad law tests.
+        type ContFn<A, B> = Box<dyn Fn(Box<dyn Fn(A) -> B>) -> B>;
 
         proptest! {
             // Continuation monad left identity: chain(pure(a), f) == f(a)
             #[test]
             fn cont_monad_left_identity(a in -100i32..100) {
-                let f = |x: i32| -> Box<dyn Fn(Box<dyn Fn(i32) -> i32>) -> i32> {
+                let f = |x: i32| -> ContFn<i32, i32> {
                     cont_pure(x.wrapping_add(1))
                 };
                 let chained = cont_chain(cont_pure(a), f);
@@ -1208,7 +1252,10 @@ mod law_tests {
     mod profunctor_adj_tests {
         use super::*;
         use crate::hkt::TupleF;
+        #[cfg(all(not(feature = "std"), feature = "alloc"))]
+        use alloc::{string::String, string::ToString};
 
+        #[cfg(any(feature = "std", feature = "alloc"))]
         #[test]
         fn profunctor_identity_adj_unit() {
             let val: (i32, String) = (42, "hello".to_string());
@@ -1216,6 +1263,7 @@ mod law_tests {
             assert_eq!(result, val);
         }
 
+        #[cfg(any(feature = "std", feature = "alloc"))]
         #[test]
         fn profunctor_identity_adj_counit() {
             let val: (i32, String) = (42, "hello".to_string());
@@ -1240,7 +1288,6 @@ mod law_tests {
     mod profunctor_adj_law_tests {
         use super::*;
         use crate::hkt::TupleF;
-        use proptest::prelude::*;
 
         proptest! {
             // unit;counit == id (triangle identity)

@@ -14,6 +14,10 @@ use alloc::boxed::Box;
 /// - Associativity: `choose(f, choose(g, a, b), c) == choose(h, a, choose(i, b, c))`
 ///   (where f/g/h/i are appropriate splitting functions)
 pub trait Decide: Contravariant {
+    /// Split `C` with `f` and consult the matching side.
+    ///
+    /// Returns a consumer of `C` that dispatches to `fa` on `Ok` and to
+    /// `fb` on `Err`.
     fn choose<A: 'static, B: 'static, C: 'static>(
         f: impl Fn(C) -> Result<A, B> + 'static,
         fa: Self::Of<A>,
@@ -37,6 +41,8 @@ impl Decide for PredicateF {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(all(not(feature = "std"), feature = "alloc"))]
+    use alloc::{string::String, string::ToString};
 
     #[test]
     fn predicate_choose() {

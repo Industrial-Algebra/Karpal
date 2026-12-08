@@ -13,8 +13,14 @@ use alloc::vec::Vec;
 /// Laws:
 /// - fold_map consistency: `fold_map(fa, f) == fold_right(fa, M::empty(), |a, acc| f(a).combine(acc))`
 pub trait Foldable: HKT {
+    /// Fold `fa` right-associatively, starting from `init`.
+    ///
+    /// Returns the accumulated `B`.
     fn fold_right<A, B>(fa: Self::Of<A>, init: B, f: impl Fn(A, B) -> B) -> B;
 
+    /// Map each element into a `Monoid` and combine the results.
+    ///
+    /// Returns the combined `M`, or `M::empty()` when `fa` holds nothing.
     fn fold_map<A, M: Monoid>(fa: Self::Of<A>, f: impl Fn(A) -> M) -> M {
         Self::fold_right(fa, M::empty(), |a, acc| f(a).combine(acc))
     }
@@ -65,6 +71,8 @@ impl Foldable for crate::hkt::NonEmptyVecF {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(all(not(feature = "std"), feature = "alloc"))]
+    use alloc::vec;
 
     #[test]
     fn option_fold_right_some() {
@@ -89,6 +97,7 @@ mod tests {
         );
     }
 
+    #[cfg(any(feature = "std", feature = "alloc"))]
     #[test]
     fn vec_fold_right() {
         // fold_right [1,2,3] with init=0 and f(a,b) = a - b
@@ -96,6 +105,7 @@ mod tests {
         assert_eq!(VecF::fold_right(vec![1, 2, 3], 0, |a, b| a - b), 2);
     }
 
+    #[cfg(any(feature = "std", feature = "alloc"))]
     #[test]
     fn vec_fold_map() {
         let result = VecF::fold_map(vec![1, 2, 3], |a: i32| a);
@@ -119,6 +129,7 @@ mod law_tests {
             prop_assert_eq!(left, right);
         }
 
+        #[cfg(any(feature = "std", feature = "alloc"))]
         #[test]
         fn vec_fold_map_consistency(x in prop::collection::vec(0i16..100, 0..10)) {
             let f = |a: i16| a as i32;

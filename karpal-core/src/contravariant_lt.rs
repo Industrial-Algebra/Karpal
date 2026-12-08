@@ -44,6 +44,7 @@ use alloc::boxed::Box;
 /// `'a` through the associated type, allowing `Of<'a, T>` to contain
 /// references with lifetime `'a`.
 pub trait HKTLt {
+    /// The type produced from `T`, carrying lifetime `'a`.
     type Of<'a, T: 'a>;
 }
 
@@ -58,6 +59,10 @@ pub trait HKTLt {
 /// - Identity: `contramap(id, fa) == fa`
 /// - Composition: `contramap(f . g, fa) == contramap(g, contramap(f, fa))`
 pub trait ContravariantLt: HKTLt {
+    /// Pre-compose `fa` with `f`, moving the consumer to `B`.
+    ///
+    /// Returns `Self::Of<'a, B>`, which inspects a `B` by first turning it
+    /// into an `A` — with no `'static` requirement on either type.
     fn contramap<'a, A: 'a, B: 'a>(fa: Self::Of<'a, A>, f: impl Fn(B) -> A + 'a)
     -> Self::Of<'a, B>;
 }
@@ -87,6 +92,8 @@ impl ContravariantLt for PredicateFLt {
 #[cfg(all(test, any(feature = "std", feature = "alloc")))]
 mod tests {
     use super::*;
+    #[cfg(all(not(feature = "std"), feature = "alloc"))]
+    use alloc::string::String;
 
     #[test]
     fn predicate_owned_contramap() {
@@ -118,7 +125,7 @@ mod tests {
         let inner = PredicateFLt::contramap(pred, f);
         let right = PredicateFLt::contramap(inner, g);
 
-        assert_eq!(left((5i16)), right((5i16)));
+        assert_eq!(left(5i16), right(5i16));
     }
 
     #[test]

@@ -97,6 +97,8 @@ mod tests {
     use crate::hkt::OptionF;
     #[cfg(any(feature = "std", feature = "alloc"))]
     use crate::hkt::VecF;
+    #[cfg(all(not(feature = "std"), feature = "alloc"))]
+    use alloc::vec;
 
     #[test]
     fn do_option_some() {
@@ -126,6 +128,7 @@ mod tests {
         assert_eq!(result, Some(42));
     }
 
+    #[cfg(any(feature = "std", feature = "alloc"))]
     #[test]
     fn do_vec() {
         let result = do_! { VecF;
@@ -188,6 +191,7 @@ mod tests {
         assert_eq!(result, Some(10));
     }
 
+    #[cfg(any(feature = "std", feature = "alloc"))]
     #[test]
     fn ado_vec_2() {
         let result = ado_! { VecF;

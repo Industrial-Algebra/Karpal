@@ -79,6 +79,8 @@ where
 mod tests {
     use super::*;
     use crate::hkt::{ResultBF, TupleF};
+    #[cfg(all(not(feature = "std"), feature = "alloc"))]
+    use alloc::format;
 
     #[test]
     fn coend_tuple_new() {
@@ -106,6 +108,7 @@ mod tests {
         assert_eq!(c, c2);
     }
 
+    #[cfg(any(feature = "std", feature = "alloc"))]
     #[test]
     fn coend_debug() {
         let c: Coend<TupleF, i32> = Coend::new((1, 2));

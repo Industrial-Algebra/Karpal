@@ -10,6 +10,7 @@ use core::marker::PhantomData;
 /// A type implementing `HKT` acts as a type-level function:
 /// given a type `T`, it produces `Self::Of<T>`.
 pub trait HKT {
+    /// The type produced from `T` — `Self` acting as a type-level function.
     type Of<T>;
 }
 
@@ -44,6 +45,8 @@ impl HKT for VecF {
 
 /// Two-parameter type constructor (HKT for bifunctors / profunctors).
 pub trait HKT2 {
+    /// The type produced from `A` and `B` — two-parameter version of
+    /// [`HKT::Of`].
     type P<A, B>;
 }
 
@@ -72,16 +75,22 @@ impl HKT for IdentityF {
 #[cfg(any(feature = "std", feature = "alloc"))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NonEmptyVec<T> {
+    /// The first element, which always exists.
     pub head: T,
+    /// The remaining elements, possibly empty.
     pub tail: Vec<T>,
 }
 
 #[cfg(any(feature = "std", feature = "alloc"))]
 impl<T> NonEmptyVec<T> {
+    /// Build from a head and a (possibly empty) tail.
+    ///
+    /// Returns the new `NonEmptyVec`; the head guarantees non-emptiness.
     pub fn new(head: T, tail: Vec<T>) -> Self {
         Self { head, tail }
     }
 
+    /// Build a single-element `NonEmptyVec`, with an empty tail.
     pub fn singleton(value: T) -> Self {
         Self {
             head: value,
@@ -89,14 +98,19 @@ impl<T> NonEmptyVec<T> {
         }
     }
 
+    /// Total element count: one plus the length of the tail.
     pub fn len(&self) -> usize {
         1 + self.tail.len()
     }
 
+    /// Always `false` — a `NonEmptyVec` holds at least one element.
+    ///
+    /// Present so the `len`/`is_empty` clippy pair stays satisfied.
     pub fn is_empty(&self) -> bool {
         false // always at least one element
     }
 
+    /// Iterate the head followed by the tail, in order.
     pub fn iter(&self) -> impl Iterator<Item = &T> {
         core::iter::once(&self.head).chain(self.tail.iter())
     }
