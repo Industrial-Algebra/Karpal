@@ -9,15 +9,19 @@ use crate::hkt::OptionF;
 ///
 /// # Laws
 ///
-/// With `Left = Err` (the condition/else branch) and `Right = Ok` (the
-/// success value), `select` satisfies:
+/// This API's encoding: `Ok(a)` *requests application* of the handler;
+/// `Err(b)` *already holds the resolved value* and bypasses it. So with
+/// `x : Option<A>` and `f : Fn(A) -> B`:
 ///
-/// - **Identity:** `select(fmap(x, Ok), f) == x` — wrapping every value
-///   in `Ok` means no branch is taken, so `f` is never applied.
+/// - **Identity (resolved):** `select(fmap(x, Err), f) == x` — wrapping
+///   every value in `Err` means every value is already resolved, so `f`
+///   is never applied. (For `x = Some(3)`, `select(fmap(x, Err), f) == Some(3)`.)
+/// - **Application:** `select(fmap(x, Ok), f) == fmap(x, f)` — wrapping in
+///   `Ok` applies `f` to every present value; for `x = None` both sides
+///   are `None`.
 /// - **Associativity, distributivity:** required for a lawful Selective
-///   (see Mokhov et al., *Applicative selective functors*); these are
-///   **not yet witnessed by property tests** — see the audit law
-///   inventory for the worklist.
+///   (Mokhov et al., *Applicative selective functors*); **not yet witnessed
+///   by property tests** — see the audit law inventory for the worklist.
 pub trait Selective: Applicative {
     fn select<A, B, F>(fab: Self::Of<Result<A, B>>, ff: Self::Of<F>) -> Self::Of<B>
     where

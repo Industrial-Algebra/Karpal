@@ -156,8 +156,12 @@ mod law_tests {
     // `Clone` type (a bare closure type cannot be named, which `compose` below
     // requires). `k` still selects among distinct, non-identity samples so
     // both sides of the equation can disagree.
-    fn pick_fn(k: i32) -> fn(i32) -> i32 {
-        match k.rem_euclid(3) {
+    /// Three distinct affine functions, selected by a reduced index in
+    /// `0..3`. Successor selection must happen AFTER reduction: at
+    /// `k == i32::MAX`, `k.wrapping_add(1)` reduces to the same branch as
+    /// `k` (round-2 R2-3), yielding `f == g`.
+    fn pick_fn(idx: u8) -> fn(i32) -> i32 {
+        match idx % 3 {
             0 => |a| a.wrapping_add(1),
             1 => |a| a.wrapping_mul(3).wrapping_sub(2),
             _ => |a| a.wrapping_sub(7),
@@ -198,8 +202,9 @@ mod law_tests {
         // Composition for IdentityF, through IdentityF::fmap and IdentityF::ap.
         #[test]
         fn identity_composition_law(x in any::<i32>(), k in any::<i32>()) {
-            let f = pick_fn(k);
-            let g = pick_fn(k.wrapping_add(1));
+            let idx = (k.rem_euclid(3)) as u8;
+            let f = pick_fn(idx);
+            let g = pick_fn((idx + 1) % 3);
 
             // compose = |f| |g| |x| f(g(x)), lifted through fmap.
             let composed = IdentityF::fmap(f, move |f: fn(i32) -> i32| {
@@ -217,8 +222,9 @@ mod law_tests {
             x in prop::option::of(any::<i32>()).prop_map(|o| o.ok_or(-1)),
             k in any::<i32>(),
         ) {
-            let f = pick_fn(k);
-            let g = pick_fn(k.wrapping_add(1));
+            let idx = (k.rem_euclid(3)) as u8;
+            let f = pick_fn(idx);
+            let g = pick_fn((idx + 1) % 3);
 
             let composed = ResultF::<i32>::fmap(Ok::<_, i32>(f), move |f: fn(i32) -> i32| {
                 move |g: fn(i32) -> i32| move |b: i32| f(g(b))
@@ -237,8 +243,9 @@ mod law_tests {
             tail in prop::collection::vec(any::<i32>(), 0..5),
             k in any::<i32>(),
         ) {
-            let f = pick_fn(k);
-            let g = pick_fn(k.wrapping_add(1));
+            let idx = (k.rem_euclid(3)) as u8;
+            let f = pick_fn(idx);
+            let g = pick_fn((idx + 1) % 3);
             let x = NonEmptyVec::new(head, tail);
             let ff = NonEmptyVec::singleton(f);
             let fg = NonEmptyVec::singleton(g);
@@ -251,5 +258,18 @@ mod law_tests {
             let right = NonEmptyVecF::ap(ff, NonEmptyVecF::ap(fg, x));
             prop_assert_eq!(left, right);
         }
+    }
+
+    #[test]
+    fn pick_fn_successor_is_distinct_at_i32_max() {
+        // The round-2 counterexample: MAX and MAX.wrapping_add(1) share a branch.
+        let idx = (i32::MAX.rem_euclid(3)) as u8;
+        let f = pick_fn(idx);
+        let g = pick_fn((idx + 1) % 3);
+        assert_ne!(
+            f(0),
+            g(0),
+            "successor must be a different function at the wraparound boundary"
+        );
     }
 }

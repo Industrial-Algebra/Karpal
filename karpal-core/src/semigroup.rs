@@ -37,8 +37,10 @@ impl_additive_semigroup!(i8, i16, i32, i64, i128, u8, u16, u32, u64, u128);
 /// floating-point accumulation is ubiquitous and a `Monoid` bound is
 /// convenient, but code that depends on associativity (e.g. parallel
 /// reduction producing bit-identical results regardless of grouping)
-/// must not rely on them. The identity law (`0.0 + x == x`) does hold
-/// for all finite `x`; it fails for `-0.0` versus `0.0` only in sign.
+/// must not rely on them. The identity law holds for every finite `x` under
+/// `==`, signed zero included (`0.0 + (-0.0) == -0.0` is `true`). Addition
+/// does not preserve negative zero's *sign bit* (`0.0 + (-0.0)` is `+0.0`),
+/// which matters only for bit-level comparison, not for equality.
 macro_rules! impl_additive_semigroup_approx {
     ($($t:ty),*) => {
         $(

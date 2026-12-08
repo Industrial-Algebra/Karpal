@@ -90,8 +90,12 @@ mod law_tests {
         // Left identity for NonEmptyVecF.
         #[cfg(any(feature = "std", feature = "alloc"))]
         #[test]
-        fn nonempty_vec_left_identity_law(x in any::<i32>(), k in any::<i32>()) {
-            let f = move |a: i32| NonEmptyVec::singleton(a.wrapping_add(k));
+        fn nonempty_vec_left_identity_law(x in any::<i32>(), k in any::<i32>(), n in 1usize..4) {
+            // f returns a nonempty tail: left identity must preserve it whole.
+            let f = move |a: i32| {
+                let t = (0..n).map(|i| a.wrapping_add(k).wrapping_mul(i as i32 + 1)).collect();
+                NonEmptyVec::new(a.wrapping_add(k), t)
+            };
             let left = NonEmptyVecF::chain(NonEmptyVecF::pure(x), f);
             let right = f(x);
             prop_assert_eq!(left, right);

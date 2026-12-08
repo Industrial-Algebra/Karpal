@@ -159,14 +159,38 @@ mod law_tests {
             tail in prop::collection::vec(any::<i32>(), 0..5),
             k1 in any::<i32>(),
             k2 in any::<i32>(),
+            n1 in 1usize..4,
+            n2 in 1usize..4,
         ) {
             let x = NonEmptyVec::new(head, tail);
-            let f = move |a: i32| NonEmptyVec::singleton(a.wrapping_add(k1));
-            let g = move |a: i32| NonEmptyVec::singleton(a.wrapping_mul(k2));
+            // Callbacks return a head PLUS a nonempty tail of length n, so
+            // `chain` must concatenate returned tails (the round-2 mutation
+            // discarded them and every test still passed).
+            let f = move |a: i32| {
+                let t = (0..n1).map(|i| a.wrapping_add(k1).wrapping_add(i as i32)).collect();
+                NonEmptyVec::new(a.wrapping_add(k1), t)
+            };
+            let g = move |a: i32| {
+                let t = (0..n2).map(|i| a.wrapping_mul(k2).wrapping_sub(i as i32)).collect();
+                NonEmptyVec::new(a.wrapping_mul(k2), t)
+            };
 
             let left = NonEmptyVecF::chain(NonEmptyVecF::chain(x.clone(), f), g);
             let right = NonEmptyVecF::chain(x, move |a| NonEmptyVecF::chain(f(a), g));
             prop_assert_eq!(left, right);
         }
+    }
+
+    // NOTE: `proptest!` requires at least one `pat in strategy` binding, so this
+    // zero-argument probe is written as a plain `#[test]` (plan R2-1 fallback),
+    // gated identically to the `NonEmptyVecF` instance.
+    #[cfg(any(feature = "std", feature = "alloc"))]
+    #[test]
+    fn nonempty_vec_chain_concatenates_returned_tails() {
+        // Exact round-2 probe: a singleton input whose callback returns a
+        // tail. The tail MUST survive.
+        let out = NonEmptyVecF::chain(NonEmptyVec::singleton(1), |a| NonEmptyVec::new(a, vec![2]));
+        assert_eq!(out.head, 1);
+        assert_eq!(out.tail, vec![2]);
     }
 }
