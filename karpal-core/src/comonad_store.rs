@@ -45,6 +45,8 @@ impl<S: Clone + 'static> ComonadStore<S> for StoreF<S> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(all(not(feature = "std"), feature = "alloc"))]
+    use alloc::{format, string::String};
 
     #[test]
     fn store_pos() {

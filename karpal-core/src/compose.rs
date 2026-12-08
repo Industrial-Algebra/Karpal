@@ -34,6 +34,8 @@ mod tests {
     #[cfg(any(feature = "std", feature = "alloc"))]
     use crate::hkt::VecF;
     use crate::hkt::{IdentityF, OptionF};
+    #[cfg(all(not(feature = "std"), feature = "alloc"))]
+    use alloc::{vec, vec::Vec};
 
     #[test]
     fn compose_option_option_fmap() {
@@ -102,7 +104,7 @@ mod law_tests {
         // Identity law: fmap(id, fga) == fga
         #[test]
         fn compose_option_option_identity(x in any::<Option<Option<i32>>>()) {
-            let result = ComposeF::<OptionF, OptionF>::fmap(x.clone(), |a| a);
+            let result = ComposeF::<OptionF, OptionF>::fmap(x, |a| a);
             prop_assert_eq!(result, x);
         }
 
@@ -111,7 +113,7 @@ mod law_tests {
         fn compose_option_option_composition(x in any::<Option<Option<i32>>>()) {
             let f = |a: i32| a.wrapping_add(1);
             let g = |a: i32| a.wrapping_mul(2);
-            let left = ComposeF::<OptionF, OptionF>::fmap(x.clone(), |a| g(f(a)));
+            let left = ComposeF::<OptionF, OptionF>::fmap(x, |a| g(f(a)));
             let right = ComposeF::<OptionF, OptionF>::fmap(
                 ComposeF::<OptionF, OptionF>::fmap(x, f),
                 g,

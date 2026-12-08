@@ -45,6 +45,7 @@ mod tests {
         assert_eq!(OptionF::zero::<i32>(), None);
     }
 
+    #[cfg(any(feature = "std", feature = "alloc"))]
     #[test]
     fn vec_zero() {
         assert_eq!(VecF::zero::<i32>(), Vec::<i32>::new());
@@ -82,12 +83,14 @@ mod law_tests {
             prop_assert_eq!(left, right);
         }
 
+        #[cfg(any(feature = "std", feature = "alloc"))]
         #[test]
         fn vec_left_identity(a in prop::collection::vec(any::<i32>(), 0..10)) {
             let left = VecF::alt(VecF::zero(), a.clone());
             prop_assert_eq!(left, a);
         }
 
+        #[cfg(any(feature = "std", feature = "alloc"))]
         #[test]
         fn vec_right_identity(a in prop::collection::vec(any::<i32>(), 0..10)) {
             let left = VecF::alt(a.clone(), VecF::zero());

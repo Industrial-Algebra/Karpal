@@ -59,17 +59,21 @@ impl Applicative for crate::hkt::NonEmptyVecF {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(all(not(feature = "std"), feature = "alloc"))]
+    use alloc::string::String;
 
     #[test]
     fn option_pure() {
         assert_eq!(OptionF::pure(42), Some(42));
     }
 
+    #[cfg(any(feature = "std", feature = "alloc"))]
     #[test]
     fn result_pure() {
         assert_eq!(ResultF::<String>::pure(42), Ok(42));
     }
 
+    #[cfg(any(feature = "std", feature = "alloc"))]
     #[test]
     fn vec_pure() {
         assert_eq!(VecF::pure(42), vec![42]);
@@ -102,7 +106,7 @@ mod law_tests {
         #[test]
         fn option_identity(x in any::<Option<i32>>()) {
             let id_fn: Option<fn(i32) -> i32> = OptionF::pure(|a| a);
-            let result = OptionF::ap(id_fn, x.clone());
+            let result = OptionF::ap(id_fn, x);
             prop_assert_eq!(result, x);
         }
 
@@ -122,11 +126,12 @@ mod law_tests {
             let left = OptionF::ap(u, OptionF::pure(y));
             let right = OptionF::ap(
                 OptionF::pure(move |f: fn(i16) -> i16| f(y)),
-                Some(|a: i16| a.wrapping_mul(2) as i16),
+                Some(|a: i16| a.wrapping_mul(2)),
             );
             prop_assert_eq!(left, right);
         }
 
+        #[cfg(any(feature = "std", feature = "alloc"))]
         #[test]
         fn vec_identity(x in prop::collection::vec(any::<i32>(), 0..10)) {
             let id_fn: Vec<fn(i32) -> i32> = VecF::pure(|a| a);
@@ -134,6 +139,7 @@ mod law_tests {
             prop_assert_eq!(result, x);
         }
 
+        #[cfg(any(feature = "std", feature = "alloc"))]
         #[test]
         fn vec_homomorphism(x in any::<i32>()) {
             let f = |a: i32| a.wrapping_add(1);

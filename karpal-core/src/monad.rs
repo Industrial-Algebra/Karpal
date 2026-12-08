@@ -20,6 +20,8 @@ mod law_tests {
     use crate::hkt::{IdentityF, OptionF, ResultF};
     #[cfg(any(feature = "std", feature = "alloc"))]
     use crate::hkt::{NonEmptyVec, NonEmptyVecF, VecF};
+    #[cfg(all(not(feature = "std"), feature = "alloc"))]
+    use alloc::vec;
     use proptest::prelude::*;
 
     proptest! {
@@ -39,6 +41,7 @@ mod law_tests {
             prop_assert_eq!(left, m);
         }
 
+        #[cfg(any(feature = "std", feature = "alloc"))]
         #[test]
         fn vec_left_identity(a in any::<i32>()) {
             let f = |x: i32| vec![x, x.wrapping_add(1)];
@@ -47,6 +50,7 @@ mod law_tests {
             prop_assert_eq!(left, right);
         }
 
+        #[cfg(any(feature = "std", feature = "alloc"))]
         #[test]
         fn vec_right_identity(m in prop::collection::vec(any::<i32>(), 0..10)) {
             let left = VecF::chain(m.clone(), VecF::pure);

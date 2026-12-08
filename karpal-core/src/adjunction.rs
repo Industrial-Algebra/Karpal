@@ -717,6 +717,8 @@ mod tests {
     #[cfg(any(feature = "std", feature = "alloc"))]
     mod curry_adj_tests {
         use super::*;
+        #[cfg(all(not(feature = "std"), feature = "alloc"))]
+        use alloc::{format, string::String, string::ToString};
 
         #[test]
         fn curry_adj_unit() {
@@ -1085,6 +1087,8 @@ mod law_tests {
     #[cfg(any(feature = "std", feature = "alloc"))]
     mod contravariant_adj_tests {
         use super::*;
+        #[cfg(all(not(feature = "std"), feature = "alloc"))]
+        use alloc::{format, string::String};
 
         #[test]
         fn cont_adj_unit() {
@@ -1173,13 +1177,15 @@ mod law_tests {
     #[cfg(any(feature = "std", feature = "alloc"))]
     mod contravariant_adj_law_tests {
         use super::*;
-        use proptest::prelude::*;
+
+        // Continuation function used by the continuation-monad law tests.
+        type ContFn<A, B> = Box<dyn Fn(Box<dyn Fn(A) -> B>) -> B>;
 
         proptest! {
             // Continuation monad left identity: chain(pure(a), f) == f(a)
             #[test]
             fn cont_monad_left_identity(a in -100i32..100) {
-                let f = |x: i32| -> Box<dyn Fn(Box<dyn Fn(i32) -> i32>) -> i32> {
+                let f = |x: i32| -> ContFn<i32, i32> {
                     cont_pure(x.wrapping_add(1))
                 };
                 let chained = cont_chain(cont_pure(a), f);
@@ -1240,7 +1246,10 @@ mod law_tests {
     mod profunctor_adj_tests {
         use super::*;
         use crate::hkt::TupleF;
+        #[cfg(all(not(feature = "std"), feature = "alloc"))]
+        use alloc::{string::String, string::ToString};
 
+        #[cfg(any(feature = "std", feature = "alloc"))]
         #[test]
         fn profunctor_identity_adj_unit() {
             let val: (i32, String) = (42, "hello".to_string());
@@ -1248,6 +1257,7 @@ mod law_tests {
             assert_eq!(result, val);
         }
 
+        #[cfg(any(feature = "std", feature = "alloc"))]
         #[test]
         fn profunctor_identity_adj_counit() {
             let val: (i32, String) = (42, "hello".to_string());
@@ -1272,7 +1282,6 @@ mod law_tests {
     mod profunctor_adj_law_tests {
         use super::*;
         use crate::hkt::TupleF;
-        use proptest::prelude::*;
 
         proptest! {
             // unit;counit == id (triangle identity)

@@ -107,6 +107,8 @@ impl Apply for crate::hkt::NonEmptyVecF {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(all(not(feature = "std"), feature = "alloc"))]
+    use alloc::vec;
 
     #[test]
     fn option_ap_some() {
@@ -138,6 +140,7 @@ mod tests {
         assert_eq!(ResultF::<&str>::ap(f, Ok(5)), Err("bad"));
     }
 
+    #[cfg(any(feature = "std", feature = "alloc"))]
     #[test]
     fn vec_ap() {
         let fs: Vec<fn(i32) -> i32> = vec![|x| x + 1, |x| x * 10];
@@ -151,6 +154,8 @@ mod law_tests {
     use crate::hkt::IdentityF;
     #[cfg(any(feature = "std", feature = "alloc"))]
     use crate::hkt::{NonEmptyVec, NonEmptyVecF};
+    #[cfg(all(not(feature = "std"), feature = "alloc"))]
+    use alloc::vec;
     use proptest::prelude::*;
 
     // Nontrivial function samples selected by a generated int.
@@ -190,6 +195,7 @@ mod law_tests {
             prop_assert_eq!(left, right);
         }
 
+        #[cfg(any(feature = "std", feature = "alloc"))]
         #[test]
         fn vec_composition(x in prop::collection::vec(any::<i8>(), 0..5)) {
             let f: Vec<fn(i8) -> i8> = vec![|a| a.wrapping_add(1)];

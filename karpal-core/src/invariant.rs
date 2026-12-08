@@ -64,6 +64,8 @@ impl<E> Invariant for EnvF<E> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(all(not(feature = "std"), feature = "alloc"))]
+    use alloc::vec;
 
     #[test]
     fn option_invmap() {
@@ -83,6 +85,7 @@ mod tests {
         assert_eq!(result, Ok(6));
     }
 
+    #[cfg(any(feature = "std", feature = "alloc"))]
     #[test]
     fn vec_invmap() {
         let result = VecF::invmap(vec![1, 2, 3], |x| x * 2, |x| x / 2);
@@ -95,6 +98,7 @@ mod tests {
         assert_eq!(result, 43);
     }
 
+    #[cfg(any(feature = "std", feature = "alloc"))]
     #[test]
     fn nonemptyvec_invmap() {
         let nev = NonEmptyVec::new(1, vec![2, 3]);
@@ -135,12 +139,14 @@ mod law_tests {
             prop_assert_eq!(left, right);
         }
 
+        #[cfg(any(feature = "std", feature = "alloc"))]
         #[test]
         fn vec_identity(x in prop::collection::vec(any::<i32>(), 0..10)) {
             let result = VecF::invmap(x.clone(), |a| a, |a| a);
             prop_assert_eq!(result, x);
         }
 
+        #[cfg(any(feature = "std", feature = "alloc"))]
         #[test]
         fn vec_composition(x in prop::collection::vec(any::<i16>(), 0..10)) {
             let f1 = |a: i16| a.wrapping_add(1);

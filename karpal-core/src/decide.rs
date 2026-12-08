@@ -41,6 +41,8 @@ impl Decide for PredicateF {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(all(not(feature = "std"), feature = "alloc"))]
+    use alloc::{string::String, string::ToString};
 
     #[test]
     fn predicate_choose() {
