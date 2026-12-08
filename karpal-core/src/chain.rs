@@ -142,9 +142,14 @@ mod law_tests {
             x in prop::option::of(any::<i32>()).prop_map(|o| o.ok_or(-1)),
             k1 in any::<i32>(),
             k2 in any::<i32>(),
+            m1 in any::<i32>(),
+            m2 in any::<i32>(),
         ) {
-            let f = move |a: i32| Ok::<_, i32>(a.wrapping_add(k1));
-            let g = move |a: i32| Ok::<_, i32>(a.wrapping_mul(k2));
+            // f fails when a == m1, g fails when a == m2 — so callback-
+            // produced Err flows through BOTH nestings (round-3 R3-1: a
+            // chain that panics on callback Err survived the whole suite).
+            let f = move |a: i32| if a == m1 { Err(a.wrapping_mul(7)) } else { Ok(a.wrapping_add(k1)) };
+            let g = move |a: i32| if a == m2 { Err(a.wrapping_mul(5)) } else { Ok(a.wrapping_mul(k2)) };
 
             let left = ResultF::<i32>::chain(ResultF::<i32>::chain(x, f), g);
             let right = ResultF::<i32>::chain(x, move |a| ResultF::<i32>::chain(f(a), g));
@@ -192,5 +197,23 @@ mod law_tests {
         let out = NonEmptyVecF::chain(NonEmptyVec::singleton(1), |a| NonEmptyVec::new(a, vec![2]));
         assert_eq!(out.head, 1);
         assert_eq!(out.tail, vec![2]);
+    }
+
+    #[test]
+    fn result_chain_propagates_callback_error() {
+        // The exact round-3 probe: input is Ok, the callback fails. The
+        // callback's Err MUST surface unchanged.
+        let out: Result<i32, i32> = ResultF::<i32>::chain(Ok(3), |_| Err::<i32, i32>(7));
+        assert_eq!(out, Err(7));
+        // And an input Err must bypass the callback entirely.
+        // (`Chain::chain` takes an `Fn`, so the flag is a `Cell`, not a
+        // `mut` local.)
+        let called = core::cell::Cell::new(false);
+        let out: Result<i32, i32> = ResultF::<i32>::chain(Err::<i32, i32>(1), |_| {
+            called.set(true);
+            Ok::<i32, i32>(0)
+        });
+        assert_eq!(out, Err(1));
+        assert!(!called.get(), "callback must not run on an Err input");
     }
 }

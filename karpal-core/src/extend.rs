@@ -187,8 +187,8 @@ mod law_tests {
         #[test]
         fn env_associativity_law(e in any::<i32>(), a in any::<i32>(), k in any::<i32>()) {
             let w = (e, a);
-            let f = move |w: &(i32, i32)| w.1.wrapping_add(k);
-            let g = |w: &(i32, i32)| w.1.wrapping_mul(2);
+            let f = move |w: &(i32, i32)| w.0.wrapping_add(w.1).wrapping_add(k);
+            let g = |w: &(i32, i32)| w.0.wrapping_mul(2).wrapping_sub(w.1);
 
             let left = EnvF::<i32>::extend(EnvF::<i32>::extend(w, g), f);
             let right = EnvF::<i32>::extend(w, |w: &(i32, i32)| {

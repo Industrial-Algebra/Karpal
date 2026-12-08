@@ -179,8 +179,8 @@ mod law_tests {
             k in any::<i32>(),
         ) {
             let x = NonEmptyVec::new(head, tail);
-            let f = move |a: i32| a.wrapping_add(k);
-            let g = |a: i32| a.wrapping_sub(1);
+            let f = move |a: i32| a.wrapping_mul(k).wrapping_add(1);
+            let g = |a: i32| a.wrapping_sub(3);
             let left = NonEmptyVecF::fmap(x.clone(), move |a| g(f(a)));
             let right = NonEmptyVecF::fmap(NonEmptyVecF::fmap(x, f), g);
             prop_assert_eq!(left, right);

@@ -71,8 +71,10 @@ mod law_tests {
 
         // Left identity for ResultF.
         #[test]
-        fn result_left_identity_law(x in any::<i32>(), k in any::<i32>()) {
-            let f = move |a: i32| Ok::<_, i32>(a.wrapping_add(k));
+        fn result_left_identity_law(x in any::<i32>(), k in any::<i32>(), m in any::<i32>()) {
+            // f fails exactly at a == m, so left identity must hold for a
+            // failing callback as well as a succeeding one.
+            let f = move |a: i32| if a == m { Err(a.wrapping_sub(1)) } else { Ok(a.wrapping_add(k)) };
             let left = ResultF::<i32>::chain(ResultF::<i32>::pure(x), f);
             let right = f(x);
             prop_assert_eq!(left, right);
