@@ -170,5 +170,31 @@ mod law_tests {
             let right = NonEmptyVecF::extend(w, |w| f(&NonEmptyVecF::extend(w.clone(), g)));
             prop_assert_eq!(left, right);
         }
+
+        // Associativity for IdentityF.
+        // extend(f, extend(g, w)) == extend(|w| f(&extend(g, w.clone())), w)
+        #[test]
+        fn identity_associativity_law(x in any::<i32>(), k in any::<i32>()) {
+            let f = move |w: &i32| w.wrapping_add(k);
+            let g = |w: &i32| w.wrapping_mul(2);
+
+            let left = IdentityF::extend(IdentityF::extend(x, g), f);
+            let right = IdentityF::extend(x, |w: &i32| f(&IdentityF::extend(*w, g)));
+            prop_assert_eq!(left, right);
+        }
+
+        // Associativity for EnvF<i32>.
+        #[test]
+        fn env_associativity_law(e in any::<i32>(), a in any::<i32>(), k in any::<i32>()) {
+            let w = (e, a);
+            let f = move |w: &(i32, i32)| w.1.wrapping_add(k);
+            let g = |w: &(i32, i32)| w.1.wrapping_mul(2);
+
+            let left = EnvF::<i32>::extend(EnvF::<i32>::extend(w, g), f);
+            let right = EnvF::<i32>::extend(w, |w: &(i32, i32)| {
+                f(&EnvF::<i32>::extend(*w, g))
+            });
+            prop_assert_eq!(left, right);
+        }
     }
 }

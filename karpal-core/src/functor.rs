@@ -142,5 +142,66 @@ mod law_tests {
             let right = crate::hkt::VecF::fmap(crate::hkt::VecF::fmap(x, f), g);
             prop_assert_eq!(left, right);
         }
+
+        // IdentityF: Of<T> = T
+        #[test]
+        fn identity_identity_law(x in any::<i32>()) {
+            let result = IdentityF::fmap(x, |a: i32| a);
+            prop_assert_eq!(result, x);
+        }
+
+        #[test]
+        fn identity_composition_law(x in any::<i32>(), k in any::<i32>()) {
+            let f = move |a: i32| a.wrapping_add(k);
+            let g = |a: i32| a.wrapping_mul(2);
+            let left = IdentityF::fmap(x, move |a| g(f(a)));
+            let right = IdentityF::fmap(IdentityF::fmap(x, f), g);
+            prop_assert_eq!(left, right);
+        }
+
+        // NonEmptyVecF: Of<T> = NonEmptyVec<T>
+        #[cfg(any(feature = "std", feature = "alloc"))]
+        #[test]
+        fn nonempty_vec_identity_law(
+            head in any::<i32>(),
+            tail in prop::collection::vec(any::<i32>(), 0..5),
+        ) {
+            let x = NonEmptyVec::new(head, tail);
+            let result = NonEmptyVecF::fmap(x.clone(), |a: i32| a);
+            prop_assert_eq!(result, x);
+        }
+
+        #[cfg(any(feature = "std", feature = "alloc"))]
+        #[test]
+        fn nonempty_vec_composition_law(
+            head in any::<i32>(),
+            tail in prop::collection::vec(any::<i32>(), 0..5),
+            k in any::<i32>(),
+        ) {
+            let x = NonEmptyVec::new(head, tail);
+            let f = move |a: i32| a.wrapping_add(k);
+            let g = |a: i32| a.wrapping_sub(1);
+            let left = NonEmptyVecF::fmap(x.clone(), move |a| g(f(a)));
+            let right = NonEmptyVecF::fmap(NonEmptyVecF::fmap(x, f), g);
+            prop_assert_eq!(left, right);
+        }
+
+        // EnvF<E>: Of<T> = (E, T)
+        #[test]
+        fn env_identity_law(e in any::<i32>(), a in any::<i32>()) {
+            let x = (e, a);
+            let result = EnvF::<i32>::fmap(x, |v: i32| v);
+            prop_assert_eq!(result, x);
+        }
+
+        #[test]
+        fn env_composition_law(e in any::<i32>(), a in any::<i32>(), k in any::<i32>()) {
+            let x = (e, a);
+            let f = move |v: i32| v.wrapping_add(k);
+            let g = |v: i32| v.wrapping_mul(2);
+            let left = EnvF::<i32>::fmap(x, move |v| g(f(v)));
+            let right = EnvF::<i32>::fmap(EnvF::<i32>::fmap(x, f), g);
+            prop_assert_eq!(left, right);
+        }
     }
 }

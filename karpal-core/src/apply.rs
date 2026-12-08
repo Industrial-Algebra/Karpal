@@ -144,7 +144,25 @@ mod tests {
 #[cfg(test)]
 mod law_tests {
     use super::*;
+    use crate::hkt::IdentityF;
+    #[cfg(any(feature = "std", feature = "alloc"))]
+    use crate::hkt::{NonEmptyVec, NonEmptyVecF};
     use proptest::prelude::*;
+
+    // Nontrivial function samples selected by a generated int.
+    //
+    // The composition law applies a container of functions to a container of
+    // functions, so the function type inside the container must be a nameable
+    // `Clone` type (a bare closure type cannot be named, which `compose` below
+    // requires). `k` still selects among distinct, non-identity samples so
+    // both sides of the equation can disagree.
+    fn pick_fn(k: i32) -> fn(i32) -> i32 {
+        match k.rem_euclid(3) {
+            0 => |a| a.wrapping_add(1),
+            1 => |a| a.wrapping_mul(3).wrapping_sub(2),
+            _ => |a| a.wrapping_sub(7),
+        }
+    }
 
     // Composition law: ap(ap(fmap(compose, f), g), x) == ap(f, ap(g, x))
     // Simplified test: ap(fmap(compose, f), g) applied to x
@@ -174,6 +192,63 @@ mod law_tests {
             let composed: Vec<fn(i8) -> i8> = vec![|a| a.wrapping_mul(2).wrapping_add(1)];
             let left = VecF::ap(composed, x);
 
+            prop_assert_eq!(left, right);
+        }
+
+        // Composition for IdentityF, through IdentityF::fmap and IdentityF::ap.
+        #[test]
+        fn identity_composition_law(x in any::<i32>(), k in any::<i32>()) {
+            let f = pick_fn(k);
+            let g = pick_fn(k.wrapping_add(1));
+
+            // compose = |f| |g| |x| f(g(x)), lifted through fmap.
+            let composed = IdentityF::fmap(f, move |f: fn(i32) -> i32| {
+                move |g: fn(i32) -> i32| move |b: i32| f(g(b))
+            });
+
+            let left = IdentityF::ap(IdentityF::ap(composed, g), x);
+            let right = IdentityF::ap(f, IdentityF::ap(g, x));
+            prop_assert_eq!(left, right);
+        }
+
+        // Composition for ResultF<i32, i32>, over both the Ok and Err branches.
+        #[test]
+        fn result_composition_law(
+            x in prop::option::of(any::<i32>()).prop_map(|o| o.ok_or(-1)),
+            k in any::<i32>(),
+        ) {
+            let f = pick_fn(k);
+            let g = pick_fn(k.wrapping_add(1));
+
+            let composed = ResultF::<i32>::fmap(Ok::<_, i32>(f), move |f: fn(i32) -> i32| {
+                move |g: fn(i32) -> i32| move |b: i32| f(g(b))
+            });
+
+            let left = ResultF::<i32>::ap(ResultF::<i32>::ap(composed, Ok::<_, i32>(g)), x);
+            let right = ResultF::<i32>::ap(Ok::<_, i32>(f), ResultF::<i32>::ap(Ok::<_, i32>(g), x));
+            prop_assert_eq!(left, right);
+        }
+
+        // Composition for NonEmptyVecF.
+        #[cfg(any(feature = "std", feature = "alloc"))]
+        #[test]
+        fn nonempty_vec_composition_law(
+            head in any::<i32>(),
+            tail in prop::collection::vec(any::<i32>(), 0..5),
+            k in any::<i32>(),
+        ) {
+            let f = pick_fn(k);
+            let g = pick_fn(k.wrapping_add(1));
+            let x = NonEmptyVec::new(head, tail);
+            let ff = NonEmptyVec::singleton(f);
+            let fg = NonEmptyVec::singleton(g);
+
+            let composed = NonEmptyVecF::fmap(ff.clone(), move |f: fn(i32) -> i32| {
+                move |g: fn(i32) -> i32| move |b: i32| f(g(b))
+            });
+
+            let left = NonEmptyVecF::ap(NonEmptyVecF::ap(composed, fg.clone()), x.clone());
+            let right = NonEmptyVecF::ap(ff, NonEmptyVecF::ap(fg, x));
             prop_assert_eq!(left, right);
         }
     }

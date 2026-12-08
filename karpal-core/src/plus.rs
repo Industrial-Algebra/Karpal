@@ -90,5 +90,26 @@ mod law_tests {
             let left = VecF::alt(a.clone(), VecF::zero());
             prop_assert_eq!(left, a);
         }
+
+        // Annihilation: fmap(f, zero()) == zero()
+        #[cfg(any(feature = "std", feature = "alloc"))]
+        #[test]
+        fn vec_annihilation_law(
+            x in prop::collection::vec(any::<i32>(), 0..5),
+            k in any::<i32>(),
+        ) {
+            let f = move |a: i32| a.wrapping_add(k);
+            let left = VecF::fmap(VecF::zero::<i32>(), f);
+            let right = VecF::zero::<i32>();
+            prop_assert_eq!(left, right);
+
+            // Annihilation is independent of the function: a second sample built
+            // from the generated input annihilates the zero just the same.
+            let scale = x.len() as i32;
+            let g = move |a: i32| a.wrapping_mul(scale).wrapping_sub(3);
+            let left = VecF::fmap(VecF::zero::<i32>(), g);
+            let right = VecF::zero::<i32>();
+            prop_assert_eq!(left, right);
+        }
     }
 }

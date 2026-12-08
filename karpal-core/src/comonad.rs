@@ -132,5 +132,39 @@ mod law_tests {
             let result = EnvF::<i8>::extend(w, |w| EnvF::<i8>::extract(w));
             prop_assert_eq!(result, (e, a));
         }
+
+        // extend(w, extract) == w, for IdentityF.
+        #[test]
+        fn identity_left_identity_law(x in any::<i32>(), _k in any::<i32>()) {
+            let result = IdentityF::extend(x, IdentityF::extract);
+            prop_assert_eq!(result, x);
+        }
+
+        // extract(extend(w, f)) == f(&w), for IdentityF.
+        #[test]
+        fn identity_right_identity_law(x in any::<i32>(), k in any::<i32>()) {
+            let f = move |w: &i32| w.wrapping_add(k);
+            let left = IdentityF::extract(&IdentityF::extend(x, f));
+            let right = f(&x);
+            prop_assert_eq!(left, right);
+        }
+
+        // extend(w, extract) == w, for EnvF<i32>.
+        #[test]
+        fn env_left_identity_law(e in any::<i32>(), a in any::<i32>()) {
+            let w = (e, a);
+            let result = EnvF::<i32>::extend(w, |w: &(i32, i32)| EnvF::<i32>::extract(w));
+            prop_assert_eq!(result, w);
+        }
+
+        // extract(extend(w, f)) == f(&w), for EnvF<i32>.
+        #[test]
+        fn env_right_identity_law(e in any::<i32>(), a in any::<i32>(), k in any::<i32>()) {
+            let w = (e, a);
+            let f = move |w: &(i32, i32)| w.1.wrapping_add(k);
+            let left = EnvF::<i32>::extract(&EnvF::<i32>::extend(w, f));
+            let right = f(&w);
+            prop_assert_eq!(left, right);
+        }
     }
 }

@@ -97,6 +97,9 @@ mod tests {
 #[cfg(test)]
 mod law_tests {
     use super::*;
+    use crate::hkt::IdentityF;
+    #[cfg(any(feature = "std", feature = "alloc"))]
+    use crate::hkt::{NonEmptyVec, NonEmptyVecF};
     use proptest::prelude::*;
 
     proptest! {
@@ -119,6 +122,50 @@ mod law_tests {
 
             let left = VecF::chain(VecF::chain(x.clone(), f), g);
             let right = VecF::chain(x, |a| VecF::chain(f(a), g));
+            prop_assert_eq!(left, right);
+        }
+
+        // Associativity for IdentityF.
+        #[test]
+        fn identity_associativity_law(x in any::<i32>(), k1 in any::<i32>(), k2 in any::<i32>()) {
+            let f = move |a: i32| a.wrapping_add(k1);
+            let g = move |a: i32| a.wrapping_mul(k2);
+
+            let left = IdentityF::chain(IdentityF::chain(x, f), g);
+            let right = IdentityF::chain(x, move |a| IdentityF::chain(f(a), g));
+            prop_assert_eq!(left, right);
+        }
+
+        // Associativity for ResultF, over both the Ok and Err branches.
+        #[test]
+        fn result_associativity_law(
+            x in prop::option::of(any::<i32>()).prop_map(|o| o.ok_or(-1)),
+            k1 in any::<i32>(),
+            k2 in any::<i32>(),
+        ) {
+            let f = move |a: i32| Ok::<_, i32>(a.wrapping_add(k1));
+            let g = move |a: i32| Ok::<_, i32>(a.wrapping_mul(k2));
+
+            let left = ResultF::<i32>::chain(ResultF::<i32>::chain(x, f), g);
+            let right = ResultF::<i32>::chain(x, move |a| ResultF::<i32>::chain(f(a), g));
+            prop_assert_eq!(left, right);
+        }
+
+        // Associativity for NonEmptyVecF.
+        #[cfg(any(feature = "std", feature = "alloc"))]
+        #[test]
+        fn nonempty_vec_associativity_law(
+            head in any::<i32>(),
+            tail in prop::collection::vec(any::<i32>(), 0..5),
+            k1 in any::<i32>(),
+            k2 in any::<i32>(),
+        ) {
+            let x = NonEmptyVec::new(head, tail);
+            let f = move |a: i32| NonEmptyVec::singleton(a.wrapping_add(k1));
+            let g = move |a: i32| NonEmptyVec::singleton(a.wrapping_mul(k2));
+
+            let left = NonEmptyVecF::chain(NonEmptyVecF::chain(x.clone(), f), g);
+            let right = NonEmptyVecF::chain(x, move |a| NonEmptyVecF::chain(f(a), g));
             prop_assert_eq!(left, right);
         }
     }
