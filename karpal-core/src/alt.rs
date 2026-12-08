@@ -15,9 +15,14 @@ use alloc::vec::Vec;
 /// - Associativity: `alt(alt(a, b), c) == alt(a, alt(b, c))`
 /// - Distributivity: `fmap(f, alt(a, b)) == alt(fmap(f, a), fmap(f, b))`
 pub trait Alt: Functor {
-    /// Choose between two values, preferring `fa1` when it is present.
+    /// An associative alternative combination of two values.
     ///
-    /// Returns `fa1` if it has a value, otherwise `fa2`.
+    /// Instance-dependent: `OptionF` and `ResultF` are **left-biased**
+    /// (return `fa1` when it has a value, else `fa2`); `VecF` and
+    /// `NonEmptyVecF` **concatenate** (`VecF::alt(vec![1], vec![2]) ==
+    /// vec![1, 2]`). The laws every instance satisfies are associativity
+    /// and `fmap`-distributivity (see the trait docs), not a universal
+    /// selection rule.
     fn alt<A>(fa1: Self::Of<A>, fa2: Self::Of<A>) -> Self::Of<A>;
 }
 

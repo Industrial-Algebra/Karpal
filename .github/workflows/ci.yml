@@ -31,7 +31,7 @@ jobs:
 
       # widen to --workspace as the 0.10 crate audit clears each crate
       - name: Docs (deny missing docs on karpal-core)
-        run: RUSTDOCFLAGS='-D warnings' cargo doc -p karpal-core --no-deps
+        run: RUSTDOCFLAGS='-D warnings -D missing-docs' cargo doc -p karpal-core --no-deps
 
       - name: cargo clippy -p karpal-verify --features amari
         run: cargo clippy -p karpal-verify --features amari -- -D warnings

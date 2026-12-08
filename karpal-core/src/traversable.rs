@@ -14,12 +14,35 @@ use alloc::vec::Vec;
 ///
 /// # Laws
 ///
-/// Written for the effect `G: Applicative` that `traverse` parameterizes
-/// over; `traverse` is always `Self`'s implementation.
+/// Written for `t : Traversable` with `traverse<G>(fa, f) : G<t::Of<B>>`
+/// for `f : A -> G<B>` and any `G : Applicative`. `G::fmap` / `G::pure`
+/// are the effect's own operations.
 ///
 /// - **Identity:** `traverse::<G, _, _, _>(fa, G::pure) == G::pure(fa)`
-/// - **Composition:** `traverse(traverse(fa, f), g) == traverse(fa, |a| traverse(f(a), g))`
-/// - **Naturality:** `G::fmap(traverse(fa, f), g) == traverse(fa, |a| G::fmap(f(a), g))`
+///   — traversing with the effect's own `pure` is wrapping the whole
+///   structure in `pure`. (Hand-verified on `VecF` with `G = OptionF`.)
+/// - **Composition** (composed effects): for `f : A -> G<B>` and
+///   `g : B -> H<C>`, let `G ∘ H` be the applicative composition of the
+///   two effects (`pure := G::pure ∘ H::pure`, `ap` applied layer by
+///   layer); then
+///   `traverse::<G ∘ H, _, _, _>(fa, |a| G::fmap(f(a), g))
+///     == G::fmap(traverse::<G, _, _, _>(fa, f), |tb| traverse::<H, _, _, _>(tb, g))`.
+///   Both sides have type `G<H<t::Of<C>>>`. (`ComposeF` in `compose.rs`
+///   is the type-level composition of two functors but implements only
+///   `Functor` — it has no `Applicative` instance — so the composed
+///   effect is written `G ∘ H`, not as `traverse::<ComposeF<G, H>, ...>`.)
+/// - **Naturality** (of the effect): for an applicative natural
+///   transformation `η : G -> H` (`η.or_else`-style: `η(G::pure(a)) == H::pure(a)`
+///   and `η(G::ap(gf, ga)) == H::ap(η(gf), η(ga))`),
+///   `η(traverse::<G, _, _, _>(fa, f)) == traverse::<H, _, _, _>(fa, |a| η(f(a)))`.
+///   Both sides have type `H<t::Of<B>>`.
+///
+/// These are stated in mathematical notation because the composed effect
+/// above, and applicative natural transformations, are not expressible as
+/// `impl Trait` arguments of `traverse` itself.
+/// The identity law is the one directly expressible and tested; the
+/// other two are **not yet witnessed by property tests** — see the
+/// audit law inventory.
 pub trait Traversable: Functor + Foldable {
     /// Traverse `fa`, applying the effectful `f` to each element and
     /// sequencing the results.

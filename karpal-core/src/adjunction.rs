@@ -605,17 +605,23 @@ pub trait ProfunctorFunctor {
 ///
 /// # Laws
 ///
-/// The triangle identities, value-first, at the component level. For the
-/// identity instance (`F = U = Id`) both `unit` and `counit` are the
-/// identity on `P<A, B>`, so each triangle reduces to a reflexive equation:
+/// Stated in mathematical notation: `F`, `U` are the transformer
+/// functors (profunctor-valued), `η : Id -> U ∘ F` the unit and
+/// `ε : F ∘ U -> Id` the counit, and `F(h)` / `U(h)` denote the functor
+/// actions on a morphism. `ProfunctorFunctor` currently exposes only
+/// `Applied`, not the morphism action, so these identities cannot be
+/// written as `impl Trait` arguments here; they are the obligations an
+/// instance must satisfy.
 ///
-/// - **Left triangle:** `counit(unit(pab)) == pab`, i.e. `unit` followed by
-///   the `U`-image of `counit` recovers `pab`
-/// - **Right triangle:** `unit(counit(fuqab)) == fuqab`, symmetrically
+/// - **Triangle (left):** `ε_(F P) ∘ F(η_P) == id_(F P)` for every `P`.
+/// - **Triangle (right):** `U(ε_Q) ∘ η_(U Q) == id_(U Q)` for every `Q`.
+/// - **Naturality of `η`:** `U(F(h)) ∘ η_P == η_Q ∘ h` for `h : P -> Q`.
+/// - **Naturality of `ε`:** `ε_Q ∘ F(U(h)) == h ∘ ε_P` for `h : P -> Q`.
 ///
-/// Naturality — for a profunctor morphism `h` between the same two
-/// profunctors, `unit` and `counit` commute with it componentwise:
-/// `unit(h(pab)) == h(unit(pab))` and `counit(h(fuqab)) == h(counit(fuqab))`.
+/// For the only current instance (`F = U = Id`, `ProfunctorIdentityAdj`),
+/// all functor actions are identities and the two triangles collapse to
+/// `counit(unit(pab)) == pab` — a real constraint (it rules out a
+/// non-inverse pair), but the specialization, not the general schema.
 pub trait ProfunctorAdjunction<F: ProfunctorFunctor, U: ProfunctorFunctor> {
     /// unit: P<A,B> -> U(F(P))<A,B>
     fn unit<P: HKT2, A: 'static, B: 'static>(

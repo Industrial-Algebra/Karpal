@@ -36,9 +36,13 @@
 //!   `extern crate alloc`). Implied by `std` for the purposes of the
 //!   gated instances.
 //!
-//! With neither feature the crate is `no_std` with no allocator; only
-//! the non-allocating instances (`OptionF`, `ResultF`, `IdentityF`,
-//! `EnvF`, tuples, primitives, `PredicateF`) are available.
+//! With neither feature the crate is `no_std` with no allocator. The
+//! constructors available in that configuration include `OptionF`,
+//! `ResultF`, `IdentityF`, `EnvF`, `ResultBF`, `TupleF`, `ComposeF`, the
+//! `Sum`/`Product`/`Min`/`Max`/`First`/`Last` newtypes, tuples, and the
+//! primitive instances — this list is illustrative, not exhaustive.
+//! `PredicateF` and `ContF` are **not** available (they store
+//! `Box<dyn Fn>`), nor are `VecF`, `String`, or `NonEmptyVecF`.
 //!
 //! [Karpal]: https://github.com/Industrial-Algebra/Karpal
 

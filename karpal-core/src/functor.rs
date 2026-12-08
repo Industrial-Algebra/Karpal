@@ -85,10 +85,9 @@ mod tests {
         assert_eq!(result, None);
     }
 
-    #[cfg(any(feature = "std", feature = "alloc"))]
     #[test]
     fn result_fmap_ok() {
-        let result = ResultF::<String>::fmap(Ok(5), |x| x + 1);
+        let result = ResultF::<u8>::fmap(Ok(5), |x| x + 1);
         assert_eq!(result, Ok(6));
     }
 

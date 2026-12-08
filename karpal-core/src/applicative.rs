@@ -59,18 +59,15 @@ impl Applicative for crate::hkt::NonEmptyVecF {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[cfg(all(not(feature = "std"), feature = "alloc"))]
-    use alloc::string::String;
 
     #[test]
     fn option_pure() {
         assert_eq!(OptionF::pure(42), Some(42));
     }
 
-    #[cfg(any(feature = "std", feature = "alloc"))]
     #[test]
     fn result_pure() {
-        assert_eq!(ResultF::<String>::pure(42), Ok(42));
+        assert_eq!(ResultF::<u8>::pure(42), Ok(42));
     }
 
     #[cfg(any(feature = "std", feature = "alloc"))]

@@ -16,10 +16,14 @@ use alloc::vec::Vec;
 /// - Identity: `invmap(fa, id, id) == fa`
 /// - Composition: `invmap(fa, g1 . f1, f2 . g2) == invmap(invmap(fa, f1, f2), g1, g2)`
 pub trait Invariant: HKT {
-    /// Map `f` forward and `g` backward between `A` and `B`.
+    /// Map with `f` forward and `g` backward between `A` and `B`.
     ///
-    /// Returns `Self::Of<B>`; `g` is the inverse of `f`, so a lawful
-    /// instance round-trips.
+    /// Returns `Self::Of<B>`. `g` is the backward-direction function;
+    /// the Invariant laws (identity and composition, see the trait docs)
+    /// do **not** require `g` to be an inverse of `f` — a covariant
+    /// instance may ignore `g` entirely, which is lawful. Round-tripping
+    /// holds only when the supplied `f` and `g` actually form an inverse
+    /// pair, and is not part of the contract.
     fn invmap<A, B>(fa: Self::Of<A>, f: impl Fn(A) -> B, g: impl Fn(B) -> A) -> Self::Of<B>;
 }
 
