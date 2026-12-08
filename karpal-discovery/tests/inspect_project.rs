@@ -242,8 +242,13 @@ fn karpal_discovery_lonis_deps_are_registry() {
     // Since Lonis 0.1.0 the lonis deps are crates.io registry deps (the
     // pre-0.1.0 git-pin era is preserved by the `git_source_is_classified`
     // fixture test). 0.2 is the typed-identity/verification/no-match
-    // release (ADR-0010); schema and core MUST move together — a split
-    // pin is the exact failure dependabot PR #173 produced.
+    // release (ADR-0010). Both requirements are pinned so a split pin
+    // (schema 0.2 / core 0.1) cannot land silently: the two crates share
+    // `Attribution`, and a split leaves them disagreeing on its identity
+    // type. This guard is preventive — the recorded red runs of dependabot
+    // PR #173 failed the *previous* assertion here (stale `version_req
+    // == "0.1"`), not a type error; the hazard is structural, not that
+    // observed failure.
     let lonis = deps.get("lonis-schema").expect("lonis-schema dep");
     assert!(lonis.optional);
     assert!(lonis.features.iter().any(|f| f == "derive"));
