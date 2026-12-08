@@ -22,6 +22,12 @@ macro_rules! impl_additive_monoid {
     };
 }
 
+// Identity for the integer instances above is `0`; identity for the
+// floating-point instances is `0.0`. See `crate::Semigroup` for the
+// associativity caveat that applies to the float rows.
+// (Line comments, not `///`: rustdoc cannot attach documentation to a
+// macro invocation, and the resulting `unused_doc_comments` lint fails the
+// `-D warnings` clippy gate.)
 impl_additive_monoid!(
     i8 => 0, i16 => 0, i32 => 0, i64 => 0, i128 => 0,
     u8 => 0, u16 => 0, u32 => 0, u64 => 0, u128 => 0,
@@ -81,7 +87,7 @@ mod tests {
 
 #[cfg(test)]
 mod law_tests {
-    use super::*;
+    use crate::{Monoid, Semigroup};
     use proptest::prelude::*;
 
     proptest! {
@@ -123,6 +129,15 @@ mod law_tests {
         #[test]
         fn option_right_identity(a in any::<Option<u16>>()) {
             prop_assert_eq!(a.clone().combine(Option::<u16>::empty()), a);
+        }
+    }
+
+    #[test]
+    fn i32_monoid_identity_through_combine() {
+        // Exercises `combine` + `empty`, not a substitute operation.
+        for x in [0, 1, -1, i32::MAX, i32::MIN, 42] {
+            assert_eq!(i32::combine(x, Monoid::empty()), x);
+            assert_eq!(i32::combine(Monoid::empty(), x), x);
         }
     }
 }

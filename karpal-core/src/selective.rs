@@ -4,11 +4,20 @@
 use crate::applicative::Applicative;
 use crate::hkt::OptionF;
 
-/// Selective: an Applicative that can conditionally apply effects.
+/// Selective functors: `Applicative` with a `select` that can inspect
+/// and branch on a condition while remaining dependent on the effect.
 ///
-/// Laws:
-/// - Identity: `select(fmap(Right, x), _) == fmap(id, x)`
-///   (where Right means Ok variant)
+/// # Laws
+///
+/// With `Left = Err` (the condition/else branch) and `Right = Ok` (the
+/// success value), `select` satisfies:
+///
+/// - **Identity:** `select(fmap(x, Ok), f) == x` — wrapping every value
+///   in `Ok` means no branch is taken, so `f` is never applied.
+/// - **Associativity, distributivity:** required for a lawful Selective
+///   (see Mokhov et al., *Applicative selective functors*); these are
+///   **not yet witnessed by property tests** — see the audit law
+///   inventory for the worklist.
 pub trait Selective: Applicative {
     fn select<A, B, F>(fab: Self::Of<Result<A, B>>, ff: Self::Of<F>) -> Self::Of<B>
     where

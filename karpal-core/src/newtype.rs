@@ -9,11 +9,23 @@
 use crate::monoid::Monoid;
 use crate::semigroup::Semigroup;
 
-/// Newtype selecting additive `Semigroup` (uses `+`).
+/// Newtype selecting additive [`Semigroup`] (uses `+`).
+///
+/// Implemented for the primitive integer types (wrapping, lawful) and
+/// the primitive float types (IEEE-754, **approximately** lawful — see
+/// the crate-level float caveat on [`crate::Semigroup`]). It is a closed
+/// set on purpose: a blanket `T: Add` would imply every `Add` type is
+/// associative, which is false.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Sum<T>(pub T);
 
-/// Newtype selecting multiplicative `Semigroup` (uses `*`).
+/// Newtype selecting multiplicative [`Semigroup`] (uses `*`).
+///
+/// Implemented for the primitive integer types (wrapping, lawful) and
+/// the primitive float types (IEEE-754 multiplication, **approximately**
+/// lawful — see the crate-level float caveat on [`crate::Semigroup`]).
+/// It is a closed set on purpose: a blanket `T: Mul` would imply every
+/// `Mul` type is associative, which is false.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Product<T>(pub T);
 
@@ -35,11 +47,23 @@ pub struct Last<T>(pub T);
 
 // --- Sum ---
 
-impl<T: core::ops::Add<Output = T>> Semigroup for Sum<T> {
-    fn combine(self, other: Self) -> Self {
-        Sum(self.0 + other.0)
-    }
+macro_rules! impl_sum_semigroup {
+    ($($t:ty),*) => {
+        $( impl Semigroup for Sum<$t> {
+            fn combine(self, other: Self) -> Self { Sum(self.0.wrapping_add(other.0)) }
+        } )*
+    };
 }
+impl_sum_semigroup!(i8, i16, i32, i64, i128, u8, u16, u32, u64, u128);
+
+macro_rules! impl_sum_semigroup_approx {
+    ($($t:ty),*) => {
+        $( impl Semigroup for Sum<$t> {
+            fn combine(self, other: Self) -> Self { Sum(self.0 + other.0) }
+        } )*
+    };
+}
+impl_sum_semigroup_approx!(f32, f64);
 
 macro_rules! impl_sum_monoid {
     ($($t:ty => $zero:expr),*) => {
@@ -59,11 +83,23 @@ impl_sum_monoid!(
 
 // --- Product ---
 
-impl<T: core::ops::Mul<Output = T>> Semigroup for Product<T> {
-    fn combine(self, other: Self) -> Self {
-        Product(self.0 * other.0)
-    }
+macro_rules! impl_product_semigroup {
+    ($($t:ty),*) => {
+        $( impl Semigroup for Product<$t> {
+            fn combine(self, other: Self) -> Self { Product(self.0.wrapping_mul(other.0)) }
+        } )*
+    };
 }
+impl_product_semigroup!(i8, i16, i32, i64, i128, u8, u16, u32, u64, u128);
+
+macro_rules! impl_product_semigroup_approx {
+    ($($t:ty),*) => {
+        $( impl Semigroup for Product<$t> {
+            fn combine(self, other: Self) -> Self { Product(self.0 * other.0) }
+        } )*
+    };
+}
+impl_product_semigroup_approx!(f32, f64);
 
 macro_rules! impl_product_monoid {
     ($($t:ty => $one:expr),*) => {
@@ -162,6 +198,26 @@ mod tests {
     #[test]
     fn sum_combine() {
         assert_eq!(Sum(3i32).combine(Sum(4)), Sum(7));
+    }
+
+    #[test]
+    fn sum_i32_combine_is_total_at_the_boundary() {
+        assert_eq!(Sum(i32::MAX).combine(Sum(1)), Sum(i32::MIN));
+    }
+
+    #[test]
+    fn product_i32_combine_is_total_at_the_boundary() {
+        assert_eq!(
+            Product(i32::MAX).combine(Product(2)),
+            Product(i32::MAX.wrapping_mul(2))
+        );
+    }
+
+    #[test]
+    fn sum_f64_is_documented_approximate() {
+        let (a, b, c) = (Sum(1e20_f64), Sum(-1e20_f64), Sum(3.0));
+        assert_eq!(a.combine(b).combine(c), Sum(3.0));
+        assert_eq!(a.combine(b.combine(c)), Sum(0.0));
     }
 
     #[test]
