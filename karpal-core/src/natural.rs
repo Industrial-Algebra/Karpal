@@ -38,7 +38,7 @@ impl NaturalTransformation<crate::hkt::VecF, crate::hkt::OptionF> for VecHeadToO
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(feature = "std", feature = "alloc")))]
 mod tests {
     use super::*;
 
@@ -63,7 +63,7 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(feature = "std", feature = "alloc")))]
 mod law_tests {
     use super::*;
     use crate::functor::Functor;

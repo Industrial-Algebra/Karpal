@@ -73,6 +73,8 @@ impl<E> Extend for EnvF<E> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(all(not(feature = "std"), feature = "alloc"))]
+    use alloc::{format, string::ToString, vec};
 
     #[test]
     fn identity_extend() {
@@ -98,6 +100,7 @@ mod tests {
         assert_eq!(result, None);
     }
 
+    #[cfg(any(feature = "std", feature = "alloc"))]
     #[test]
     fn nonemptyvec_extend() {
         let nev = NonEmptyVec::new(1, vec![2, 3]);
@@ -108,6 +111,7 @@ mod tests {
         assert_eq!(result, NonEmptyVec::new(6, vec![5, 3]));
     }
 
+    #[cfg(any(feature = "std", feature = "alloc"))]
     #[test]
     fn env_extend() {
         let result = EnvF::<&str>::extend(("hello", 42), |&(env, val)| format!("{}: {}", env, val));
@@ -126,6 +130,7 @@ mod tests {
         assert_eq!(result, Some(Some(42)));
     }
 
+    #[cfg(any(feature = "std", feature = "alloc"))]
     #[test]
     fn nonemptyvec_duplicate() {
         let nev = NonEmptyVec::new(1, vec![2, 3]);
@@ -142,6 +147,7 @@ mod law_tests {
     use super::*;
     use proptest::prelude::*;
 
+    #[cfg(any(feature = "std", feature = "alloc"))]
     fn nonemptyvec_strategy<T: core::fmt::Debug + Clone + 'static>(
         elem: impl Strategy<Value = T> + Clone + 'static,
     ) -> impl Strategy<Value = NonEmptyVec<T>> {
@@ -156,11 +162,12 @@ mod law_tests {
             let f = |opt: &Option<i16>| opt.map_or(0i16, |v| v.wrapping_add(1));
             let g = |opt: &Option<i16>| opt.map_or(0i16, |v| v.wrapping_mul(2));
 
-            let left = OptionF::extend(OptionF::extend(x.clone(), g), f);
-            let right = OptionF::extend(x, |w| f(&OptionF::extend(w.clone(), g)));
+            let left = OptionF::extend(OptionF::extend(x, g), f);
+            let right = OptionF::extend(x, |w| f(&OptionF::extend(*w, g)));
             prop_assert_eq!(left, right);
         }
 
+        #[cfg(any(feature = "std", feature = "alloc"))]
         #[test]
         fn nonemptyvec_associativity(w in nonemptyvec_strategy(any::<i8>())) {
             let f = |nev: &NonEmptyVec<i8>| nev.head.wrapping_add(1);

@@ -62,6 +62,8 @@ impl Chain for crate::hkt::NonEmptyVecF {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(all(not(feature = "std"), feature = "alloc"))]
+    use alloc::vec;
 
     #[test]
     fn option_chain_some() {
@@ -87,6 +89,7 @@ mod tests {
         assert_eq!(result, Err("bad"));
     }
 
+    #[cfg(any(feature = "std", feature = "alloc"))]
     #[test]
     fn vec_chain() {
         let result = VecF::chain(vec![1, 2, 3], |x| vec![x, x * 10]);
@@ -100,6 +103,8 @@ mod law_tests {
     use crate::hkt::IdentityF;
     #[cfg(any(feature = "std", feature = "alloc"))]
     use crate::hkt::{NonEmptyVec, NonEmptyVecF};
+    #[cfg(all(not(feature = "std"), feature = "alloc"))]
+    use alloc::vec;
     use proptest::prelude::*;
 
     proptest! {
@@ -115,6 +120,7 @@ mod law_tests {
             prop_assert_eq!(left, right);
         }
 
+        #[cfg(any(feature = "std", feature = "alloc"))]
         #[test]
         fn vec_associativity(x in prop::collection::vec(any::<i8>(), 0..5)) {
             let f = |a: i8| vec![a, a.wrapping_add(1)];

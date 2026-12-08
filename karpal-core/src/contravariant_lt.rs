@@ -87,6 +87,8 @@ impl ContravariantLt for PredicateFLt {
 #[cfg(all(test, any(feature = "std", feature = "alloc")))]
 mod tests {
     use super::*;
+    #[cfg(all(not(feature = "std"), feature = "alloc"))]
+    use alloc::string::String;
 
     #[test]
     fn predicate_owned_contramap() {
@@ -118,7 +120,7 @@ mod tests {
         let inner = PredicateFLt::contramap(pred, f);
         let right = PredicateFLt::contramap(inner, g);
 
-        assert_eq!(left((5i16)), right((5i16)));
+        assert_eq!(left(5i16), right(5i16));
     }
 
     #[test]

@@ -65,6 +65,8 @@ impl Foldable for crate::hkt::NonEmptyVecF {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(all(not(feature = "std"), feature = "alloc"))]
+    use alloc::vec;
 
     #[test]
     fn option_fold_right_some() {
@@ -89,6 +91,7 @@ mod tests {
         );
     }
 
+    #[cfg(any(feature = "std", feature = "alloc"))]
     #[test]
     fn vec_fold_right() {
         // fold_right [1,2,3] with init=0 and f(a,b) = a - b
@@ -96,6 +99,7 @@ mod tests {
         assert_eq!(VecF::fold_right(vec![1, 2, 3], 0, |a, b| a - b), 2);
     }
 
+    #[cfg(any(feature = "std", feature = "alloc"))]
     #[test]
     fn vec_fold_map() {
         let result = VecF::fold_map(vec![1, 2, 3], |a: i32| a);
@@ -119,6 +123,7 @@ mod law_tests {
             prop_assert_eq!(left, right);
         }
 
+        #[cfg(any(feature = "std", feature = "alloc"))]
         #[test]
         fn vec_fold_map_consistency(x in prop::collection::vec(0i16..100, 0..10)) {
             let f = |a: i16| a as i32;

@@ -40,3 +40,6 @@ jobs:
           else
             echo "kani unavailable; skipping Kani smoke check"
           fi
+
+      - name: karpal-core no_std library build
+        run: cargo build -p karpal-core --no-default-features

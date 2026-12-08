@@ -53,6 +53,8 @@ impl Alt for crate::hkt::NonEmptyVecF {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(all(not(feature = "std"), feature = "alloc"))]
+    use alloc::vec;
 
     #[test]
     fn option_alt_some_some() {
@@ -75,6 +77,7 @@ mod tests {
         assert_eq!(ResultF::<&str>::alt(Ok(1), Ok(2)), Ok(1));
     }
 
+    #[cfg(any(feature = "std", feature = "alloc"))]
     #[test]
     fn vec_alt() {
         assert_eq!(VecF::alt(vec![1, 2], vec![3, 4]), vec![1, 2, 3, 4]);
@@ -112,6 +115,7 @@ mod law_tests {
             prop_assert_eq!(left, right);
         }
 
+        #[cfg(any(feature = "std", feature = "alloc"))]
         #[test]
         fn vec_associativity(
             a in prop::collection::vec(any::<i32>(), 0..5),

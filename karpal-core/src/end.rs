@@ -26,10 +26,12 @@ pub trait End<P: HKT2> {
     fn run<A: 'static>(&self) -> P::P<A, A>;
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(feature = "std", feature = "alloc")))]
 mod tests {
     use super::*;
     use crate::hkt::TupleF;
+    #[cfg(all(not(feature = "std"), feature = "alloc"))]
+    use alloc::boxed::Box;
 
     // A concrete end for TupleF that produces (T, T) via Clone.
     // This only works for a specific T — the universal "for all A" is

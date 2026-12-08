@@ -99,12 +99,15 @@ impl<A: Semigroup, B: Semigroup> Semigroup for (A, B) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(all(not(feature = "std"), feature = "alloc"))]
+    use alloc::{string::ToString, vec};
 
     #[test]
     fn i32_combine() {
         assert_eq!(3i32.combine(4), 7);
     }
 
+    #[cfg(any(feature = "std", feature = "alloc"))]
     #[test]
     fn string_combine() {
         assert_eq!(
@@ -113,6 +116,7 @@ mod tests {
         );
     }
 
+    #[cfg(any(feature = "std", feature = "alloc"))]
     #[test]
     fn vec_combine() {
         assert_eq!(vec![1, 2].combine(vec![3, 4]), vec![1, 2, 3, 4]);
@@ -147,6 +151,7 @@ mod law_tests {
             prop_assert_eq!(x.combine(0.0f64), x);
         }
 
+        #[cfg(any(feature = "std", feature = "alloc"))]
         #[test]
         fn string_associativity(
             a in "[a-z]{0,10}",
@@ -158,6 +163,7 @@ mod law_tests {
             prop_assert_eq!(left, right);
         }
 
+        #[cfg(any(feature = "std", feature = "alloc"))]
         #[test]
         fn vec_associativity(
             a in prop::collection::vec(any::<i32>(), 0..5),
@@ -175,7 +181,7 @@ mod law_tests {
             b in proptest::option::of(0u16..100),
             c in proptest::option::of(0u16..100)
         ) {
-            let left = a.clone().combine(b.clone()).combine(c.clone());
+            let left = a.combine(b).combine(c);
             let right = a.combine(b.combine(c));
             prop_assert_eq!(left, right);
         }

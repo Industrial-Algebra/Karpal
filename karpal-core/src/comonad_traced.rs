@@ -31,6 +31,8 @@ impl<M: Monoid + Clone + 'static> ComonadTraced<M> for TracedF<M> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(all(not(feature = "std"), feature = "alloc"))]
+    use alloc::{format, string::String};
 
     #[test]
     fn traced_trace() {

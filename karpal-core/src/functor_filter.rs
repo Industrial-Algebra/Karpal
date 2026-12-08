@@ -39,6 +39,8 @@ impl FunctorFilter for VecF {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(all(not(feature = "std"), feature = "alloc"))]
+    use alloc::vec;
 
     #[test]
     fn option_filter_map_some() {
@@ -58,6 +60,7 @@ mod tests {
         assert_eq!(OptionF::filter(Some(-1), |x| *x > 0), None);
     }
 
+    #[cfg(any(feature = "std", feature = "alloc"))]
     #[test]
     fn vec_filter_map() {
         let result = VecF::filter_map(
@@ -67,6 +70,7 @@ mod tests {
         assert_eq!(result, vec![2, 6]);
     }
 
+    #[cfg(any(feature = "std", feature = "alloc"))]
     #[test]
     fn vec_filter() {
         assert_eq!(VecF::filter(vec![1, -2, 3, -4], |x| *x > 0), vec![1, 3]);
@@ -97,12 +101,14 @@ mod law_tests {
             prop_assert_eq!(left, right);
         }
 
+        #[cfg(any(feature = "std", feature = "alloc"))]
         #[test]
         fn vec_identity(x in prop::collection::vec(any::<i32>(), 0..10)) {
             let result = VecF::filter_map(x.clone(), Some);
             prop_assert_eq!(result, x);
         }
 
+        #[cfg(any(feature = "std", feature = "alloc"))]
         #[test]
         fn vec_composition(x in prop::collection::vec(any::<i8>(), 0..10)) {
             let f = |a: i8| if a > 0 { Some(a) } else { None };

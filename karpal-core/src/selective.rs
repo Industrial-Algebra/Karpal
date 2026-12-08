@@ -83,7 +83,7 @@ mod law_tests {
         // When all values are Err (already resolved), the function is never applied
         #[test]
         fn option_identity(x in any::<Option<i32>>()) {
-            let fab = OptionF::fmap(x, |b| Err::<i32, i32>(b));
+            let fab = OptionF::fmap(x, Err::<i32, i32>);
             let dummy: Option<fn(i32) -> i32> = Some(|_| panic!("should not be called"));
             let result = OptionF::select(fab, dummy);
             prop_assert_eq!(result, x);

@@ -334,7 +334,7 @@ mod law_tests {
             b in proptest::option::of(any::<i32>()),
             c in proptest::option::of(any::<i32>())
         ) {
-            let left = First(a.clone()).combine(First(b.clone())).combine(First(c.clone()));
+            let left = First(a).combine(First(b)).combine(First(c));
             let right = First(a).combine(First(b).combine(First(c)));
             prop_assert_eq!(left, right);
         }
@@ -345,7 +345,7 @@ mod law_tests {
             b in proptest::option::of(any::<i32>()),
             c in proptest::option::of(any::<i32>())
         ) {
-            let left = Last(a.clone()).combine(Last(b.clone())).combine(Last(c.clone()));
+            let left = Last(a).combine(Last(b)).combine(Last(c));
             let right = Last(a).combine(Last(b).combine(Last(c)));
             prop_assert_eq!(left, right);
         }

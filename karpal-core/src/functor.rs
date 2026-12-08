@@ -57,6 +57,8 @@ impl<E> Functor for EnvF<E> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(all(not(feature = "std"), feature = "alloc"))]
+    use alloc::{string::String, string::ToString, vec};
 
     #[test]
     fn option_fmap_some() {
@@ -70,18 +72,21 @@ mod tests {
         assert_eq!(result, None);
     }
 
+    #[cfg(any(feature = "std", feature = "alloc"))]
     #[test]
     fn result_fmap_ok() {
         let result = ResultF::<String>::fmap(Ok(5), |x| x + 1);
         assert_eq!(result, Ok(6));
     }
 
+    #[cfg(any(feature = "std", feature = "alloc"))]
     #[test]
     fn result_fmap_err() {
         let result = ResultF::<String>::fmap(Err("bad".to_string()), |x: i32| x + 1);
         assert_eq!(result, Err("bad".to_string()));
     }
 
+    #[cfg(any(feature = "std", feature = "alloc"))]
     #[test]
     fn vec_fmap() {
         let result = crate::hkt::VecF::fmap(vec![1, 2, 3], |x| x * 2);
@@ -100,7 +105,7 @@ mod law_tests {
     proptest! {
         #[test]
         fn option_identity(x in any::<Option<i32>>()) {
-            let result = OptionF::fmap(x.clone(), |a| a);
+            let result = OptionF::fmap(x, |a| a);
             prop_assert_eq!(result, x);
         }
 
@@ -108,14 +113,14 @@ mod law_tests {
         fn option_composition(x in any::<Option<i32>>()) {
             let f = |a: i32| a.wrapping_add(1);
             let g = |a: i32| a.wrapping_mul(2);
-            let left = OptionF::fmap(x.clone(), |a| g(f(a)));
+            let left = OptionF::fmap(x, |a| g(f(a)));
             let right = OptionF::fmap(OptionF::fmap(x, f), g);
             prop_assert_eq!(left, right);
         }
 
         #[test]
         fn result_identity(x in any::<Result<i32, u8>>()) {
-            let result = ResultF::<u8>::fmap(x.clone(), |a| a);
+            let result = ResultF::<u8>::fmap(x, |a| a);
             prop_assert_eq!(result, x);
         }
 
@@ -123,17 +128,19 @@ mod law_tests {
         fn result_composition(x in any::<Result<i32, u8>>()) {
             let f = |a: i32| a.wrapping_add(1);
             let g = |a: i32| a.wrapping_mul(2);
-            let left = ResultF::<u8>::fmap(x.clone(), |a| g(f(a)));
+            let left = ResultF::<u8>::fmap(x, |a| g(f(a)));
             let right = ResultF::<u8>::fmap(ResultF::<u8>::fmap(x, f), g);
             prop_assert_eq!(left, right);
         }
 
+        #[cfg(any(feature = "std", feature = "alloc"))]
         #[test]
         fn vec_identity(x in prop::collection::vec(any::<i32>(), 0..20)) {
             let result = crate::hkt::VecF::fmap(x.clone(), |a| a);
             prop_assert_eq!(result, x);
         }
 
+        #[cfg(any(feature = "std", feature = "alloc"))]
         #[test]
         fn vec_composition(x in prop::collection::vec(any::<i32>(), 0..20)) {
             let f = |a: i32| a.wrapping_add(1);

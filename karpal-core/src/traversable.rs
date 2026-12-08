@@ -79,6 +79,8 @@ impl Traversable for VecF {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(all(not(feature = "std"), feature = "alloc"))]
+    use alloc::vec;
 
     #[test]
     fn option_traverse_some() {
@@ -110,12 +112,14 @@ mod tests {
         assert_eq!(result, Some(Err("bad")));
     }
 
+    #[cfg(any(feature = "std", feature = "alloc"))]
     #[test]
     fn vec_traverse_all_some() {
         let result = VecF::traverse::<OptionF, _, _, _>(vec![1, 2, 3], |x| Some(x * 2));
         assert_eq!(result, Some(vec![2, 4, 6]));
     }
 
+    #[cfg(any(feature = "std", feature = "alloc"))]
     #[test]
     fn vec_traverse_one_none() {
         let result = VecF::traverse::<OptionF, _, _, _>(vec![1, 2, 3], |x| {
@@ -124,6 +128,7 @@ mod tests {
         assert_eq!(result, None);
     }
 
+    #[cfg(any(feature = "std", feature = "alloc"))]
     #[test]
     fn vec_traverse_empty() {
         let result = VecF::traverse::<OptionF, i32, i32, _>(vec![], |x| Some(x * 2));
@@ -144,6 +149,7 @@ mod law_tests {
             prop_assert_eq!(result, Some(x));
         }
 
+        #[cfg(any(feature = "std", feature = "alloc"))]
         #[test]
         fn vec_identity(x in prop::collection::vec(any::<i32>(), 0..10)) {
             let result = VecF::traverse::<OptionF, _, _, _>(x.clone(), Some);
