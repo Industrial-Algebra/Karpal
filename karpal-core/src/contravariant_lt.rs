@@ -44,6 +44,7 @@ use alloc::boxed::Box;
 /// `'a` through the associated type, allowing `Of<'a, T>` to contain
 /// references with lifetime `'a`.
 pub trait HKTLt {
+    /// The type produced from `T`, carrying lifetime `'a`.
     type Of<'a, T: 'a>;
 }
 
@@ -58,6 +59,10 @@ pub trait HKTLt {
 /// - Identity: `contramap(id, fa) == fa`
 /// - Composition: `contramap(f . g, fa) == contramap(g, contramap(f, fa))`
 pub trait ContravariantLt: HKTLt {
+    /// Pre-compose `fa` with `f`, moving the consumer to `B`.
+    ///
+    /// Returns `Self::Of<'a, B>`, which inspects a `B` by first turning it
+    /// into an `A` — with no `'static` requirement on either type.
     fn contramap<'a, A: 'a, B: 'a>(fa: Self::Of<'a, A>, f: impl Fn(B) -> A + 'a)
     -> Self::Of<'a, B>;
 }

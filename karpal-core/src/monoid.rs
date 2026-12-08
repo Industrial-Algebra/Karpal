@@ -7,6 +7,9 @@ use alloc::{string::String, vec::Vec};
 
 /// A `Semigroup` with an identity element.
 pub trait Monoid: Semigroup {
+    /// The identity element for `combine`.
+    ///
+    /// Returns `e` such that `combine(e, x) == x` and `combine(x, e) == x`.
     fn empty() -> Self;
 }
 

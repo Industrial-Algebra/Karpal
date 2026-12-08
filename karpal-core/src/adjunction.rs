@@ -29,6 +29,11 @@ use std::rc::Rc;
 /// - `counit(F::fmap(fa, unit)) == fa` for all fa: `F::Of<A>`
 /// - `U::fmap(unit(a), counit) == a` for all a: `U::Of<A>`
 ///
+/// Naturality — for `f: A -> B` and `g: B -> C`, with `fmap` taken over
+/// the composed functor `U . F` respectively `F . U`:
+/// - `fmap(unit(a), f) == unit(f(a))`
+/// - `counit(fmap(fub, g)) == g(counit(fub))`
+///
 /// Every adjunction F ⊣ U gives rise to:
 /// - A monad on `U . F` (via `unit` as pure, derived join)
 /// - A comonad on `F . U` (via `counit` as extract, derived duplicate)
@@ -434,6 +439,19 @@ impl<R: 'static> crate::contravariant::Contravariant for ContF<R> {
 /// The primary instance is the self-adjunction `ContF<R> ⊣ ContF<R>`,
 /// where `unit(a) = |k| k(a)` and `counit(b) = |k| k(b)` are the same operation.
 /// This gives rise to the continuation monad `(A -> R) -> R`.
+///
+/// # Laws
+///
+/// With `contramap` taken over the contravariant `G` respectively `F`:
+///
+/// - **Left triangle:** `contramap(unit(gb), counit) == gb` for all
+///   gb: `G::Of<B>`
+/// - **Right triangle:** `contramap(counit(fa), unit) == fa` for all
+///   fa: `F::Of<A>`
+/// - **Naturality of `unit`:** `fmap(unit(a), f) == unit(f(a))` for
+///   `f: A -> B` (`G . F` is covariant, so `fmap` here is covariant)
+/// - **Naturality of `counit`:** `fmap(counit(b), g) == counit(g(b))` for
+///   `g: B -> C`
 #[cfg(any(feature = "std", feature = "alloc"))]
 pub trait ContravariantAdjunction<F: HKT, G: HKT> {
     /// unit: A -> G(F(A))
@@ -584,6 +602,20 @@ pub trait ProfunctorFunctor {
 /// The primary instance is the identity adjunction `Id ⊣ Id`.
 /// Non-trivial instances (e.g., `Pastro ⊣ Tambara`) require profunctor
 /// transformer types.
+///
+/// # Laws
+///
+/// The triangle identities, value-first, at the component level. For the
+/// identity instance (`F = U = Id`) both `unit` and `counit` are the
+/// identity on `P<A, B>`, so each triangle reduces to a reflexive equation:
+///
+/// - **Left triangle:** `counit(unit(pab)) == pab`, i.e. `unit` followed by
+///   the `U`-image of `counit` recovers `pab`
+/// - **Right triangle:** `unit(counit(fuqab)) == fuqab`, symmetrically
+///
+/// Naturality — for a profunctor morphism `h` between the same two
+/// profunctors, `unit` and `counit` commute with it componentwise:
+/// `unit(h(pab)) == h(unit(pab))` and `counit(h(fuqab)) == h(counit(fuqab))`.
 pub trait ProfunctorAdjunction<F: ProfunctorFunctor, U: ProfunctorFunctor> {
     /// unit: P<A,B> -> U(F(P))<A,B>
     fn unit<P: HKT2, A: 'static, B: 'static>(

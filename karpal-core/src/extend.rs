@@ -13,12 +13,19 @@ use crate::hkt::{NonEmptyVec, NonEmptyVecF};
 /// "position" in the structure, producing `W<B>`.
 ///
 /// Laws:
-/// - Associativity: `extend(f, extend(g, w)) == extend(|w| f(&extend(g, w.clone())), w)`
+/// - Associativity: `extend(extend(w, g), f) == extend(w, |w| f(&extend(w.clone(), g)))`
 pub trait Extend: Functor {
+    /// Apply `f` to the whole context at every position in `wa`.
+    ///
+    /// Returns `Self::Of<B>`: `f` receives the full structure, not a bare
+    /// element.
     fn extend<A, B>(wa: Self::Of<A>, f: impl Fn(&Self::Of<A>) -> B) -> Self::Of<B>
     where
         A: Clone;
 
+    /// Replace every position with the whole context containing it.
+    ///
+    /// Returns `Self::Of<Self::Of<A>>`, the `extend` of the identity.
     fn duplicate<A>(wa: Self::Of<A>) -> Self::Of<Self::Of<A>>
     where
         A: Clone,

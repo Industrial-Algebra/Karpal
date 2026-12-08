@@ -14,8 +14,14 @@ use alloc::vec::Vec;
 /// - Identity: `filter_map(fa, Some) == fa`
 /// - Composition: `filter_map(filter_map(fa, f), g) == filter_map(fa, |a| f(a).and_then(g))`
 pub trait FunctorFilter: Functor {
+    /// Map with a partial function, dropping elements that produce `None`.
+    ///
+    /// Returns `Self::Of<B>` containing only the successful results.
     fn filter_map<A, B>(fa: Self::Of<A>, f: impl Fn(A) -> Option<B>) -> Self::Of<B>;
 
+    /// Keep only the elements satisfying `pred`.
+    ///
+    /// Returns the filtered structure, unchanged in element type.
     fn filter<A: Clone>(fa: Self::Of<A>, pred: impl Fn(&A) -> bool) -> Self::Of<A> {
         Self::filter_map(fa, |a| if pred(&a) { Some(a) } else { None })
     }

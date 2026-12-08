@@ -11,11 +11,16 @@ use alloc::{vec, vec::Vec};
 
 /// Applicative: an Apply that can lift a pure value into the functor.
 ///
-/// Laws:
-/// - Identity: `ap(pure(id), v) == v`
-/// - Homomorphism: `ap(pure(f), pure(x)) == pure(f(x))`
-/// - Interchange: `ap(u, pure(y)) == ap(pure(|f| f(y)), u)`
+/// # Laws
+///
+/// - **Identity:** `ap(pure(id), v) == v`
+/// - **Homomorphism:** `ap(pure(f), pure(x)) == pure(f(x))`
+/// - **Interchange:** `ap(u, pure(y)) == ap(pure(|f| f(y)), u)`
+/// - **`pure`/`fmap` coherence:** `ap(pure(f), fa) == fmap(fa, f)`
 pub trait Applicative: Apply {
+    /// Lift the pure value `a` into the functor.
+    ///
+    /// Returns `Self::Of<A>` holding exactly `a` with no effect added.
     fn pure<A>(a: A) -> Self::Of<A>;
 }
 

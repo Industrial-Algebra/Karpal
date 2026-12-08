@@ -14,6 +14,10 @@ use alloc::vec::Vec;
 /// Laws:
 /// - Composition: `ap(ap(fmap(compose, f), g), x) == ap(f, ap(g, x))`
 pub trait Apply: Functor {
+    /// Apply the wrapped function `ff` to the wrapped value `fa`.
+    ///
+    /// Returns the wrapped result, or the short-circuiting absence of one
+    /// when either side has no value.
     fn ap<A, B, F>(ff: Self::Of<F>, fa: Self::Of<A>) -> Self::Of<B>
     where
         A: Clone,

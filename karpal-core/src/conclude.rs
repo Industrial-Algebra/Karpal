@@ -16,6 +16,10 @@ use alloc::boxed::Box;
 /// - Left identity: `choose(f, conclude(absurd), fa) ≈ contramap(from_right . f, fa)`
 /// - Right identity: `choose(f, fa, conclude(absurd)) ≈ contramap(from_left . f, fa)`
 pub trait Conclude: Decide {
+    /// The identity for `choose`, witnessed by an uninhabited `A`.
+    ///
+    /// Returns a predicate over `A` that is vacuously true, since `A` has
+    /// no inhabitants to test.
     fn conclude<A: 'static>(f: impl Fn(A) -> core::convert::Infallible + 'static) -> Self::Of<A>;
 }
 

@@ -15,6 +15,9 @@ use alloc::vec::Vec;
 /// - Right identity: `alt(a, zero()) == a`
 /// - Annihilation: `fmap(f, zero()) == zero()`
 pub trait Plus: Alt {
+    /// The empty element for `alt`.
+    ///
+    /// Returns `Self::Of<A>` carrying no value, whatever `A` is.
     fn zero<A>() -> Self::Of<A>;
 }
 

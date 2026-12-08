@@ -12,10 +12,20 @@ use alloc::vec::Vec;
 
 /// Traversable: a Functor + Foldable that can be traversed with an effect.
 ///
-/// Laws:
-/// - Identity: `traverse::<IdentityF, _, _, _, _>(fa, pure) == pure(fa)`
-///   (We test with OptionF as the effect.)
+/// # Laws
+///
+/// Written for the effect `G: Applicative` that `traverse` parameterizes
+/// over; `traverse` is always `Self`'s implementation.
+///
+/// - **Identity:** `traverse::<G, _, _, _>(fa, G::pure) == G::pure(fa)`
+/// - **Composition:** `traverse(traverse(fa, f), g) == traverse(fa, |a| traverse(f(a), g))`
+/// - **Naturality:** `G::fmap(traverse(fa, f), g) == traverse(fa, |a| G::fmap(f(a), g))`
 pub trait Traversable: Functor + Foldable {
+    /// Traverse `fa`, applying the effectful `f` to each element and
+    /// sequencing the results.
+    ///
+    /// Returns `Self::Of<B>` wrapped in the effect `G`: every effect from
+    /// `f` runs (left to right), and the structure is rebuilt inside `G`.
     fn traverse<G, A, B, F>(fa: Self::Of<A>, f: F) -> G::Of<Self::Of<B>>
     where
         G: Applicative,

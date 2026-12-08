@@ -6,6 +6,9 @@ use alloc::{string::String, vec::Vec};
 
 /// A type with an associative binary operation.
 pub trait Semigroup {
+    /// Combine `self` with `other`.
+    ///
+    /// Returns the combined value; the operation must be associative.
     fn combine(self, other: Self) -> Self;
 }
 

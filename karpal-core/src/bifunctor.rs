@@ -6,19 +6,28 @@ use crate::hkt::{HKT2, ResultBF, TupleF};
 /// Bifunctor: maps over both type parameters of a two-parameter type constructor.
 ///
 /// Laws:
-/// - Identity: `bimap(id, id, fab) == fab`
-/// - Composition: `bimap(f . g, h . i, fab) == bimap(f, h, bimap(g, i, fab))`
+/// - Identity: `bimap(fab, id, id) == fab`
+/// - Composition: `bimap(bimap(fab, g, i), f, h) == bimap(fab, f . g, h . i)`
 pub trait Bifunctor: HKT2 {
+    /// Map `f` over the first parameter and `g` over the second.
+    ///
+    /// Returns `Self::P<C, D>`: both sides of `fab` transformed at once.
     fn bimap<A, B, C, D>(
         fab: Self::P<A, B>,
         f: impl Fn(A) -> C,
         g: impl Fn(B) -> D,
     ) -> Self::P<C, D>;
 
+    /// Map only the first parameter, leaving the second untouched.
+    ///
+    /// Returns `Self::P<C, B>`.
     fn first<A, B, C>(fab: Self::P<A, B>, f: impl Fn(A) -> C) -> Self::P<C, B> {
         Self::bimap(fab, f, |b| b)
     }
 
+    /// Map only the second parameter, leaving the first untouched.
+    ///
+    /// Returns `Self::P<A, D>`.
     fn second<A, B, D>(fab: Self::P<A, B>, g: impl Fn(B) -> D) -> Self::P<A, D> {
         Self::bimap(fab, |a| a, g)
     }

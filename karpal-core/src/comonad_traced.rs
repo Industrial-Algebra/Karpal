@@ -13,6 +13,10 @@ use alloc::boxed::Box;
 /// Laws:
 /// - `trace(M::empty(), wa) == extract(wa)` (tracing with identity is extract)
 pub trait ComonadTraced<M: Monoid>: HKT {
+    /// Run the traced computation at trace value `m`.
+    ///
+    /// Returns the `A` produced by the underlying function when applied
+    /// to `m`.
     fn trace<A>(m: M, wa: &Self::Of<A>) -> A;
 
     /// Extract the focused value (equivalent to `trace(M::empty(), wa)`).

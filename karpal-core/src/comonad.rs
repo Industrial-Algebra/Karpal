@@ -16,6 +16,10 @@ use crate::hkt::{NonEmptyVec, NonEmptyVecF};
 /// - Right identity: `extend(w, |w| extract(w)) == w`
 /// - Associativity (inherited from Extend)
 pub trait Comonad: Extend {
+    /// Extract the focused value from the context.
+    ///
+    /// Returns the single `A` that `wa` surrounds; this operation must be
+    /// total for every `Self::Of<A>`.
     fn extract<A: Clone>(wa: &Self::Of<A>) -> A;
 }
 

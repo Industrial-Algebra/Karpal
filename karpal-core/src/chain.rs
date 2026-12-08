@@ -14,6 +14,10 @@ use alloc::vec::Vec;
 /// Laws:
 /// - Associativity: `chain(chain(m, f), g) == chain(m, |x| chain(f(x), g))`
 pub trait Chain: Apply {
+    /// Sequence `fa` into `f`, letting each produced value choose the next
+    /// computation.
+    ///
+    /// Returns the final `Self::Of<B>`.
     fn chain<A, B>(fa: Self::Of<A>, f: impl Fn(A) -> Self::Of<B>) -> Self::Of<B>;
 }
 

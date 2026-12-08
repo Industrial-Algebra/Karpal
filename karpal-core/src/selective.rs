@@ -23,6 +23,11 @@ use crate::hkt::OptionF;
 ///   (Mokhov et al., *Applicative selective functors*); **not yet witnessed
 ///   by property tests** — see the audit law inventory for the worklist.
 pub trait Selective: Applicative {
+    /// Branch on the `Result` inside the effect, applying `ff` only for
+    /// `Ok`.
+    ///
+    /// Returns `Self::Of<B>`: `Err(b)` is already resolved and passes
+    /// through untouched.
     fn select<A, B, F>(fab: Self::Of<Result<A, B>>, ff: Self::Of<F>) -> Self::Of<B>
     where
         A: Clone,

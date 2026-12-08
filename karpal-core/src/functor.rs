@@ -8,7 +8,20 @@ use crate::hkt::{NonEmptyVec, NonEmptyVecF};
 use alloc::vec::Vec;
 
 /// Covariant functor: lifts a function `A -> B` into `F<A> -> F<B>`.
+///
+/// # Laws
+///
+/// - **Identity:** `fmap(fa, |a| a) == fa`
+/// - **Composition:** `fmap(fa, |a| g(f(a))) == fmap(fmap(fa, f), g)`
+///
+/// Two function-valued results are equal when they agree on every
+/// argument (extensional equality) — the instances here wrap closures, so
+/// structural equality is not available for them.
 pub trait Functor: HKT {
+    /// Map `f` over the contents of `fa`, preserving the shape.
+    ///
+    /// Returns the same container with every `A` replaced by its image
+    /// under `f`.
     fn fmap<A, B>(fa: Self::Of<A>, f: impl Fn(A) -> B) -> Self::Of<B>;
 }
 

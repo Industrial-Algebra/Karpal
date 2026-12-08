@@ -12,7 +12,14 @@ use alloc::boxed::Box;
 /// Laws:
 /// - `peek(pos(wa), wa) == extract(wa)` (peeking at current position is extract)
 pub trait ComonadStore<S>: HKT {
+    /// Read the current position in the store.
+    ///
+    /// Returns the `S` index that `wa` is currently focused on.
     fn pos<A>(wa: &Self::Of<A>) -> S;
+
+    /// Read the value at position `s` without moving the focus.
+    ///
+    /// Returns the `A` stored at `s`.
     fn peek<A>(s: S, wa: &Self::Of<A>) -> A;
 
     /// Extract the focused value (equivalent to `peek(pos(wa), wa)`).

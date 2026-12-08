@@ -16,6 +16,9 @@ use crate::hkt::HKT2;
 /// This follows the same pattern as `NaturalTransformation<F, G>`:
 /// a marker type witnesses the transformation between two profunctors.
 pub trait DinaturalTransformation<P: HKT2, Q: HKT2> {
+    /// Transform the diagonal component `P<A, A>` into `Q<A, A>`.
+    ///
+    /// Returns `Q`'s component at the same type `A`.
     fn transform<A: 'static>(paa: P::P<A, A>) -> Q::P<A, A>;
 }
 

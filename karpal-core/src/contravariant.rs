@@ -24,6 +24,10 @@ use alloc::boxed::Box;
 /// For a full investigation of this limitation, see the design document:
 /// [Contravariant Lifetime Bounds](https://github.com/Industrial-Algebra/Karpal/blob/develop/docs/dev/contravariant-lifetime-bounds.md).
 pub trait Contravariant: HKT {
+    /// Pre-compose `fa` with `f`, moving the consumer to `B`.
+    ///
+    /// Returns `Self::Of<B>`, which inspects a `B` by first turning it
+    /// into an `A`.
     fn contramap<A: 'static, B>(fa: Self::Of<A>, f: impl Fn(B) -> A + 'static) -> Self::Of<B>;
 }
 

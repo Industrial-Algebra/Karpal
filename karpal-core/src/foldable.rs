@@ -13,8 +13,14 @@ use alloc::vec::Vec;
 /// Laws:
 /// - fold_map consistency: `fold_map(fa, f) == fold_right(fa, M::empty(), |a, acc| f(a).combine(acc))`
 pub trait Foldable: HKT {
+    /// Fold `fa` right-associatively, starting from `init`.
+    ///
+    /// Returns the accumulated `B`.
     fn fold_right<A, B>(fa: Self::Of<A>, init: B, f: impl Fn(A, B) -> B) -> B;
 
+    /// Map each element into a `Monoid` and combine the results.
+    ///
+    /// Returns the combined `M`, or `M::empty()` when `fa` holds nothing.
     fn fold_map<A, M: Monoid>(fa: Self::Of<A>, f: impl Fn(A) -> M) -> M {
         Self::fold_right(fa, M::empty(), |a, acc| f(a).combine(acc))
     }

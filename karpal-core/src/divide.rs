@@ -14,6 +14,9 @@ use alloc::boxed::Box;
 /// - Associativity: `divide(f, divide(g, a, b), c) == divide(h, a, divide(i, b, c))`
 ///   (where f/g/h/i are appropriate splitting functions)
 pub trait Divide: Contravariant {
+    /// Split `C` with `f` and feed each half to the matching side.
+    ///
+    /// Returns a consumer of `C` that combines `fa` and `fb`.
     fn divide<A: 'static, B: 'static, C: 'static>(
         f: impl Fn(C) -> (A, B) + 'static,
         fa: Self::Of<A>,
