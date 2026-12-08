@@ -15,11 +15,12 @@
 //!
 //! # Laws
 //!
-//! Each typeclass documents its laws on the trait. Property tests for
-//! each instance live in the trait's module under `law_tests`; the
-//! 0.10 audit's per-trait law inventory (which instances are witnessed,
-//! which have `ObligationBundle` constructors) is in
-//! `docs/plans/audit-0.10-karpal-core-r1.md`.
+//! Each typeclass documents its laws on the trait. Property-based law
+//! tests generally live in the trait's module under `law_tests`; some
+//! instances are witnessed by fixed-example tests under `tests` instead.
+//! Exactly which instances are witnessed by which kind of test — and
+//! which have `ObligationBundle` constructors — is the 0.10 audit's
+//! per-trait law inventory in `docs/plans/audit-0.10-karpal-core-r1.md`.
 //!
 //! # Numeric instances
 //!
@@ -135,8 +136,8 @@ pub mod functor_filter;
 /// The `HKT`/`HKT2` constructor-marker encoding and the concrete
 /// constructors (`OptionF`, `ResultF`, `VecF`, `IdentityF`, `EnvF`, …).
 pub mod hkt;
-/// `Invariant`: maps with both a covariant function and its contravariant
-/// inverse, so neither variance is required.
+/// `Invariant`: maps with a forward function and a backward-direction
+/// function, requiring neither variance.
 pub mod invariant;
 /// The `do_!` monadic do-notation macro, desugaring bindings into nested
 /// `Chain::chain` calls.
