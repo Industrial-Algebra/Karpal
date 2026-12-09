@@ -4,9 +4,35 @@
 use crate::semiring::Semiring;
 
 /// A `Semiring` with additive inverses.
+///
+/// # Floating-point instances (`f32`, `f64`) are approximate
+///
+/// IEEE 754 floats do not satisfy these laws exactly, and this crate
+/// does not pretend they do. The instances are provided because they are
+/// useful, with the following **documented exceptions**:
+///
+/// - **Overflow to infinity** breaks associativity and distributivity:
+///   `(f64::MAX * 2.0) * 0.5` is `inf` while `f64::MAX * (2.0 * 0.5)` is
+///   `f64::MAX`; `f64::MAX * (2.0 + -2.0)` is `0.0` while
+///   `f64::MAX * 2.0 + f64::MAX * -2.0` is `NaN`.
+/// - **`inf` and `NaN` have no inverse**: `f64::INFINITY.combine(f64::INFINITY.invert())`
+///   is `NaN`, not `0.0`.
+/// - **Subnormals** break the inverse law: the reciprocal of
+///   `f64::from_bits(1)` is `inf`, so `x * x.reciprocal()` is not `1.0`.
+/// - **Signed zero**: the identity law holds under `==` (`0.0 + -0.0 == 0.0`),
+///   but the sign bit of `-0.0` is not preserved by addition.
+///
+/// For finite operands away from overflow, the laws hold to within
+/// rounding. Code that needs exact associativity (e.g. parallel
+/// reduction with bit-identical results) must not rely on these
+/// instances. This mirrors `karpal-core`'s floating-point `Semigroup`
+/// caveat; the additional failures here are multiplicative.
 pub trait Ring: Semiring {
+    /// Additive inverse. Integer instances wrap (`i16::MIN.negate() == i16::MIN`);
+    /// float instances are approximate — see the trait caveat.
     fn negate(self) -> Self;
 
+    /// Subtraction, `self.add(other.negate())`.
     fn sub(self, other: Self) -> Self
     where
         Self: Sized,

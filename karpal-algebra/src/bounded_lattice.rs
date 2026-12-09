@@ -9,7 +9,9 @@ use crate::lattice::Lattice;
 /// - `a.join(bottom()) == a`
 /// - `a.meet(top()) == a`
 pub trait BoundedLattice: Lattice {
+    /// The greatest element of the lattice (`MAX` on the integer instances).
     fn top() -> Self;
+    /// The least element of the lattice (`MIN` on the integer instances).
     fn bottom() -> Self;
 }
 

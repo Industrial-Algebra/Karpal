@@ -5,6 +5,8 @@ use crate::field::Field;
 use crate::module::Module;
 
 /// A `Module` over a `Field` — a vector space.
+///
+/// See the floating-point caveat on `Module` and `Field`.
 pub trait VectorSpace<F: Field>: Module<F> {}
 
 impl VectorSpace<f32> for f32 {}

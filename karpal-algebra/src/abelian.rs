@@ -9,6 +9,8 @@ use crate::group::Group;
 ///
 /// This is a marker trait — commutativity is verified by property tests,
 /// not enforced at the type level.
+///
+/// The floating-point caveat on `Group` applies to `f32`/`f64` here as well.
 pub trait AbelianGroup: Group {}
 
 macro_rules! impl_abelian {

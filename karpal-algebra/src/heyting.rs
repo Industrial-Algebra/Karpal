@@ -10,12 +10,20 @@ use crate::bounded_lattice::BoundedLattice;
 /// the law of excluded middle does not hold: `¬¬a ≠ a` in general. Heyting
 /// algebras are the algebraic semantics of intuitionistic logic.
 ///
-/// Laws (in addition to `BoundedLattice` laws):
-/// - `a ∧ (a → b) = a ∧ b` (modus ponens / adjunction)
-/// - `a → a = top()` (identity)
-/// - `a → bottom() = ¬a` (negation as implication of bottom)
-/// - `¬a = a → bottom()` (negation definition)
-/// - `¬¬a ≤ a` (double negation is weaker than identity)
+/// Laws (in addition to the `BoundedLattice` laws):
+///
+/// - **Residuation** (the defining law — `implies` is right adjoint to
+///   `meet`): for all `a`, `b`, `c`, `c ≤ a.implies(b)` **iff**
+///   `a.meet(c) ≤ b`. Every other law here follows from it.
+/// - `a.implies(a) == top()` (identity)
+/// - `a.meet(a.implies(b)) == a.meet(b)` (modus ponens, as an equation)
+/// - `a.implies(bottom()) == a.neg()` — `neg` is *defined* as this
+/// - **`a ≤ a.neg().neg()`** — double negation is *weaker* than identity
+///   (`¬¬a` is above `a`, not below). The converse `¬¬a ≤ a` is the law
+///   of **double-negation elimination**, equivalent to excluded middle;
+///   a Heyting algebra does **not** require it, and the integer
+///   instances below do not satisfy it (`0i32.neg().neg() == i32::MAX`).
+/// - Distributivity: `a.meet(b.join(c)) == a.meet(b).join(a.meet(c))`
 ///
 /// The structured emptiness lattice Ω is the canonical non-Boolean Heyting
 /// algebra instance.
@@ -49,7 +57,7 @@ macro_rules! impl_heyting_for_ord {
         $(
             impl HeytingAlgebra for $t {
                 fn implies(self, other: Self) -> Self {
-                    // For totally ordered sets: a → b = top if a ≤ b, else b
+                    // For a total order with top/bottom = MAX/MIN: a → b = top if a ≤ b, else b. This is the right adjoint to meet (min): c ≤ (a→b) iff min(a,c) ≤ b — verify both cases.
                     if self <= other {
                         Self::top()
                     } else {

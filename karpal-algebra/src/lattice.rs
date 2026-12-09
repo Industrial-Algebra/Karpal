@@ -8,8 +8,28 @@
 /// - Commutativity: `a.join(b) == b.join(a)` (and meet)
 /// - Idempotency: `a.join(a) == a` (and meet)
 /// - Absorption: `a.join(a.meet(b)) == a` and `a.meet(a.join(b)) == a`
+///
+/// # Floating-point instances (`f32`, `f64`) are approximate
+///
+/// `join` is `max` and `meet` is `min`. For operands that are **not
+/// `NaN`**, all lattice laws hold. With `NaN` they do not, because IEEE
+/// `max`/`min` return the non-`NaN` operand when exactly one side is
+/// `NaN`:
+///
+/// - **Absorption fails**: `f64::NAN.join(f64::NAN.meet(1.0))` is `1.0`,
+///   not `NaN` — the `NaN` operand is lost.
+/// - `NaN.join(NaN)` is `NaN`, which is not `==` to itself, so even
+///   idempotence is false under `==`.
+///
+/// The instances are kept because total-order lattices over non-`NaN`
+/// floats are useful; do not rely on lattice laws when `NaN` may be
+/// present. (`karpal-algebra` deliberately does not define a `NaN`-
+/// ordering here; if you need one, wrap the float in a newtype with a
+/// total order first.)
 pub trait Lattice: Sized {
+    /// Least upper bound (`max` on ordered instances).
     fn join(self, other: Self) -> Self;
+    /// Greatest lower bound (`min` on ordered instances).
     fn meet(self, other: Self) -> Self;
 }
 
