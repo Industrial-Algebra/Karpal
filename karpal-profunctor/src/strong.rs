@@ -20,10 +20,12 @@ use crate::profunctor::Profunctor;
 ///   (`first` commutes with mapping the focused component.)
 /// - **The untouched context is untouched (dinaturality):** for any
 ///   `h: C -> C'`, `lmap(|(a, c)| (a, h(c)), first(p)) ==
-///   rmap(|(b, c)| (b, h(c)), first(p))` — where the `first` on each side is
-///   instantiated at the context type that makes the sides meet (`C` on the
-///   left's `first`, `C'` on the right's). Mapping the context before or after
-///   `first(p)` gives the same function `A × C -> B × C'`.
+///   rmap(|(b, c)| (b, h(c)), first(p))`, where **both sides have type
+///   `P<A × C, B × C'>`** and the two `first`s are instantiated at
+///   different context types: the **left** `first` is at `C'` (it consumes
+///   what `id × h` produces), the **right** `first` is at `C` (it produces
+///   what `id × h` consumes). Mapping the context before or after `first(p)`
+///   gives the same function `A × C -> B × C'`.
 /// - **`second` via `first`:** `second(p) == dimap(|(c, a)| (a, c), |(b, c)| (c, b), first(p))`.
 /// - **Unit coherence:** adding and then removing a `()` context recovers `p`:
 ///   `dimap(|a| (a, ()), |(b, ())| b, first(p)) == p`.
@@ -104,25 +106,34 @@ mod law_tests {
             prop_assert_eq!(lhs((a, c)), rhs((a, c)));
         }
 
-        /// Dinaturality of the untouched context: mapping `C` in before
-        /// `first(p)` gives the same function as mapping it out after.
-        ///
-        /// The equation, instantiated exactly: `lmap(id × h, first_C(p)) ==
-        /// rmap(id × h, first_C'(p))`.
+        /// Dinaturality of the untouched context, instantiated at DISTINCT
+        /// context types (`C = i16`, `C' = i32`) so that the compiler pins
+        /// which `first` is which.
         #[test]
-        fn fnp_first_untouched_context(a in any::<i32>(), c in any::<i32>()) {
-            let h = |c: i32| c.wrapping_add(1);
-            // LHS: lmap(id × h, first_C(p))   — map context IN
-            let lhs = FnP::lmap(move |(a, c): (i32, i32)| (a, h(c)), FnP::first::<i32, i32, i32>(fnp_p()));
-            // RHS: rmap(id × h, first_C'(p)) — map context OUT. Since h: i32 -> i32 here,
-            // both firsts are at i32; the equation is still the dinaturality one (the
-            // two sides are DIFFERENT compositions that must agree pointwise).
-            let rhs = FnP::rmap(move |(b, c): (i32, i32)| (b, h(c)), FnP::first::<i32, i32, i32>(fnp_p()));
+        fn fnp_first_untouched_context(a in any::<i32>(), c in any::<i16>()) {
+            // Dinaturality in the context, at DISTINCT context types so the
+            // two `first`s' types are pinned by the compiler:
+            //   lmap(id × h, first_{C'}(p)) == rmap(id × h, first_C(p))
+            // with h: i16 -> i32. Both sides: (i32, i16) -> (i32, i32).
+            let h = |c: i16| i32::from(c).wrapping_add(1);
+            let lhs = FnP::lmap(
+                move |(a, c): (i32, i16)| (a, h(c)),
+                FnP::first::<i32, i32, i32>(fnp_p()), // first at C' = i32
+            );
+            let rhs = FnP::rmap(
+                move |(b, c): (i32, i16)| (b, h(c)),
+                FnP::first::<i32, i32, i16>(fnp_p()), // first at C = i16
+            );
             prop_assert_eq!(lhs((a, c)), rhs((a, c)));
         }
 
-        /// Specialization of dinaturality at `h = id`; kept as the direct
-        /// statement that `first(p)` leaves `C` alone.
+        /// Direct context-preservation: `first(p)` returns the context
+        /// unchanged and its focused output does not depend on the context.
+        /// This is NOT a specialization of dinaturality — `h = id` there
+        /// collapses to `lmap(id, x) == rmap(id, x)`, a tautology. It is a
+        /// separate, stronger statement about `first` itself, kept because
+        /// it is the direct optic-level guarantee ("the untouched part is
+        /// untouched") that dinaturality only implies indirectly.
         #[test]
         fn fnp_first_preserves_context(a in any::<i32>(), c in -100i32..100) {
             let h = |x: i32| x.wrapping_add(1);
@@ -135,20 +146,22 @@ mod law_tests {
             prop_assert_eq!(lhs, (b, h(c)));
         }
 
-        /// The read-only degenerate reading of dinaturality: both
-        /// `lmap(id × h)` and `rmap(id × h)` collapse to "context ignored", so
+        /// Dinaturality of the untouched context at DISTINCT context types
+        /// (`C = i16`, `C' = i32`), read-only form: the left `first` is at
+        /// `C' = i32`, the right `first` is at `C = i16`. Both sides have type
+        /// `(i32, i16) -> i32`, and both collapse to "context ignored", so
         /// reading `(a, h(c))` equals reading `(a, c)` for any `h`.
         #[test]
-        fn forget_first_untouched_context(a in any::<i32>(), c in -100i32..100) {
-            let h = |x: i32| x.wrapping_add(1);
+        fn forget_first_untouched_context(a in any::<i32>(), c in any::<i16>()) {
+            let h = |c: i16| i32::from(c).wrapping_add(1);
 
-            let lhs = <ForgetF<i32> as Profunctor>::lmap::<(i32, i32), i32, (i32, i32)>(
-                move |(a, c): (i32, i32)| (a, h(c)),
-                <ForgetF<i32> as Strong>::first::<i32, i32, i32>(forget_p()),
+            let lhs = <ForgetF<i32> as Profunctor>::lmap::<(i32, i32), i32, (i32, i16)>(
+                move |(a, c): (i32, i16)| (a, h(c)),
+                <ForgetF<i32> as Strong>::first::<i32, i32, i32>(forget_p()), // first at C' = i32
             );
-            let rhs = <ForgetF<i32> as Profunctor>::rmap::<(i32, i32), (i32, i32), (i32, i32)>(
-                move |(b, c): (i32, i32)| (b, h(c)),
-                <ForgetF<i32> as Strong>::first::<i32, i32, i32>(forget_p()),
+            let rhs = <ForgetF<i32> as Profunctor>::rmap::<(i32, i16), (i32, i16), (i32, i32)>(
+                move |(b, c): (i32, i16)| (b, h(c)),
+                <ForgetF<i32> as Strong>::first::<i32, i32, i16>(forget_p()), // first at C = i16
             );
 
             prop_assert_eq!(lhs((a, c)), rhs((a, c)));
