@@ -15,15 +15,33 @@ pub trait Field: Ring {
     }
 }
 
+// Approximate instance — see the trait's floating-point caveat (F5).
 impl Field for f32 {
     fn reciprocal(self) -> Self {
         1.0 / self
     }
+
+    fn div(self, other: Self) -> Self {
+        // Native division: `self * reciprocal` overflows the intermediate for
+        // subnormal divisors and returns inf/NaN where the true quotient is
+        // representable (`t.div(t)` must be `1.0`, not `inf`). Float division is
+        // therefore NOT `mul ∘ reciprocal` bit-for-bit — see the trait caveat (F5).
+        self / other
+    }
 }
 
+// Approximate instance — see the trait's floating-point caveat (F5).
 impl Field for f64 {
     fn reciprocal(self) -> Self {
         1.0 / self
+    }
+
+    fn div(self, other: Self) -> Self {
+        // Native division: `self * reciprocal` overflows the intermediate for
+        // subnormal divisors and returns inf/NaN where the true quotient is
+        // representable (`t.div(t)` must be `1.0`, not `inf`). Float division is
+        // therefore NOT `mul ∘ reciprocal` bit-for-bit — see the trait caveat (F5).
+        self / other
     }
 }
 
@@ -62,6 +80,21 @@ mod tests {
     fn f32_reciprocal() {
         assert!((2.0f32.reciprocal() - 0.5).abs() < 1e-6);
     }
+
+    #[test]
+    fn subnormal_div_itself_is_one() {
+        // `reciprocal` overflows to `inf` for the smallest subnormal, so the
+        // default `mul ∘ reciprocal` would give `inf` here.
+        assert_eq!(f64::from_bits(1).div(f64::from_bits(1)), 1.0);
+        assert_eq!(f32::from_bits(1).div(f32::from_bits(1)), 1.0);
+    }
+
+    #[test]
+    fn zero_div_subnormal_is_zero() {
+        // `0.0 * inf` is NaN; the true quotient is representable and is `0.0`.
+        assert_eq!(0.0f64.div(f64::from_bits(1)), 0.0);
+        assert_eq!(0.0f32.div(f32::from_bits(1)), 0.0);
+    }
 }
 
 #[cfg(test)]
@@ -82,9 +115,16 @@ mod law_tests {
             a in proptest::num::f64::NORMAL.prop_filter("bounded", |x| x.abs() < 1e6),
             b in proptest::num::f64::NORMAL.prop_filter("non-zero bounded", |x| x.abs() > 1e-10 && x.abs() < 1e6)
         ) {
+            // approximate: native `/` and `mul ∘ reciprocal` agree to within a few
+            // ulps for normal operands and diverge only when the reciprocal itself
+            // overflows (subnormal divisors) — see the F7 tests below. The
+            // tolerance is relative because the quotient can reach 1e16 here.
             let left = a.div(b);
             let right = a.mul(b.reciprocal());
-            prop_assert!((left - right).abs() < 1e-6, "a/b={}, a*b^-1={}", left, right);
+            prop_assert!(
+                (left - right).abs() <= left.abs().max(right.abs()) * 1e-12,
+                "a/b={}, a*b^-1={}", left, right
+            );
         }
     }
 }

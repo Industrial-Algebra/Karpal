@@ -39,6 +39,10 @@ impl Lattice for bool {
     }
 }
 
+// Approximate instance — `f32`/`f64` `max`/`min` satisfy the lattice laws for
+// all non-NaN operands, and IEEE propagates the non-NaN operand when exactly
+// one side is NaN. Both-NaN and NaN-absorption are NOT lawful (see the trait
+// caveat, F5/F6).
 impl Lattice for f32 {
     fn join(self, other: Self) -> Self {
         f32::max(self, other)
@@ -48,6 +52,7 @@ impl Lattice for f32 {
     }
 }
 
+// Approximate instance — see the marker above (F5/F6).
 impl Lattice for f64 {
     fn join(self, other: Self) -> Self {
         f64::max(self, other)
@@ -131,5 +136,42 @@ mod law_tests {
         fn absorption_meet_join(a in any::<i32>(), b in any::<i32>()) {
             prop_assert_eq!(a.meet(a.join(b)), a);
         }
+
+        // Finite floats: every lattice law holds exactly (no NaN operand, no
+        // rounding — `max`/`min` return one of their inputs).
+        #[test]
+        fn float_lattice_laws_hold_when_finite(
+            a in any::<f64>().prop_filter("finite", |x| x.is_finite()),
+            b in any::<f64>().prop_filter("finite", |x| x.is_finite()),
+            c in any::<f64>().prop_filter("finite", |x| x.is_finite()),
+        ) {
+            // Associativity
+            prop_assert_eq!(a.join(b).join(c), a.join(b.join(c)));
+            prop_assert_eq!(a.meet(b).meet(c), a.meet(b.meet(c)));
+            // Commutativity
+            prop_assert_eq!(a.join(b), b.join(a));
+            prop_assert_eq!(a.meet(b), b.meet(a));
+            // Idempotency
+            prop_assert_eq!(a.join(a), a);
+            prop_assert_eq!(a.meet(a), a);
+            // Absorption
+            prop_assert_eq!(a.join(a.meet(b)), a);
+            prop_assert_eq!(a.meet(a.join(b)), a);
+            // Both bounds
+            prop_assert!(a.meet(b) <= a);
+            prop_assert!(a.meet(b) <= b);
+            prop_assert!(a.join(b) >= a);
+            prop_assert!(a.join(b) >= b);
+        }
+    }
+
+    #[test]
+    fn float_lattice_nan_absorption_fails_is_documented() {
+        // Pins the documented exception: IEEE `max`/`min` drop the NaN operand,
+        // so absorption is not lawful for NaN inputs. If someone "fixes" the
+        // instance, this test must be updated deliberately along with the
+        // caveat.
+        assert_eq!(f64::NAN.join(f64::NAN.meet(1.0)), 1.0);
+        assert!(!f64::NAN.join(f64::NAN.meet(1.0)).is_nan());
     }
 }

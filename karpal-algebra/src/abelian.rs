@@ -17,7 +17,18 @@ macro_rules! impl_abelian {
     };
 }
 
-impl_abelian!(i8, i16, i32, i64, i128, f32, f64);
+impl_abelian!(i8, i16, i32, i64, i128);
+
+macro_rules! impl_abelian_approx {
+    ($($t:ty),*) => {
+        $(
+            // Approximate instance — see the trait's floating-point caveat (F5).
+            impl AbelianGroup for $t {}
+        )*
+    };
+}
+
+impl_abelian_approx!(f32, f64);
 
 impl<A: AbelianGroup, B: AbelianGroup> AbelianGroup for (A, B) {}
 
@@ -34,8 +45,9 @@ mod law_tests {
 
         #[test]
         fn f64_commutativity(a in -100.0f64..100.0, b in -100.0f64..100.0) {
-            let left = a + b;
-            let right = b + a;
+            // approximate: exercises the trait's `combine`, not Rust's `+`
+            let left = a.combine(b);
+            let right = b.combine(a);
             prop_assert!((left - right).abs() < 1e-10);
         }
     }

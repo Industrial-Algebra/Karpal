@@ -18,9 +18,28 @@ pub trait Group: Monoid {
     }
 }
 
+// Integer types invert with **wrapping** negation. `-self` panics in debug
+// builds at `MIN` and silently wraps in release; `wrapping_neg` is total and
+// makes the inverse laws hold over the full domain (including `MIN`, whose
+// inverse is itself).
 macro_rules! impl_signed_group {
     ($($t:ty),*) => {
         $(
+            impl Group for $t {
+                fn invert(self) -> Self {
+                    self.wrapping_neg()
+                }
+            }
+        )*
+    };
+}
+
+impl_signed_group!(i8, i16, i32, i64, i128);
+
+macro_rules! impl_signed_group_approx {
+    ($($t:ty),*) => {
+        $(
+            // Approximate instance — see the trait's floating-point caveat (F5).
             impl Group for $t {
                 fn invert(self) -> Self {
                     -self
@@ -30,7 +49,7 @@ macro_rules! impl_signed_group {
     };
 }
 
-impl_signed_group!(i8, i16, i32, i64, i128, f32, f64);
+impl_signed_group_approx!(f32, f64);
 
 impl<A: Group, B: Group> Group for (A, B) {
     fn invert(self) -> Self {
@@ -66,13 +85,15 @@ mod law_tests {
     use proptest::prelude::*;
 
     proptest! {
+        // Full width: the law must hold at `MIN` too (whose inverse is itself
+        // under wrapping negation).
         #[test]
-        fn left_inverse(a in -100i16..100i16) {
+        fn left_inverse(a in any::<i16>()) {
             prop_assert_eq!(a.invert().combine(a), i16::empty());
         }
 
         #[test]
-        fn right_inverse(a in -100i16..100i16) {
+        fn right_inverse(a in any::<i16>()) {
             prop_assert_eq!(a.combine(a.invert()), i16::empty());
         }
 
@@ -80,5 +101,25 @@ mod law_tests {
         fn combine_inverse_is_combine_invert(a in -50i16..50i16, b in -50i16..50i16) {
             prop_assert_eq!(a.combine_inverse(b), a.combine(b.invert()));
         }
+    }
+
+    #[test]
+    fn min_invert_is_min_and_lawful() {
+        // `MIN.negate()` panicked here in debug builds before wrapping made
+        // the inverse total; the inverse of `MIN` is `MIN`.
+        assert_eq!(i8::MIN.invert(), i8::MIN);
+        assert_eq!(i8::MIN.invert().combine(i8::MIN), i8::empty());
+
+        assert_eq!(i16::MIN.invert(), i16::MIN);
+        assert_eq!(i16::MIN.invert().combine(i16::MIN), i16::empty());
+
+        assert_eq!(i32::MIN.invert(), i32::MIN);
+        assert_eq!(i32::MIN.invert().combine(i32::MIN), i32::empty());
+
+        assert_eq!(i64::MIN.invert(), i64::MIN);
+        assert_eq!(i64::MIN.invert().combine(i64::MIN), i64::empty());
+
+        assert_eq!(i128::MIN.invert(), i128::MIN);
+        assert_eq!(i128::MIN.invert().combine(i128::MIN), i128::empty());
     }
 }
