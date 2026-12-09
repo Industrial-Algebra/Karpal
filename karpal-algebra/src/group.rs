@@ -25,7 +25,7 @@ use karpal_core::Monoid;
 /// - **Signed zero**: the identity law holds under `==` (`0.0 + -0.0 == 0.0`),
 ///   but the sign bit of `-0.0` is not preserved by addition.
 ///
-/// For finite operands away from overflow, the laws hold to within
+/// For finite operands away from overflow **and underflow**, the laws hold to within
 /// rounding. Code that needs exact associativity (e.g. parallel
 /// reduction with bit-identical results) must not rely on these
 /// instances. This mirrors `karpal-core`'s floating-point `Semigroup`
@@ -107,7 +107,7 @@ mod tests {
 #[cfg(test)]
 mod law_tests {
     use super::*;
-    use crate::test_support::corner_or_any_i16;
+    use crate::test_support::{corner_or_any_i16, corner_pairs, int_corners};
     use karpal_core::Semigroup;
     use proptest::prelude::*;
 
@@ -128,6 +128,27 @@ mod law_tests {
         fn combine_inverse_is_combine_invert(a in corner_or_any_i16(), b in corner_or_any_i16()) {
             prop_assert_eq!(a.combine_inverse(b), a.combine(b.invert()));
         }
+    }
+
+    #[test]
+    fn left_inverse_corner_exhaustive() {
+        for &a in int_corners!(i16) {
+            assert_eq!(a.invert().combine(a), i16::empty(), "a={a}");
+        }
+    }
+
+    #[test]
+    fn right_inverse_corner_exhaustive() {
+        for &a in int_corners!(i16) {
+            assert_eq!(a.combine(a.invert()), i16::empty(), "a={a}");
+        }
+    }
+
+    #[test]
+    fn combine_inverse_is_combine_invert_corner_exhaustive() {
+        corner_pairs!(i16, a, b, {
+            assert_eq!(a.combine_inverse(b), a.combine(b.invert()), "a={a} b={b}");
+        });
     }
 
     #[test]

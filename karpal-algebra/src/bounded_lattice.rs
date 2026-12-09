@@ -57,6 +57,7 @@ mod tests {
 #[cfg(test)]
 mod law_tests {
     use super::*;
+    use crate::test_support::int_corners;
     use proptest::prelude::*;
 
     proptest! {
@@ -78,6 +79,34 @@ mod law_tests {
         #[test]
         fn meet_bottom_absorb(a in any::<i32>()) {
             prop_assert_eq!(a.meet(i32::bottom()), i32::bottom());
+        }
+    }
+
+    #[test]
+    fn join_bottom_identity_corner_exhaustive() {
+        for &a in int_corners!(i16) {
+            assert_eq!(a.join(i16::bottom()), a, "a={a}");
+        }
+    }
+
+    #[test]
+    fn meet_top_identity_corner_exhaustive() {
+        for &a in int_corners!(i16) {
+            assert_eq!(a.meet(i16::top()), a, "a={a}");
+        }
+    }
+
+    #[test]
+    fn join_top_absorb_corner_exhaustive() {
+        for &a in int_corners!(i16) {
+            assert_eq!(a.join(i16::top()), i16::top(), "a={a}");
+        }
+    }
+
+    #[test]
+    fn meet_bottom_absorb_corner_exhaustive() {
+        for &a in int_corners!(i16) {
+            assert_eq!(a.meet(i16::bottom()), i16::bottom(), "a={a}");
         }
     }
 }

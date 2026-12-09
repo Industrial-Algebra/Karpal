@@ -28,9 +28,15 @@ use crate::ring::Ring;
 ///   `f64::from_bits(1)` is `inf`, so `x * x.reciprocal()` is not `1.0`.
 /// - **Signed zero**: the identity law holds under `==` (`0.0 + -0.0 == 0.0`),
 ///   but the sign bit of `-0.0` is not preserved by addition.
-/// - The scalar-action laws fail at overflow: `(f64::MAX.scale(2.0)).scale(0.5)` is `inf` while `f64::MAX.scale(1.0)` is `f64::MAX`. Tuple instances inherit these failures coordinatewise.
+/// - The scalar-action laws fail at **overflow and underflow**:
+///   `(f64::MAX.scale(2.0)).scale(0.5)` is `inf` while
+///   `f64::MAX.scale(1.0)` is `f64::MAX`; and with finite, non-extreme
+///   operands, `1e-200.scale(1e-200).scale(1e200)` is `0.0` (the middle
+///   product underflows to zero) while `1e-200.scale(1e-200.mul(1e200))`
+///   is `1e-200` — the result is lost entirely, not merely rounded.
+///   Tuple instances inherit these failures coordinatewise.
 ///
-/// For finite operands away from overflow, the laws hold to within
+/// For finite operands away from overflow **and underflow**, the laws hold to within
 /// rounding. Code that needs exact associativity (e.g. parallel
 /// reduction with bit-identical results) must not rely on these
 /// instances. This mirrors `karpal-core`'s floating-point `Semigroup`
@@ -41,12 +47,14 @@ pub trait Module<R: Ring>: AbelianGroup {
     fn scale(self, scalar: R) -> Self;
 }
 
+// Approximate instance — see the trait's floating-point caveat.
 impl Module<f32> for f32 {
     fn scale(self, scalar: f32) -> Self {
         self * scalar
     }
 }
 
+// Approximate instance — see the trait's floating-point caveat.
 impl Module<f64> for f64 {
     fn scale(self, scalar: f64) -> Self {
         self * scalar

@@ -17,6 +17,9 @@ use crate::ring::Ring;
 ///   `f64::MAX * 2.0 + f64::MAX * -2.0` is `NaN`.
 /// - **`inf` and `NaN` have no inverse**: `f64::INFINITY.combine(f64::INFINITY.invert())`
 ///   is `NaN`, not `0.0`.
+/// - **Zero does not annihilate infinities**: `0.0 * f64::INFINITY` is
+///   `NaN`, not `0.0`, so the annihilation law fails for non-finite
+///   operands.
 /// - **Subnormals** break the inverse law: the reciprocal of
 ///   `f64::from_bits(1)` is `inf`, so `x * x.reciprocal()` is not `1.0`.
 /// - **Signed zero**: the identity law holds under `==` (`0.0 + -0.0 == 0.0`),
@@ -27,7 +30,7 @@ use crate::ring::Ring;
 ///   overflows the intermediate. `reciprocal(0.0)` is `inf`; `0.0.div(0.0)`
 ///   is `NaN`.
 ///
-/// For finite operands away from overflow, the laws hold to within
+/// For finite operands away from overflow **and underflow**, the laws hold to within
 /// rounding. Code that needs exact associativity (e.g. parallel
 /// reduction with bit-identical results) must not rely on these
 /// instances. This mirrors `karpal-core`'s floating-point `Semigroup`
@@ -81,6 +84,8 @@ impl Field for f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::semiring::Semiring;
+
     macro_rules! assert_approx_eq {
         ($a:expr, $b:expr) => {
             assert_approx_eq!($a, $b, 1e-10)
@@ -96,6 +101,37 @@ mod tests {
                 $eps
             );
         };
+    }
+
+    #[test]
+    fn subnormal_quotient_one_ulp_apart_passes() {
+        // R2-1: `a / b` and `a * b.reciprocal()` can both round to subnormals
+        // a single ULP apart. The old relative tolerance was
+        // `max(|l|,|r|) * 1e-12`, which underflows to exactly 0.0 down here and
+        // rejected the legitimate difference; the ULP comparison accepts it.
+        let a = 3.773035157492667e-308_f64;
+        let b = 766868.0_f64;
+        let left = a.div(b);
+        let right = a.mul(b.reciprocal());
+
+        let ulps = |x: f64, y: f64| -> u64 {
+            let (bx, by) = (x.to_bits() as i64, y.to_bits() as i64);
+            (bx - by).unsigned_abs()
+        };
+
+        // 1. The ULP distance is small — the pair is the same quotient, twice rounded.
+        assert!(
+            ulps(left, right) <= 16,
+            "ulp distance {} is too large (left={left:e}, right={right:e})",
+            ulps(left, right)
+        );
+        // 2. The old relative tolerance would have rejected it: the product
+        //    underflows to 0.0, so nothing but exact equality passes. This
+        //    pins *why* the comparison is in ULPs.
+        assert!(
+            (left - right).abs() > left.abs().max(right.abs()) * 1e-12,
+            "expected the relative tolerance to reject the pair (left={left:e}, right={right:e})"
+        );
     }
 
     #[test]
@@ -148,14 +184,18 @@ mod law_tests {
             a in proptest::num::f64::NORMAL.prop_filter("bounded", |x| x.abs() < 1e6),
             b in proptest::num::f64::NORMAL.prop_filter("non-zero bounded", |x| x.abs() > 1e-10 && x.abs() < 1e6)
         ) {
-            // approximate: native `/` and `mul ∘ reciprocal` agree to within a few
-            // ulps for normal operands and diverge only when the reciprocal itself
-            // overflows (subnormal divisors) — see the F7 tests below. The
-            // tolerance is relative because the quotient can reach 1e16 here.
+            // Compare in ULPs, not with a relative epsilon: for subnormal
+            // results max(|l|,|r|)·ε underflows to exactly 0.0 and rejects a
+            // legitimate 1-ULP rounding difference (R2-1). Two roundings of
+            // the same quotient differ by a handful of ULPs; 16 is generous.
             let left = a.div(b);
             let right = a.mul(b.reciprocal());
+            let ulps = |x: f64, y: f64| -> u64 {
+                let (bx, by) = (x.to_bits() as i64, y.to_bits() as i64);
+                (bx - by).unsigned_abs()
+            };
             prop_assert!(
-                (left - right).abs() <= left.abs().max(right.abs()) * 1e-12,
+                left == right || (left.is_nan() && right.is_nan()) || ulps(left, right) <= 16,
                 "a/b={}, a*b^-1={}", left, right
             );
         }

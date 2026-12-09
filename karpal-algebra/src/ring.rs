@@ -17,12 +17,15 @@ use crate::semiring::Semiring;
 ///   `f64::MAX * 2.0 + f64::MAX * -2.0` is `NaN`.
 /// - **`inf` and `NaN` have no inverse**: `f64::INFINITY.combine(f64::INFINITY.invert())`
 ///   is `NaN`, not `0.0`.
+/// - **Zero does not annihilate infinities**: `0.0 * f64::INFINITY` is
+///   `NaN`, not `0.0`, so the annihilation law fails for non-finite
+///   operands.
 /// - **Subnormals** break the inverse law: the reciprocal of
 ///   `f64::from_bits(1)` is `inf`, so `x * x.reciprocal()` is not `1.0`.
 /// - **Signed zero**: the identity law holds under `==` (`0.0 + -0.0 == 0.0`),
 ///   but the sign bit of `-0.0` is not preserved by addition.
 ///
-/// For finite operands away from overflow, the laws hold to within
+/// For finite operands away from overflow **and underflow**, the laws hold to within
 /// rounding. Code that needs exact associativity (e.g. parallel
 /// reduction with bit-identical results) must not rely on these
 /// instances. This mirrors `karpal-core`'s floating-point `Semigroup`
@@ -87,7 +90,7 @@ mod tests {
 #[cfg(test)]
 mod law_tests {
     use super::*;
-    use crate::test_support::corner_or_any_i16;
+    use crate::test_support::{corner_or_any_i16, corner_pairs, int_corners};
     use karpal_core::Semigroup;
     use proptest::prelude::*;
 
@@ -103,6 +106,20 @@ mod law_tests {
         fn sub_is_add_negate(a in corner_or_any_i16(), b in corner_or_any_i16()) {
             prop_assert_eq!(a.sub(b), a.add(b.negate()));
         }
+    }
+
+    #[test]
+    fn additive_inverse_corner_exhaustive() {
+        for &a in int_corners!(i16) {
+            assert_eq!(a.add(a.negate()), i16::zero(), "a={a}");
+        }
+    }
+
+    #[test]
+    fn sub_is_add_negate_corner_exhaustive() {
+        corner_pairs!(i16, a, b, {
+            assert_eq!(a.sub(b), a.add(b.negate()), "a={a} b={b}");
+        });
     }
 
     #[test]

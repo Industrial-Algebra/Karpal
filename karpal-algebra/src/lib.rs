@@ -86,10 +86,16 @@ pub use vector_space::VectorSpace;
 mod test_support {
     //! Shared proptest strategies. `any::<T>()` samples uniformly, so a
     //! full-width integer strategy meets `MIN`/`MAX` in well under 1% of
-    //! runs (unit 1 measured ~0.4% for `i16`). Every numeric law property
-    //! in this crate draws from `corner_or_any` instead: corners are
-    //! injected deterministically-often so a mutation that is wrong only
-    //! at a corner fails on the first run, not the 256th.
+    //! runs (unit 1 measured ~0.4% for `i16`). `corner_or_any` injects
+    //! corners with probability 1/2 per draw — **probabilistically**: a
+    //! three-variable property sees a specific corner triple in ~5% of
+    //! 256-case runs. It raises the odds; it does not guarantee them.
+    //! The *guarantee* comes from `corner_triples!`, which enumerates the
+    //! full 7³ corner Cartesian product exhaustively (343 cases, cheap,
+    //! deterministic). Every law property in this crate pairs a
+    //! `corner_or_any` proptest (breadth) with an exhaustive corner check
+    //! (certainty at the corners). A mutation wrong only at a corner
+    //! fails the exhaustive check on every run.
     use proptest::prelude::*;
 
     /// The corners of an integer type, in the order a law is most likely
@@ -106,6 +112,35 @@ mod test_support {
     }
 
     pub(crate) use int_corners;
+
+    /// Enumerate every triple from the 7-element corner list of `$t`
+    /// (343 combinations) and run `$body` on each. Deterministic: this,
+    /// not the `corner_or_any` proptests, is what guarantees a corner-
+    /// only mutation fails on every run.
+    macro_rules! corner_triples {
+        ($t:ty, $a:ident, $b:ident, $c:ident, $body:expr) => {
+            for &$a in int_corners!($t) {
+                for &$b in int_corners!($t) {
+                    for &$c in int_corners!($t) {
+                        $body
+                    }
+                }
+            }
+        };
+    }
+    pub(crate) use corner_triples;
+
+    /// Same for pairs (49 combinations).
+    macro_rules! corner_pairs {
+        ($t:ty, $a:ident, $b:ident, $body:expr) => {
+            for &$a in int_corners!($t) {
+                for &$b in int_corners!($t) {
+                    $body
+                }
+            }
+        };
+    }
+    pub(crate) use corner_pairs;
 
     pub fn corner_or_any_i16() -> impl Strategy<Value = i16> {
         // 50% of draws come from the corner list, 50% uniform.

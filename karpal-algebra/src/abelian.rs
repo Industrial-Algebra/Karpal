@@ -36,7 +36,7 @@ impl<A: AbelianGroup, B: AbelianGroup> AbelianGroup for (A, B) {}
 
 #[cfg(test)]
 mod law_tests {
-    use crate::test_support::corner_or_any_i16;
+    use crate::test_support::{corner_or_any_i16, corner_pairs, int_corners};
     use karpal_core::Semigroup;
     use proptest::prelude::*;
 
@@ -53,5 +53,12 @@ mod law_tests {
             let right = b.combine(a);
             prop_assert!((left - right).abs() < 1e-10);
         }
+    }
+
+    #[test]
+    fn commutativity_corner_exhaustive() {
+        corner_pairs!(i16, a, b, {
+            assert_eq!(a.combine(b), b.combine(a), "a={a} b={b}");
+        });
     }
 }

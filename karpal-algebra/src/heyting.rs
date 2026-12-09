@@ -124,7 +124,7 @@ mod tests {
 mod law_tests {
     use super::*;
     use crate::lattice::Lattice;
-    use crate::test_support::corner_or_any_i16;
+    use crate::test_support::{corner_or_any_i16, corner_pairs, corner_triples, int_corners};
     use proptest::prelude::*;
 
     proptest! {
@@ -161,6 +161,48 @@ mod law_tests {
         fn distributivity(a in corner_or_any_i16(), b in corner_or_any_i16(), c in corner_or_any_i16()) {
             prop_assert_eq!(a.meet(b.join(c)), a.meet(b).join(a.meet(c)));
         }
+    }
+
+    #[test]
+    fn residuation_corner_exhaustive() {
+        // Deterministic: all 343 corner triples, every run. This — not the
+        // `corner_or_any` proptest above — is what catches a mutation wrong
+        // only at (`MIN + 1`, `MAX`).
+        corner_triples!(i16, a, b, c, {
+            assert_eq!(c <= a.implies(b), a.meet(c) <= b, "a={a} b={b} c={c}");
+        });
+    }
+
+    #[test]
+    fn implies_identity_corner_exhaustive() {
+        for &a in int_corners!(i16) {
+            assert_eq!(a.implies(a), i16::top(), "a={a}");
+        }
+    }
+
+    #[test]
+    fn modus_ponens_corner_exhaustive() {
+        corner_pairs!(i16, a, b, {
+            assert_eq!(a.meet(a.implies(b)), a.meet(b), "a={a} b={b}");
+        });
+    }
+
+    #[test]
+    fn neg_is_implies_bottom_corner_exhaustive() {
+        for &a in int_corners!(i16) {
+            assert_eq!(a.neg(), a.implies(i16::bottom()), "a={a}");
+        }
+    }
+
+    #[test]
+    fn distributivity_corner_exhaustive() {
+        corner_triples!(i16, a, b, c, {
+            assert_eq!(
+                a.meet(b.join(c)),
+                a.meet(b).join(a.meet(c)),
+                "a={a} b={b} c={c}"
+            );
+        });
     }
 
     #[test]
