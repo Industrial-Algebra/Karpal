@@ -155,7 +155,7 @@ mod law_tests {
         fn forget_first_untouched_context(a in any::<i32>(), c in any::<i16>()) {
             let h = |c: i16| i32::from(c).wrapping_add(1);
 
-            let lhs = <ForgetF<i32> as Profunctor>::lmap::<(i32, i32), i32, (i32, i16)>(
+            let lhs = <ForgetF<i32> as Profunctor>::lmap::<(i32, i32), (i32, i32), (i32, i16)>(
                 move |(a, c): (i32, i16)| (a, h(c)),
                 <ForgetF<i32> as Strong>::first::<i32, i32, i32>(forget_p()), // first at C' = i32
             );

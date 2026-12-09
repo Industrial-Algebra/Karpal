@@ -54,8 +54,16 @@ use crate::strong::Strong;
 ///   `mod''(s, k) = mod(s, |a| mod'(a, k))`. Then
 ///   `wander(get'', mod'', p) == wander(get, mod, wander(get', mod', p))`.
 ///   (Tested on nested `Vec<Vec<i32>>`.)
-/// - **Naturality:** mapping each focus with `f` before `p` or after equals
-///   `dimap`-ing `p`.
+/// - **Naturality:** for `f: A' -> A` and `g: B -> B'`, moving the maps
+///   into the traversal equals `dimap`-ing `p`:
+///   `wander(get, mod, dimap(f, g, p)) == rmap(fmap g, wander(get ∘ f, mod ∘ f, p))`
+///   where `(get ∘ f)(s)` maps `f` over every focus `get(s)` enumerates,
+///   `(mod ∘ f)(s, k) = mod(s, |a| k(f(a)))` applies `k` to the `f`-mapped
+///   focus, and `fmap g` is `g` mapped over the output structure. Both
+///   sides have type `P<S, T>` with the transformed callbacks coherent
+///   (they describe the same `f`-mapped traversal). The `FnP` test
+///   instantiates exactly this; `ForgetF`'s reading drops the unobservable
+///   `rmap(fmap g)`.
 pub trait Traversing: Strong + Choice {
     /// Lift `pab` to act over every focus enumerated by `get_all` and updated
     /// by `modify_all`, which must describe the same traversal — see
