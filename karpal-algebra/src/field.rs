@@ -190,6 +190,11 @@ mod law_tests {
             // the same quotient differ by a handful of ULPs; 16 is generous.
             let left = a.div(b);
             let right = a.mul(b.reciprocal());
+            // Same-sign only: bit patterns of opposite-signed floats are ~2^63
+            // apart as integers and the subtraction overflows in debug. Both
+            // sides here are roundings of the same quotient, so they share a
+            // sign; do not reuse this helper across signs without an
+            // ordered-bit mapping.
             let ulps = |x: f64, y: f64| -> u64 {
                 let (bx, by) = (x.to_bits() as i64, y.to_bits() as i64);
                 (bx - by).unsigned_abs()

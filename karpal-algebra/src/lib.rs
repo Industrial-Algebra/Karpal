@@ -88,7 +88,7 @@ mod test_support {
     //! full-width integer strategy meets `MIN`/`MAX` in well under 1% of
     //! runs (unit 1 measured ~0.4% for `i16`). `corner_or_any` injects
     //! corners with probability 1/2 per draw — **probabilistically**: a
-    //! three-variable property sees a specific corner triple in ~5% of
+    //! three-variable property sees a specific corner triple in ~9% of
     //! 256-case runs. It raises the odds; it does not guarantee them.
     //! The *guarantee* comes from `corner_triples!`, which enumerates the
     //! full 7³ corner Cartesian product exhaustively (343 cases, cheap,
@@ -146,18 +146,4 @@ mod test_support {
         // 50% of draws come from the corner list, 50% uniform.
         prop_oneof![prop::sample::select(int_corners!(i16)), any::<i16>(),]
     }
-
-    macro_rules! corner_or_any {
-        ($($name:ident : $t:ty),* $(,)?) => {
-            $(
-                #[allow(dead_code)] // one strategy per type; only i16 is drawn so far
-                pub fn $name() -> impl Strategy<Value = $t> {
-                    // 50% of draws come from the corner list, 50% uniform.
-                    prop_oneof![prop::sample::select(int_corners!($t)), any::<$t>(),]
-                }
-            )*
-        };
-    }
-
-    corner_or_any!(corner_or_any_i8: i8, corner_or_any_i32: i32, corner_or_any_i64: i64, corner_or_any_i128: i128,);
 }

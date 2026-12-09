@@ -194,6 +194,30 @@ mod law_tests {
     }
 
     #[test]
+    fn add_identity_corner_exhaustive() {
+        for &a in int_corners!(i16) {
+            assert_eq!(i16::zero().add(a), a, "a={a}");
+            assert_eq!(a.add(i16::zero()), a, "a={a}");
+        }
+    }
+
+    #[test]
+    fn mul_identity_corner_exhaustive() {
+        for &a in int_corners!(i16) {
+            assert_eq!(i16::one().mul(a), a, "a={a}");
+            assert_eq!(a.mul(i16::one()), a, "a={a}");
+        }
+    }
+
+    #[test]
+    fn zero_annihilation_corner_exhaustive() {
+        for &a in int_corners!(i16) {
+            assert_eq!(a.mul(i16::zero()), i16::zero(), "a={a}");
+            assert_eq!(i16::zero().mul(a), i16::zero(), "a={a}");
+        }
+    }
+
+    #[test]
     fn add_commutativity_corner_exhaustive() {
         corner_pairs!(i16, a, b, {
             assert_eq!(a.add(b), b.add(a), "a={a} b={b}");

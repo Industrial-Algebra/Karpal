@@ -164,6 +164,15 @@ mod law_tests {
     }
 
     #[test]
+    fn double_negation_inflation_corner_exhaustive() {
+        // The corrected F1 direction: a <= a.neg().neg() at every corner.
+        // (`0.neg().neg() == MAX` — inflation is strict away from the bounds.)
+        for &a in int_corners!(i16) {
+            assert!(a <= a.neg().neg(), "a={a}");
+        }
+    }
+
+    #[test]
     fn residuation_corner_exhaustive() {
         // Deterministic: all 343 corner triples, every run. This — not the
         // `corner_or_any` proptest above — is what catches a mutation wrong
