@@ -10,7 +10,7 @@
       ]
     }
   ],
-  "docs": "Covariant functor: lifts a function `A -> B` into `F<A> -> F<B>`.",
+  "docs": "Covariant functor: lifts a function `A -> B` into `F<A> -> F<B>`.\n\n# Laws\n\n- **Identity:** `fmap(fa, |a| a) == fa`\n- **Composition:** `fmap(fa, |a| g(f(a))) == fmap(fmap(fa, f), g)`\n\nTwo function-valued results are equal when they agree on every\nargument (extensional equality) — the instances here wrap closures, so\nstructural equality is not available for them.",
   "implementors": [
     "CofreeF",
     "ComposeF",
