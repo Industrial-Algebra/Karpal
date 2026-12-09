@@ -1,6 +1,9 @@
 // Copyright (C) 2026 Industrial Algebra
 // SPDX-License-Identifier: Apache-2.0
 
+//! [`ForgetF`]: a read-only `Profunctor` that forgets the output
+//! type and summarizes its inputs into a [`Monoid`].
+
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::marker::PhantomData;
@@ -102,6 +105,14 @@ impl<R: Monoid + 'static> Traversing for ForgetF<R> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    // `no_std` has no prelude, so the allocation-backed helpers the tests
+    // rely on must be imported explicitly.
+    #[cfg(all(not(feature = "std"), feature = "alloc"))]
+    use alloc::{
+        format,
+        string::{String, ToString},
+        vec,
+    };
     use proptest::prelude::*;
 
     #[test]

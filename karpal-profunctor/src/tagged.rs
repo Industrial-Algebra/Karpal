@@ -1,6 +1,9 @@
 // Copyright (C) 2026 Industrial Algebra
 // SPDX-License-Identifier: Apache-2.0
 
+//! [`TaggedF`]: a write-only `Profunctor` whose `P<A, B> = B`, which
+//! supports construction but not inspection.
+
 use crate::choice::Choice;
 use crate::profunctor::{HKT2, Profunctor};
 
@@ -27,8 +30,7 @@ impl Profunctor for TaggedF {
 }
 
 // TaggedF is NOT Strong — this is deliberate.
-// Strong requires `first: P<A,B> -> P<(A,C),(B,C)>` which would be `(A,C) -> (B,C)`
-// but we only have a `B`, not a way to produce `C`. More importantly,
+// Strong requires first: P<A,B> -> P<(A,C),(B,C)>, which for P<X,Y> = Y is B -> (B, C): producing an arbitrary C from a B. No lawful instance exists.
 // NOT implementing Strong enforces that Tagged-based optics (Review) are write-only.
 
 impl Choice for TaggedF {
@@ -54,6 +56,10 @@ impl Choice for TaggedF {
 #[cfg(test)]
 mod tests {
     use super::*;
+    // `no_std` has no prelude; the phantom test only *names* these
+    // allocation-backed types, it never constructs one.
+    #[cfg(all(not(feature = "std"), feature = "alloc"))]
+    use alloc::{string::String, vec::Vec};
     use proptest::prelude::*;
 
     #[test]
@@ -79,6 +85,9 @@ mod tests {
         assert_eq!(result, Err(42));
     }
 
+    // The phantom parameters are exercised by naming them only, so the test
+    // itself needs no allocator — just the type names.
+    #[cfg(feature = "alloc")]
     #[test]
     fn tagged_phantom_a_verification() {
         // A can be anything, it's never used
