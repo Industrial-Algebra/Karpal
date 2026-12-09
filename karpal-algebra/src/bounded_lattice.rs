@@ -49,8 +49,8 @@ mod tests {
 
     #[test]
     fn bool_bounded_lattice() {
-        assert_eq!(bool::top(), true);
-        assert_eq!(bool::bottom(), false);
+        assert!(bool::top());
+        assert!(!bool::bottom());
     }
 }
 

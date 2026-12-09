@@ -106,10 +106,10 @@ mod tests {
 
     #[test]
     fn bool_semiring() {
-        assert_eq!(bool::zero(), false);
-        assert_eq!(bool::one(), true);
-        assert_eq!(false.add(true), true); // OR
-        assert_eq!(true.mul(false), false); // AND
+        assert!(!bool::zero());
+        assert!(bool::one());
+        assert!(false.add(true)); // OR
+        assert!(!true.mul(false)); // AND
     }
 
     #[test]
@@ -129,6 +129,7 @@ mod tests {
 #[cfg(test)]
 mod law_tests {
     use super::*;
+    use crate::test_support::corner_or_any_i16;
     use proptest::prelude::*;
 
     proptest! {
@@ -136,47 +137,47 @@ mod law_tests {
         // at the corners too, under wrapping arithmetic.
         // Additive commutative monoid
         #[test]
-        fn add_associativity(a in any::<i16>(), b in any::<i16>(), c in any::<i16>()) {
+        fn add_associativity(a in corner_or_any_i16(), b in corner_or_any_i16(), c in corner_or_any_i16()) {
             prop_assert_eq!(a.add(b).add(c), a.add(b.add(c)));
         }
 
         #[test]
-        fn add_commutativity(a in any::<i16>(), b in any::<i16>()) {
+        fn add_commutativity(a in corner_or_any_i16(), b in corner_or_any_i16()) {
             prop_assert_eq!(a.add(b), b.add(a));
         }
 
         #[test]
-        fn add_identity(a in any::<i16>()) {
+        fn add_identity(a in corner_or_any_i16()) {
             prop_assert_eq!(i16::zero().add(a), a);
             prop_assert_eq!(a.add(i16::zero()), a);
         }
 
         // Multiplicative monoid
         #[test]
-        fn mul_associativity(a in any::<i16>(), b in any::<i16>(), c in any::<i16>()) {
+        fn mul_associativity(a in corner_or_any_i16(), b in corner_or_any_i16(), c in corner_or_any_i16()) {
             prop_assert_eq!(a.mul(b).mul(c), a.mul(b.mul(c)));
         }
 
         #[test]
-        fn mul_identity(a in any::<i16>()) {
+        fn mul_identity(a in corner_or_any_i16()) {
             prop_assert_eq!(i16::one().mul(a), a);
             prop_assert_eq!(a.mul(i16::one()), a);
         }
 
         // Distribution
         #[test]
-        fn left_distribution(a in any::<i16>(), b in any::<i16>(), c in any::<i16>()) {
+        fn left_distribution(a in corner_or_any_i16(), b in corner_or_any_i16(), c in corner_or_any_i16()) {
             prop_assert_eq!(a.mul(b.add(c)), a.mul(b).add(a.mul(c)));
         }
 
         #[test]
-        fn right_distribution(a in any::<i16>(), b in any::<i16>(), c in any::<i16>()) {
+        fn right_distribution(a in corner_or_any_i16(), b in corner_or_any_i16(), c in corner_or_any_i16()) {
             prop_assert_eq!(a.add(b).mul(c), a.mul(c).add(b.mul(c)));
         }
 
         // Annihilation
         #[test]
-        fn zero_annihilation(a in any::<i16>()) {
+        fn zero_annihilation(a in corner_or_any_i16()) {
             prop_assert_eq!(i16::zero().mul(a), i16::zero());
             prop_assert_eq!(a.mul(i16::zero()), i16::zero());
         }

@@ -94,8 +94,8 @@ mod tests {
 
     #[test]
     fn bool_join_meet() {
-        assert_eq!(false.join(true), true);
-        assert_eq!(false.meet(true), false);
+        assert!(false.join(true));
+        assert!(!false.meet(true));
     }
 
     #[test]
@@ -108,6 +108,7 @@ mod tests {
 #[cfg(test)]
 mod law_tests {
     use super::*;
+    use crate::test_support::int_corners;
     use proptest::prelude::*;
 
     proptest! {
@@ -182,6 +183,32 @@ mod law_tests {
             prop_assert!(a.meet(b) <= b);
             prop_assert!(a.join(b) >= a);
             prop_assert!(a.join(b) >= b);
+        }
+    }
+
+    #[test]
+    fn lattice_corner_grid() {
+        // The 7 corners × 3: 343 triples checked deterministically, so every
+        // lattice law holds at `MIN`/`MAX`/`0` on run one — not on the 256th
+        // uniform draw that happens to land there.
+        let corners = int_corners!(i32);
+        for &a in corners {
+            for &b in corners {
+                for &c in corners {
+                    // Associativity
+                    assert_eq!(a.join(b).join(c), a.join(b.join(c)));
+                    assert_eq!(a.meet(b).meet(c), a.meet(b.meet(c)));
+                    // Commutativity
+                    assert_eq!(a.join(b), b.join(a));
+                    assert_eq!(a.meet(b), b.meet(a));
+                    // Idempotency
+                    assert_eq!(a.join(a), a);
+                    assert_eq!(a.meet(a), a);
+                    // Absorption
+                    assert_eq!(a.join(a.meet(b)), a);
+                    assert_eq!(a.meet(a.join(b)), a);
+                }
+            }
         }
     }
 

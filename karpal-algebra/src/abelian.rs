@@ -36,12 +36,13 @@ impl<A: AbelianGroup, B: AbelianGroup> AbelianGroup for (A, B) {}
 
 #[cfg(test)]
 mod law_tests {
+    use crate::test_support::corner_or_any_i16;
     use karpal_core::Semigroup;
     use proptest::prelude::*;
 
     proptest! {
         #[test]
-        fn i16_commutativity(a in -100i16..100i16, b in -100i16..100i16) {
+        fn i16_commutativity(a in corner_or_any_i16(), b in corner_or_any_i16()) {
             prop_assert_eq!(a.combine(b), b.combine(a));
         }
 

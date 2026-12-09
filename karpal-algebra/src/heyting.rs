@@ -77,29 +77,29 @@ mod tests {
 
     #[test]
     fn bool_implies_is_material_implication() {
-        assert_eq!(true.implies(true), true);
-        assert_eq!(true.implies(false), false);
-        assert_eq!(false.implies(true), true);
-        assert_eq!(false.implies(false), true);
+        assert!(true.implies(true));
+        assert!(!true.implies(false));
+        assert!(false.implies(true));
+        assert!(false.implies(false));
     }
 
     #[test]
     fn bool_negation_is_boolean_not() {
-        assert_eq!(true.neg(), false);
-        assert_eq!(false.neg(), true);
+        assert!(!true.neg());
+        assert!(false.neg());
     }
 
     #[test]
     fn bool_double_negation_holds_for_boolean() {
         // For Bool specifically, ¬¬a = a (Boolean algebras are Heyting)
-        assert_eq!(true.neg().neg(), true);
-        assert_eq!(false.neg().neg(), false);
+        assert!(true.neg().neg());
+        assert!(!false.neg().neg());
     }
 
     #[test]
     fn bool_implies_identity() {
-        assert_eq!(true.implies(true), true);
-        assert_eq!(false.implies(false), true);
+        assert!(true.implies(true));
+        assert!(false.implies(false));
     }
 
     #[test]
@@ -117,5 +117,69 @@ mod tests {
     fn i32_negation_is_implication_of_bottom() {
         assert_eq!(5i32.neg(), i32::bottom());
         assert_eq!(i32::MIN.neg(), i32::top());
+    }
+}
+
+#[cfg(test)]
+mod law_tests {
+    use super::*;
+    use crate::lattice::Lattice;
+    use crate::test_support::corner_or_any_i16;
+    use proptest::prelude::*;
+
+    proptest! {
+        // The defining law: `implies` is the right adjoint to `meet`.
+        // Round 1's survivor lived exactly here — a mutation wrong only at
+        // (`MIN + 1`, `MAX`) passed all 63 tests when the ranges were narrow.
+        #[test]
+        fn residuation(a in corner_or_any_i16(), b in corner_or_any_i16(), c in corner_or_any_i16()) {
+            prop_assert_eq!(c <= a.implies(b), a.meet(c) <= b);
+        }
+
+        #[test]
+        fn implies_identity(a in corner_or_any_i16()) {
+            prop_assert_eq!(a.implies(a), i16::top());
+        }
+
+        #[test]
+        fn modus_ponens(a in corner_or_any_i16(), b in corner_or_any_i16()) {
+            prop_assert_eq!(a.meet(a.implies(b)), a.meet(b));
+        }
+
+        #[test]
+        fn neg_is_implies_bottom(a in corner_or_any_i16()) {
+            prop_assert_eq!(a.neg(), a.implies(i16::bottom()));
+        }
+
+        // Double negation is weaker than identity: `¬¬a` is above `a`.
+        #[test]
+        fn double_negation_inflation(a in corner_or_any_i16()) {
+            prop_assert!(a <= a.neg().neg());
+        }
+
+        #[test]
+        fn distributivity(a in corner_or_any_i16(), b in corner_or_any_i16(), c in corner_or_any_i16()) {
+            prop_assert_eq!(a.meet(b.join(c)), a.meet(b).join(a.meet(c)));
+        }
+    }
+
+    #[test]
+    #[allow(non_snake_case)] // the plan pins this name: the point is that it is NOT a law
+    fn double_negation_elimination_is_NOT_a_law() {
+        // ¬¬a ≤ a is double-negation elimination — the Boolean axiom. The integer instance refutes it; the doc says so. This test pins that the instance stays non-Boolean.
+        assert!(!(0i16.neg().neg() <= 0));
+    }
+
+    #[test]
+    fn bool_residuation_exhaustive() {
+        // `bool` is a separate hand-written impl, so the macro strategy does
+        // not reach it: check the defining law over all 2×2×2 inputs.
+        for a in [false, true] {
+            for b in [false, true] {
+                for c in [false, true] {
+                    assert_eq!(c <= a.implies(b), a.meet(c) <= b);
+                }
+            }
+        }
     }
 }

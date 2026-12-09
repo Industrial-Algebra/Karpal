@@ -81,3 +81,48 @@ pub use module::Module;
 pub use ring::Ring;
 pub use semiring::Semiring;
 pub use vector_space::VectorSpace;
+
+#[cfg(test)]
+mod test_support {
+    //! Shared proptest strategies. `any::<T>()` samples uniformly, so a
+    //! full-width integer strategy meets `MIN`/`MAX` in well under 1% of
+    //! runs (unit 1 measured ~0.4% for `i16`). Every numeric law property
+    //! in this crate draws from `corner_or_any` instead: corners are
+    //! injected deterministically-often so a mutation that is wrong only
+    //! at a corner fails on the first run, not the 256th.
+    use proptest::prelude::*;
+
+    /// The corners of an integer type, in the order a law is most likely
+    /// to break: the two extremes, their neighbours, and the identities.
+    ///
+    /// Yields a `&'static [T]` rather than a `Vec<T>`: this crate is
+    /// `no_std` in two of its three gate configurations, so the corner
+    /// list must not allocate.
+    macro_rules! int_corners {
+        ($t:ty) => {{
+            const CORNERS: &[$t] = &[<$t>::MIN, <$t>::MIN + 1, -1, 0, 1, <$t>::MAX - 1, <$t>::MAX];
+            CORNERS
+        }};
+    }
+
+    pub(crate) use int_corners;
+
+    pub fn corner_or_any_i16() -> impl Strategy<Value = i16> {
+        // 50% of draws come from the corner list, 50% uniform.
+        prop_oneof![prop::sample::select(int_corners!(i16)), any::<i16>(),]
+    }
+
+    macro_rules! corner_or_any {
+        ($($name:ident : $t:ty),* $(,)?) => {
+            $(
+                #[allow(dead_code)] // one strategy per type; only i16 is drawn so far
+                pub fn $name() -> impl Strategy<Value = $t> {
+                    // 50% of draws come from the corner list, 50% uniform.
+                    prop_oneof![prop::sample::select(int_corners!($t)), any::<$t>(),]
+                }
+            )*
+        };
+    }
+
+    corner_or_any!(corner_or_any_i8: i8, corner_or_any_i32: i32, corner_or_any_i64: i64, corner_or_any_i128: i128,);
+}

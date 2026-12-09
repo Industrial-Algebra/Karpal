@@ -107,6 +107,7 @@ mod tests {
 #[cfg(test)]
 mod law_tests {
     use super::*;
+    use crate::test_support::corner_or_any_i16;
     use karpal_core::Semigroup;
     use proptest::prelude::*;
 
@@ -114,17 +115,17 @@ mod law_tests {
         // Full width: the law must hold at `MIN` too (whose inverse is itself
         // under wrapping negation).
         #[test]
-        fn left_inverse(a in any::<i16>()) {
+        fn left_inverse(a in corner_or_any_i16()) {
             prop_assert_eq!(a.invert().combine(a), i16::empty());
         }
 
         #[test]
-        fn right_inverse(a in any::<i16>()) {
+        fn right_inverse(a in corner_or_any_i16()) {
             prop_assert_eq!(a.combine(a.invert()), i16::empty());
         }
 
         #[test]
-        fn combine_inverse_is_combine_invert(a in -50i16..50i16, b in -50i16..50i16) {
+        fn combine_inverse_is_combine_invert(a in corner_or_any_i16(), b in corner_or_any_i16()) {
             prop_assert_eq!(a.combine_inverse(b), a.combine(b.invert()));
         }
     }

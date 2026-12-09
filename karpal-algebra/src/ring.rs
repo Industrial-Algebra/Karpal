@@ -87,6 +87,7 @@ mod tests {
 #[cfg(test)]
 mod law_tests {
     use super::*;
+    use crate::test_support::corner_or_any_i16;
     use karpal_core::Semigroup;
     use proptest::prelude::*;
 
@@ -94,12 +95,12 @@ mod law_tests {
         // Full width: the inverse law must hold at `MIN` too, where negation
         // wraps.
         #[test]
-        fn additive_inverse(a in any::<i16>()) {
+        fn additive_inverse(a in corner_or_any_i16()) {
             prop_assert_eq!(a.add(a.negate()), i16::zero());
         }
 
         #[test]
-        fn sub_is_add_negate(a in any::<i16>(), b in any::<i16>()) {
+        fn sub_is_add_negate(a in corner_or_any_i16(), b in corner_or_any_i16()) {
             prop_assert_eq!(a.sub(b), a.add(b.negate()));
         }
     }
