@@ -249,8 +249,35 @@ mod tests {
 #[cfg(test)]
 mod law_tests {
     use super::*;
-    use karpal_core::hkt::OptionF;
+    use karpal_core::hkt::{OptionF, ResultF, VecF};
     use proptest::prelude::*;
+
+    /// The documented defining equation, for one instance and one continuation:
+    ///
+    /// `c.chain(k).to_monad() == F::chain(c.to_monad(), |a| k(a).to_monad())`
+    ///
+    /// `second_continuation` selects between two genuinely different `k`
+    /// (a shift and a scale), so the equation is re-checked rather than
+    /// instantiated once.
+    fn bind_to_monad_law<F>(start: i32, second_continuation: bool) -> (F::Of<i32>, F::Of<i32>)
+    where
+        F: HKT + 'static + Applicative + Chain,
+    {
+        let next = move |a: i32| {
+            if second_continuation {
+                a.wrapping_mul(10)
+            } else {
+                a.wrapping_add(1)
+            }
+        };
+        let left = Codensity::<F, i32>::pure(start)
+            .chain(move |a| Codensity::<F, i32>::pure(next(a)))
+            .to_monad();
+        let right = F::chain(Codensity::<F, i32>::pure(start).to_monad(), move |a| {
+            Codensity::<F, i32>::pure(next(a)).to_monad()
+        });
+        (left, right)
+    }
 
     proptest! {
         // Functor identity: fmap(id) == id
@@ -295,6 +322,32 @@ mod law_tests {
                 .chain(Codensity::pure)
                 .to_monad();
             prop_assert_eq!(result, Some(x));
+        }
+
+        // ---- `chain`/`to_monad` coherence, three instances x two
+        // ---- continuations each. This is the equation the type's doc claims.
+        #[test]
+        fn chain_to_monad_coherence_option(x in any::<i32>()) {
+            for second in [false, true] {
+                let (left, right) = bind_to_monad_law::<OptionF>(x, second);
+                prop_assert_eq!(left, right);
+            }
+        }
+
+        #[test]
+        fn chain_to_monad_coherence_vec(x in any::<i32>()) {
+            for second in [false, true] {
+                let (left, right) = bind_to_monad_law::<VecF>(x, second);
+                prop_assert_eq!(left, right);
+            }
+        }
+
+        #[test]
+        fn chain_to_monad_coherence_result(x in any::<i32>()) {
+            for second in [false, true] {
+                let (left, right) = bind_to_monad_law::<ResultF<i32>>(x, second);
+                prop_assert_eq!(left, right);
+            }
         }
 
         // Monad associativity: (m >>= f) >>= g == m >>= (\x -> f(x) >>= g)

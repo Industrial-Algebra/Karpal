@@ -155,3 +155,198 @@ pub use lan::{Lan, LanF};
 pub use ran::{Ran, RanMapped};
 #[cfg(any(feature = "std", feature = "alloc"))]
 pub use yoneda::{Yoneda, YonedaF};
+
+/// Shared interpreters and program builders for the `law_tests` modules.
+///
+/// Every defining-law property in this crate quantifies over the *interpreter*,
+/// so the natural transformations live here once instead of being re-declared —
+/// and quietly made identical — in each module. Test support only: no library
+/// logic, nothing exported outside `cfg(test)`.
+#[cfg(all(test, any(feature = "std", feature = "alloc")))]
+pub(crate) mod test_support {
+    use karpal_core::foldable::Foldable;
+    use karpal_core::functor::Functor;
+    use karpal_core::hkt::{HKT, OptionF, ResultF, VecF};
+    use karpal_core::natural::NaturalTransformation;
+
+    #[cfg(all(not(feature = "std"), feature = "alloc"))]
+    use alloc::vec::Vec;
+    #[cfg(feature = "std")]
+    use std::vec::Vec;
+
+    use crate::free::Free;
+    use crate::freer::Freer;
+
+    // ---- Natural transformations (`F ~> G`) ----
+
+    /// `Some(a) => [a]`, `None => []`.
+    pub struct OptionToVec;
+
+    impl NaturalTransformation<OptionF, VecF> for OptionToVec {
+        fn transform<A>(fa: Option<A>) -> Vec<A> {
+            fa.into_iter().collect()
+        }
+    }
+
+    /// `v => v.first().cloned()`.
+    pub struct VecToFirst;
+
+    impl NaturalTransformation<VecF, OptionF> for VecToFirst {
+        fn transform<A>(fa: Vec<A>) -> Option<A> {
+            fa.into_iter().next()
+        }
+    }
+
+    /// Identity on `VecF`, reversed.
+    pub struct VecReverse;
+
+    impl NaturalTransformation<VecF, VecF> for VecReverse {
+        fn transform<A>(fa: Vec<A>) -> Vec<A> {
+            let mut v = fa;
+            v.reverse();
+            v
+        }
+    }
+
+    /// `v => drop the head` — a second shape-changing `VecF` interpreter,
+    /// behaviourally independent of [`VecEmpty`] and [`VecReverse`].
+    pub struct VecTail;
+
+    impl NaturalTransformation<VecF, VecF> for VecTail {
+        fn transform<A>(fa: Vec<A>) -> Vec<A> {
+            fa.into_iter().skip(1).collect()
+        }
+    }
+
+    /// `v => []` — the shape-destroying `VecF` interpreter.
+    pub struct VecEmpty;
+
+    impl NaturalTransformation<VecF, VecF> for VecEmpty {
+        fn transform<A>(_fa: Vec<A>) -> Vec<A> {
+            Vec::new()
+        }
+    }
+
+    /// `Ok(a) => Some(a)`, `Err(_) => None`.
+    pub struct ResultToOption;
+
+    impl NaturalTransformation<ResultF<i32>, OptionF> for ResultToOption {
+        fn transform<A>(fa: Result<A, i32>) -> Option<A> {
+            fa.ok()
+        }
+    }
+
+    /// `Result<A, i32> => None` — every effect is dropped.
+    pub struct ResultToNothing;
+
+    impl NaturalTransformation<ResultF<i32>, OptionF> for ResultToNothing {
+        fn transform<A>(_fa: Result<A, i32>) -> Option<A> {
+            None
+        }
+    }
+
+    /// `Some(_) => None` — the F8 mutant's interpreter: it drops every effect,
+    /// so it is the one that catches an `NT`-ignoring `fold_map`.
+    pub struct OptionDropAll;
+
+    impl NaturalTransformation<OptionF, OptionF> for OptionDropAll {
+        fn transform<A>(_fa: Option<A>) -> Option<A> {
+            None
+        }
+    }
+
+    /// Identity on `OptionF` — an interpreter that adds and removes nothing.
+    pub struct OptionIdentity;
+
+    impl NaturalTransformation<OptionF, OptionF> for OptionIdentity {
+        fn transform<A>(fa: Option<A>) -> Option<A> {
+            fa
+        }
+    }
+
+    /// `Option<A> => []` — the shape-destroying `OptionF -> VecF` interpreter.
+    pub struct OptionDropAllToVec;
+
+    impl NaturalTransformation<OptionF, VecF> for OptionDropAllToVec {
+        fn transform<A>(_fa: Option<A>) -> Vec<A> {
+            Vec::new()
+        }
+    }
+
+    /// `Result<A, i32> => Err(7)` — every effect becomes the same failure.
+    pub struct ResultFixErr;
+
+    impl NaturalTransformation<ResultF<i32>, ResultF<i32>> for ResultFixErr {
+        fn transform<A>(_fa: Result<A, i32>) -> Result<A, i32> {
+            Err(7)
+        }
+    }
+
+    // ---- Observations through two interpreters ----
+
+    /// Observe an `Option<i32>` stack through `OptionToVec` **and**
+    /// `VecToFirst`; equal tuples mean the law holds under both.
+    pub fn option_views(x: Option<i32>) -> (Vec<i32>, Option<i32>) {
+        let as_vec = OptionToVec::transform(x);
+        let head = VecToFirst::transform(as_vec.clone());
+        (as_vec, head)
+    }
+
+    /// Observe a `Vec<i32>` through `VecToFirst` **and** `VecReverse`.
+    pub fn vec_views(x: Vec<i32>) -> (Option<i32>, Vec<i32>) {
+        (VecToFirst::transform(x.clone()), VecReverse::transform(x))
+    }
+
+    /// Observe a `Result<i32, i32>` through `ResultToOption` **and**
+    /// `ResultToNothing`.
+    pub fn result_views(x: Result<i32, i32>) -> (Option<i32>, Option<i32>) {
+        (ResultToOption::transform(x), ResultToNothing::transform(x))
+    }
+
+    // ---- Structural helpers ----
+
+    /// Collect every element of a `Foldable` in order.
+    pub fn elements<F, A>(fa: F::Of<A>) -> Vec<A>
+    where
+        F: HKT + Foldable,
+    {
+        F::fold_right(fa, Vec::new(), |a, mut acc| {
+            acc.insert(0, a);
+            acc
+        })
+    }
+
+    // ---- Free-program builders (depth >= 3, effectful leaves) ----
+
+    /// `lift_f(fx).chain(|a| lift_f(g(a))).chain(|b| lift_f(h(b)))` with
+    /// `g(a) = y + a` and `h(b) = z + b`.
+    ///
+    /// The result is a genuine three-deep `Roll` nest, and every leaf is a
+    /// caller-supplied `F<i32>` — pass `None` / `vec![]` / `Err(..)` to make the
+    /// leaves *effectful* rather than `pure`.
+    pub fn free_program3<F>(fx: F::Of<i32>, fy: F::Of<i32>, fz: F::Of<i32>) -> Free<F, i32>
+    where
+        F: HKT + Functor,
+        F::Of<i32>: Clone,
+    {
+        Free::lift_f(fx).chain(move |a: i32| {
+            let fz = fz.clone();
+            Free::lift_f(F::fmap(fy.clone(), move |y| y.wrapping_add(a)))
+                .chain(move |b: i32| Free::lift_f(F::fmap(fz.clone(), move |z| z.wrapping_add(b))))
+        })
+    }
+
+    /// The `Freer` twin of [`free_program3`] — same shape, no `Functor` bound
+    /// on the steps themselves (only on the lowering the interpreter performs).
+    pub fn freer_program3<F>(fx: F::Of<i32>, fy: F::Of<i32>, fz: F::Of<i32>) -> Freer<F, i32>
+    where
+        F: HKT + Functor + 'static,
+        F::Of<i32>: Clone + 'static,
+    {
+        Freer::lift_f(fx).chain(move |a: i32| {
+            let fz = fz.clone();
+            Freer::lift_f(F::fmap(fy.clone(), move |y| y.wrapping_add(a)))
+                .chain(move |b: i32| Freer::lift_f(F::fmap(fz.clone(), move |z| z.wrapping_add(b))))
+        })
+    }
+}

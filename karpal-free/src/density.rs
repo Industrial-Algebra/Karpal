@@ -366,8 +366,11 @@ mod tests {
 #[cfg(test)]
 mod law_tests {
     use super::*;
-    use karpal_core::hkt::OptionF;
+    use karpal_core::hkt::{OptionF, ResultF, VecF};
     use proptest::prelude::*;
+
+    #[cfg(all(not(feature = "std"), feature = "alloc"))]
+    use alloc::{vec, vec::Vec};
 
     fn density(x: i32) -> Density<OptionF, i32> {
         Density::<OptionF, i32>::lift(Some(x), |opt| opt.unwrap())
@@ -391,6 +394,65 @@ mod law_tests {
             let left = density(x).fmap(move |a| g(f(a))).extract();
             let right = density(x).fmap(f).fmap(g).extract();
             prop_assert_eq!(left, right);
+        }
+
+        // ---- The defining law (counit), quantified over three functors and
+        // ---- two extraction functions each:
+        // ----   `Density::lift(ws, f).extract() == f(&ws)`.
+        // Two different `f` per instance, because one `f` cannot distinguish a
+        // `lift` that stores the source from one that invents a value.
+        #[test]
+        fn lift_extract_is_the_extraction_option(fa in any::<Option<i32>>()) {
+            let or_neg = |o: &Option<i32>| o.unwrap_or(-1);
+            let double_or_zero = |o: &Option<i32>| o.map(|x| x.wrapping_mul(2)).unwrap_or(0);
+
+            let expected = or_neg(&fa);
+            prop_assert_eq!(
+                Density::<OptionF, i32>::lift(fa, or_neg).extract(),
+                expected
+            );
+            let expected = double_or_zero(&fa);
+            prop_assert_eq!(
+                Density::<OptionF, i32>::lift(fa, double_or_zero).extract(),
+                expected
+            );
+        }
+
+        #[test]
+        fn lift_extract_is_the_extraction_vec(fa in prop::collection::vec(any::<i32>(), 0..5)) {
+            let len = |v: &Vec<i32>| v.len() as i32;
+            let sum = |v: &Vec<i32>| v.iter().copied().fold(0i32, i32::wrapping_add);
+
+            let expected = len(&fa);
+            prop_assert_eq!(
+                Density::<VecF, i32>::lift(fa.clone(), len).extract(),
+                expected
+            );
+            let expected = sum(&fa);
+            prop_assert_eq!(
+                Density::<VecF, i32>::lift(fa.clone(), sum).extract(),
+                expected
+            );
+        }
+
+        #[test]
+        fn lift_extract_is_the_extraction_result(fa in any::<Result<i32, i32>>()) {
+            let or_negated_err = |r: &Result<i32, i32>| match r {
+                Ok(v) => *v,
+                Err(e) => e.wrapping_neg(),
+            };
+            let ok_flag = |r: &Result<i32, i32>| i32::from(r.is_ok());
+
+            let expected = or_negated_err(&fa);
+            prop_assert_eq!(
+                Density::<ResultF<i32>, i32>::lift(fa, or_negated_err).extract(),
+                expected
+            );
+            let expected = ok_flag(&fa);
+            prop_assert_eq!(
+                Density::<ResultF<i32>, i32>::lift(fa, ok_flag).extract(),
+                expected
+            );
         }
 
         // Comonad counit (left identity): extend(d, extract).extract() == d.extract()

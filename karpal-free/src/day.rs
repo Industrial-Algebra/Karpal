@@ -192,6 +192,9 @@ mod law_tests {
     use karpal_core::hkt::OptionF;
     use proptest::prelude::*;
 
+    #[cfg(all(not(feature = "std"), feature = "alloc"))]
+    use alloc::vec::Vec;
+
     struct OptionId;
     impl NaturalTransformation<OptionF, OptionF> for OptionId {
         fn transform<A>(fa: Option<A>) -> Option<A> {
@@ -225,6 +228,141 @@ mod law_tests {
                 Some(a), Some(b), |x, y| x.wrapping_add(y)
             ).fmap(f).fmap(g).run_day::<OptionF, OptionId, OptionId>();
             prop_assert_eq!(left, right);
+        }
+    }
+
+    // ---- The defining law, with INDEPENDENT left/right interpreters -------
+    //
+    //   run_day(new(fb, gc, c)) == M::ap(M::fmap(NF(fb), curry(c)), NG(gc))
+    //
+    // `NF: F ~> M` and `NG: G ~> M` must be *different* transformations: if both
+    // sides of the convolution are interpreted by the same function, the law is
+    // insensitive to which side is which, and an implementation that confused
+    // them would still pass. Each case below is a different pair, and the two
+    // sides are read from *different* functors wherever the types allow it.
+    //
+    // The expected value is computed concretely (nested iteration over the
+    // already-interpreted sides), not by re-running `M::ap`.
+    use crate::test_support::{OptionIdentity, OptionToVec, ResultToOption, VecReverse, VecTail};
+    use karpal_core::hkt::{ResultF, VecF};
+
+    proptest! {
+        // `F = OptionF`, `G = VecF`, `M = VecF`: left `Some => [a]`, right
+        // reversed. A different functor and a different transformation per side.
+        #[test]
+        fn run_day_law_option_left_vec_right(
+            fb in any::<Option<i32>>(),
+            gc in prop::collection::vec(any::<i32>(), 0..4),
+        ) {
+            let combine = |b: i32, c: i32| b.wrapping_mul(10).wrapping_add(c);
+            let got = Day::<OptionF, VecF, i32, i32, i32>::new(fb, gc.clone(), combine)
+                .run_day::<VecF, OptionToVec, VecReverse>();
+
+            let mut expect = Vec::new();
+            for b in OptionToVec::transform(fb) {
+                for c in VecReverse::transform(gc.clone()) {
+                    expect.push(combine(b, c));
+                }
+            }
+            prop_assert_eq!(got, expect);
+        }
+
+        // The mirror image: `F = VecF`, `G = OptionF`, `M = VecF`.
+        #[test]
+        fn run_day_law_vec_left_option_right(
+            fb in prop::collection::vec(any::<i32>(), 0..4),
+            gc in any::<Option<i32>>(),
+        ) {
+            let combine = |b: i32, c: i32| b.wrapping_mul(10).wrapping_add(c);
+            let got = Day::<VecF, OptionF, i32, i32, i32>::new(fb.clone(), gc, combine)
+                .run_day::<VecF, VecReverse, OptionToVec>();
+
+            let mut expect = Vec::new();
+            for b in VecReverse::transform(fb.clone()) {
+                for c in OptionToVec::transform(gc) {
+                    expect.push(combine(b, c));
+                }
+            }
+            prop_assert_eq!(got, expect);
+        }
+
+        // `F = ResultF<i32>`, `G = OptionF`, `M = OptionF`: the left side keeps
+        // `Ok` only, the right side is the identity. Independent and different.
+        #[test]
+        fn run_day_law_result_left_option_right(
+            fb in any::<Result<i32, i32>>(),
+            gc in any::<Option<i32>>(),
+        ) {
+            let combine = |b: i32, c: i32| b.wrapping_mul(10).wrapping_add(c);
+            let got = Day::<ResultF<i32>, OptionF, i32, i32, i32>::new(fb, gc, combine)
+                .run_day::<OptionF, ResultToOption, OptionIdentity>();
+
+            let mut expect: Option<i32> = None;
+            if let (Some(b), Some(c)) = (
+                ResultToOption::transform(fb),
+                OptionIdentity::transform(gc),
+            ) {
+                expect = Some(combine(b, c));
+            }
+            prop_assert_eq!(got, expect);
+        }
+
+        // `F = G = VecF`, `M = VecF`, with two *different* shape-changers
+        // (`VecReverse` vs `VecTail`). Both sides carry several elements, so the
+        // pairing order is observable — this is the case in which an
+        // implementation that applied `NF` to both sides, or that applied the
+        // two sides in the wrong roles, cannot agree with the law.
+        #[test]
+        fn run_day_law_two_independent_vec_interpreters(
+            fb in prop::collection::vec(any::<i32>(), 0..4),
+            gc in prop::collection::vec(any::<i32>(), 0..4),
+        ) {
+            let combine = |b: i32, c: i32| b.wrapping_mul(10).wrapping_add(c);
+            let got = Day::<VecF, VecF, i32, i32, i32>::new(fb.clone(), gc.clone(), combine)
+                .run_day::<VecF, VecReverse, VecTail>();
+
+            let mut expect = Vec::new();
+            for b in VecReverse::transform(fb.clone()) {
+                for c in VecTail::transform(gc.clone()) {
+                    expect.push(combine(b, c));
+                }
+            }
+            prop_assert_eq!(got, expect);
+        }
+
+        // The two interpreters really are independent: putting them in the
+        // opposite roles gives a different result. (With `VecF` on both sides
+        // the roles are *observable*; with `OptionF` a side carries at most one
+        // element, so the pairing order could not distinguish them.)
+        #[test]
+        fn swapping_the_left_and_right_interpreters_changes_the_result(
+            fb in prop::collection::vec(any::<i32>(), 0..4),
+            gc in prop::collection::vec(any::<i32>(), 0..4),
+        ) {
+            let combine = |b: i32, c: i32| b.wrapping_mul(10).wrapping_add(c);
+            let as_given = Day::<VecF, VecF, i32, i32, i32>::new(fb.clone(), gc.clone(), combine)
+                .run_day::<VecF, VecReverse, VecTail>();
+            let swapped = Day::<VecF, VecF, i32, i32, i32>::new(fb.clone(), gc.clone(), combine)
+                .run_day::<VecF, VecTail, VecReverse>();
+
+            let mut expect_given = Vec::new();
+            for b in VecReverse::transform(fb.clone()) {
+                for c in VecTail::transform(gc.clone()) {
+                    expect_given.push(combine(b, c));
+                }
+            }
+            let mut expect_swapped = Vec::new();
+            for b in VecTail::transform(fb.clone()) {
+                for c in VecReverse::transform(gc.clone()) {
+                    expect_swapped.push(combine(b, c));
+                }
+            }
+            prop_assert_eq!(&as_given, &expect_given);
+            prop_assert_eq!(&swapped, &expect_swapped);
+
+            if fb.len() >= 2 && gc.len() >= 2 {
+                prop_assert_ne!(as_given, swapped);
+            }
         }
     }
 }

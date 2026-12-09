@@ -151,8 +151,16 @@ mod tests {
 #[cfg(test)]
 mod law_tests {
     use super::*;
-    use karpal_core::hkt::OptionF;
+    use crate::test_support::{option_views, result_views, vec_views};
+    use karpal_core::hkt::{OptionF, ResultF, VecF};
     use proptest::prelude::*;
+
+    // NOTE on the plan's third equation (`Coyoneda::lift(fa).lower_with(nt)
+    // == nt(fa)`): this API has no `lower` that takes a natural transformation
+    // — `lower` is `F::fmap(fb, f)`, parameterised by `F` alone. The equation is
+    // therefore *observed* rather than called: each case below checks the
+    // roundtrip and the naturality equation through two post-lowering
+    // interpreters, which is `lift(fa).lower()` followed by each `nt`.
 
     proptest! {
         #[test]
@@ -169,6 +177,55 @@ mod law_tests {
             let left = Coyoneda::<OptionF, _, _>::lift(x).fmap(move |a| g(f(a))).lower();
             let right = Coyoneda::<OptionF, _, _>::lift(x).fmap(f).fmap(g).lower();
             prop_assert_eq!(left, right);
+        }
+
+        // The defining law, quantified over the interpreter: roundtrip
+        // (`lift(fa).lower() == fa`) and naturality
+        // (`fmap(y, h).lower() == F::fmap(y.lower(), h)`), each observed through
+        // two natural transformations of the lowered functor.
+        #[test]
+        fn defining_law_under_option_interpreters(
+            fa in any::<Option<i32>>(),
+            y in any::<i32>(),
+        ) {
+            let h = move |a: i32| a.wrapping_mul(3).wrapping_add(y);
+            prop_assert_eq!(
+                option_views(Coyoneda::<OptionF, i32, i32>::lift(fa).lower()),
+                option_views(fa),
+            );
+            let lowered_mapped = Coyoneda::<OptionF, i32, i32>::lift(fa).fmap(h).lower();
+            let mapped_lowered = OptionF::fmap(fa, h);
+            prop_assert_eq!(option_views(lowered_mapped), option_views(mapped_lowered));
+        }
+
+        #[test]
+        fn defining_law_under_vec_interpreters(
+            fa in prop::collection::vec(any::<i32>(), 0..5),
+            y in any::<i32>(),
+        ) {
+            let h = move |a: i32| a.wrapping_mul(3).wrapping_add(y);
+            prop_assert_eq!(
+                vec_views(Coyoneda::<VecF, i32, i32>::lift(fa.clone()).lower()),
+                vec_views(fa.clone()),
+            );
+            let lowered_mapped = Coyoneda::<VecF, i32, i32>::lift(fa.clone()).fmap(h).lower();
+            let mapped_lowered = VecF::fmap(fa, h);
+            prop_assert_eq!(vec_views(lowered_mapped), vec_views(mapped_lowered));
+        }
+
+        #[test]
+        fn defining_law_under_result_interpreters(
+            fa in any::<Result<i32, i32>>(),
+            y in any::<i32>(),
+        ) {
+            let h = move |a: i32| a.wrapping_mul(3).wrapping_add(y);
+            prop_assert_eq!(
+                result_views(Coyoneda::<ResultF<i32>, i32, i32>::lift(fa).lower()),
+                result_views(fa),
+            );
+            let lowered_mapped = Coyoneda::<ResultF<i32>, i32, i32>::lift(fa).fmap(h).lower();
+            let mapped_lowered = ResultF::<i32>::fmap(fa, h);
+            prop_assert_eq!(result_views(lowered_mapped), result_views(mapped_lowered));
         }
     }
 }

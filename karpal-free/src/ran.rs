@@ -92,9 +92,7 @@ mod tests {
     #[cfg(all(not(feature = "std"), feature = "alloc"))]
     use alloc::string::{String, ToString};
     #[cfg(all(not(feature = "std"), feature = "alloc"))]
-    use alloc::vec;
-    #[cfg(all(not(feature = "std"), feature = "alloc"))]
-    use alloc::vec::Vec;
+    use alloc::{vec, vec::Vec};
 
     struct SimpleRan(i32);
 
@@ -192,8 +190,11 @@ mod tests {
 #[cfg(test)]
 mod law_tests {
     use super::*;
-    use karpal_core::hkt::OptionF;
+    use karpal_core::hkt::{OptionF, VecF};
     use proptest::prelude::*;
+
+    #[cfg(all(not(feature = "std"), feature = "alloc"))]
+    use alloc::{vec, vec::Vec};
 
     struct PureRan(i32);
 
@@ -204,6 +205,38 @@ mod law_tests {
         }
     }
 
+    /// `Ran<OptionF, OptionF>` over a held `Option<i32>`: the continuation is
+    /// applied to the held value when there is one.
+    struct OptRan(Option<i32>);
+
+    impl Ran<OptionF, OptionF> for OptRan {
+        type Input = i32;
+        fn run_ran<R>(&self, k: impl Fn(i32) -> Option<R>) -> Option<R> {
+            self.0.and_then(k)
+        }
+    }
+
+    /// `Ran<VecF, VecF>` over a held `Vec<i32>`: one continuation per element.
+    struct VecRan(Vec<i32>);
+
+    impl Ran<VecF, VecF> for VecRan {
+        type Input = i32;
+        fn run_ran<R>(&self, k: impl Fn(i32) -> Vec<R>) -> Vec<R> {
+            self.0.iter().flat_map(|a| k(*a)).collect()
+        }
+    }
+
+    /// `Ran<OptionF, VecF>`: an `Option`-valued continuation, `Vec`-valued
+    /// result — the two sides of the equation live in different functors.
+    struct OptToVecRan(Option<i32>);
+
+    impl Ran<OptionF, VecF> for OptToVecRan {
+        type Input = i32;
+        fn run_ran<R>(&self, k: impl Fn(i32) -> Option<R>) -> Vec<R> {
+            self.0.iter().filter_map(|a| k(*a)).collect()
+        }
+    }
+
     proptest! {
         // Functor identity: ran_fmap(id, r).run(k) == r.run(k)
         #[test]
@@ -211,6 +244,82 @@ mod law_tests {
             let original = PureRan(x).run_ran(Some);
             let mapped = ran_fmap(PureRan(x), |a: i32| a).run_ran(Some);
             prop_assert_eq!(original, mapped);
+        }
+
+        // ---- The stated mapping equation, over three instances and two
+        // ---- kinds of continuation (a pure one and a failing one).
+        //
+        // `ran_fmap(r, h).run_ran(k) == r.run_ran(|a| k(h(a)))`
+        #[test]
+        fn mapping_equation_option_instance(
+            held in any::<Option<i32>>(),
+            delta in any::<i32>(),
+        ) {
+            let h = move |a: i32| a.wrapping_add(delta);
+            // pure continuation
+            let k_pure = |x: i32| Some(x.wrapping_mul(2));
+            prop_assert_eq!(
+                ran_fmap(OptRan(held), h).run_ran(k_pure),
+                OptRan(held).run_ran(move |a| k_pure(h(a))),
+            );
+            // failing continuation: `None` for even inputs
+            let k_fail = |x: i32| {
+                if x.rem_euclid(2) == 0 {
+                    None
+                } else {
+                    Some(x.wrapping_add(1))
+                }
+            };
+            prop_assert_eq!(
+                ran_fmap(OptRan(held), h).run_ran(k_fail),
+                OptRan(held).run_ran(move |a| k_fail(h(a))),
+            );
+        }
+
+        #[test]
+        fn mapping_equation_vec_instance(
+            held in prop::collection::vec(any::<i32>(), 0..5),
+            delta in any::<i32>(),
+        ) {
+            let h = move |a: i32| a.wrapping_add(delta);
+            let k_pure = |x: i32| vec![x.wrapping_mul(2)];
+            prop_assert_eq!(
+                ran_fmap(VecRan(held.clone()), h).run_ran(k_pure),
+                VecRan(held.clone()).run_ran(move |a| k_pure(h(a))),
+            );
+            // failing continuation: the empty vector for even inputs
+            let k_fail = |x: i32| {
+                if x.rem_euclid(2) == 0 {
+                    vec![]
+                } else {
+                    vec![x, x.wrapping_add(1)]
+                }
+            };
+            prop_assert_eq!(
+                ran_fmap(VecRan(held.clone()), h).run_ran(k_fail),
+                VecRan(held).run_ran(move |a| k_fail(h(a))),
+            );
+        }
+
+        #[test]
+        fn mapping_equation_cross_instance(
+            held in any::<Option<i32>>(),
+            delta in any::<i32>(),
+        ) {
+            // `Ran<OptionF, VecF>`: the continuation is `Option`-valued, the
+            // result is a `Vec` — the two sides of the equation are related by a
+            // natural transformation rather than an identity of containers.
+            let h = move |a: i32| a.wrapping_add(delta);
+            let k_pure = |x: i32| Some(x.wrapping_mul(2));
+            prop_assert_eq!(
+                ran_fmap(OptToVecRan(held), h).run_ran(k_pure),
+                OptToVecRan(held).run_ran(move |a| k_pure(h(a))),
+            );
+            let k_fail = |x: i32| if x.rem_euclid(2) == 0 { None } else { Some(x) };
+            prop_assert_eq!(
+                ran_fmap(OptToVecRan(held), h).run_ran(k_fail),
+                OptToVecRan(held).run_ran(move |a| k_fail(h(a))),
+            );
         }
 
         // Functor composition: ran_fmap(g . f) == ran_fmap(g) . ran_fmap(f)

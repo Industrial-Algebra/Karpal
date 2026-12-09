@@ -144,6 +144,7 @@ mod tests {
 #[cfg(test)]
 mod law_tests {
     use super::*;
+    use crate::test_support::{option_views, result_views, vec_views};
     use karpal_core::hkt::{OptionF, ResultF, VecF};
     use proptest::prelude::*;
     // `thread_local!` and the counter it guards are `std`-only; the three
@@ -275,6 +276,65 @@ mod law_tests {
         let lowered = Yoneda::<Counting, i32, i32>::lift(vec![1, 2, 3]).lower();
         assert_eq!(lowered, vec![1, 2, 3]);
         assert_eq!(take_fmap_count(), 1);
+    }
+
+    // ---- The defining law, quantified over the interpreter -----------------
+    //
+    // Raw equality is one observation. A law that holds for one interpreter and
+    // fails for another was never established, so each instance below re-checks
+    // the roundtrip and the naturality equation through *two* post-lowering
+    // natural transformations (`OptionToVec`/`VecToFirst`, `VecToFirst`/
+    // `VecReverse`, `ResultToOption`/`ResultToNothing`).
+    proptest! {
+        #[test]
+        fn defining_law_under_option_interpreters(
+            fa in any::<Option<i32>>(),
+            y in any::<i32>(),
+        ) {
+            let h = move |a: i32| a.wrapping_mul(3).wrapping_add(y);
+            prop_assert_eq!(
+                option_views(Yoneda::<OptionF, i32, i32>::lift(fa).lower()),
+                option_views(fa),
+                "roundtrip must survive both interpreters"
+            );
+            let lowered_mapped = Yoneda::<OptionF, i32, i32>::lift(fa).fmap(h).lower();
+            let mapped_lowered = OptionF::fmap(fa, h);
+            prop_assert_eq!(
+                option_views(lowered_mapped),
+                option_views(mapped_lowered),
+                "lowering must be natural under both interpreters"
+            );
+        }
+
+        #[test]
+        fn defining_law_under_vec_interpreters(
+            fa in prop::collection::vec(any::<i32>(), 0..5),
+            y in any::<i32>(),
+        ) {
+            let h = move |a: i32| a.wrapping_mul(3).wrapping_add(y);
+            prop_assert_eq!(
+                vec_views(Yoneda::<VecF, i32, i32>::lift(fa.clone()).lower()),
+                vec_views(fa.clone()),
+            );
+            let lowered_mapped = Yoneda::<VecF, i32, i32>::lift(fa.clone()).fmap(h).lower();
+            let mapped_lowered = VecF::fmap(fa, h);
+            prop_assert_eq!(vec_views(lowered_mapped), vec_views(mapped_lowered));
+        }
+
+        #[test]
+        fn defining_law_under_result_interpreters(
+            fa in any::<Result<i32, i32>>(),
+            y in any::<i32>(),
+        ) {
+            let h = move |a: i32| a.wrapping_mul(3).wrapping_add(y);
+            prop_assert_eq!(
+                result_views(Yoneda::<ResultF<i32>, i32, i32>::lift(fa).lower()),
+                result_views(fa),
+            );
+            let lowered_mapped = Yoneda::<ResultF<i32>, i32, i32>::lift(fa).fmap(h).lower();
+            let mapped_lowered = ResultF::<i32>::fmap(fa, h);
+            prop_assert_eq!(result_views(lowered_mapped), result_views(mapped_lowered));
+        }
     }
 
     #[cfg(feature = "std")]

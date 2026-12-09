@@ -356,6 +356,7 @@ mod tests {
 mod law_tests {
     use super::*;
     use karpal_core::hkt::OptionF;
+    use karpal_core::natural::NaturalTransformation;
     use proptest::prelude::*;
 
     proptest! {
@@ -405,6 +406,89 @@ mod law_tests {
             let left = FreeAp::ap(ff, fa).retract();
             let right = FreeAp::<OptionF, i32>::pure(a.wrapping_mul(3)).retract();
             prop_assert_eq!(left, right);
+        }
+    }
+
+    // ---- The `ApNode` route, with an *effectful* function operand ----------
+    //
+    // `FreeAp` has no `fold_map` (see the module doc): the documented
+    // interpretation is `retract . hoist nt`, i.e. build the tree out of
+    // `M`-typed lifts and `retract` it. The law that pins `ApNode` down is
+    //
+    //   retract(ap(lift_f(F<f>).fmap(curry), lift_f(F<a>)))
+    //     == M::ap(M::fmap(NT(f), curry), NT(a))
+    //
+    // Crucially the function operand is **effectful**: `ap`'s `Pure` branch
+    // turns `ap(pure(f), x)` into `fmap` and never touches `ApNode`, so a test
+    // that passes a pure function proves nothing about this node.
+    use crate::test_support::{OptionDropAll, OptionToVec, VecReverse, VecToFirst};
+    use karpal_core::hkt::VecF;
+
+    fn boxed_shift(n: i32) -> Box<dyn Fn(i32) -> i32> {
+        Box::new(move |x: i32| x.wrapping_add(n))
+    }
+
+    #[allow(clippy::type_complexity)]
+    fn rebuilt_ap<F, M, NT>(f_effect: F::Of<i32>, a: F::Of<i32>) -> (M::Of<i32>, M::Of<i32>)
+    where
+        F: HKT + 'static,
+        M: HKT + 'static + Applicative,
+        NT: NaturalTransformation<F, M>,
+        F::Of<i32>: Clone + 'static,
+        M::Of<i32>: 'static,
+        M::Of<Box<dyn Fn(i32) -> i32>>: 'static,
+    {
+        // hoist: every lift is translated by NT into the target applicative ...
+        let lifted_fn: FreeAp<M, Box<dyn Fn(i32) -> i32>> =
+            FreeAp::<M, i32>::lift_f(NT::transform(f_effect.clone())).fmap(boxed_shift);
+        let lifted_arg = FreeAp::<M, i32>::lift_f(NT::transform(a.clone()));
+        // ... and `ap` is applied in the target, so `ApNode` is reached.
+        let got = FreeAp::ap(lifted_fn, lifted_arg).retract();
+
+        let expected_fn = M::fmap(NT::transform(f_effect), boxed_shift);
+        let expect = M::ap(expected_fn, NT::transform(a));
+        (got, expect)
+    }
+
+    proptest! {
+        // Two interpreters over the same instance: one that keeps the effect
+        // shape (`OptionToVec`) and one that destroys it (`OptionDropAll`).
+        #[test]
+        fn ap_node_law_over_option_source(
+            f_effect in any::<Option<i32>>(),
+            a in any::<Option<i32>>(),
+        ) {
+            let (got, expect) = rebuilt_ap::<OptionF, VecF, OptionToVec>(f_effect, a);
+            prop_assert_eq!(got, expect);
+
+            let (got, expect) = rebuilt_ap::<OptionF, OptionF, OptionDropAll>(f_effect, a);
+            prop_assert_eq!(got, expect);
+        }
+
+        #[test]
+        fn ap_node_law_over_vec_source(
+            f_effect in prop::collection::vec(any::<i32>(), 0..2),
+            a in prop::collection::vec(any::<i32>(), 0..2),
+        ) {
+            let (got, expect) = rebuilt_ap::<VecF, OptionF, VecToFirst>(f_effect.clone(), a.clone());
+            prop_assert_eq!(got, expect);
+
+            let (got, expect) = rebuilt_ap::<VecF, VecF, VecReverse>(f_effect, a);
+            prop_assert_eq!(got, expect);
+        }
+
+        // `count_effects` is the static analysis the free applicative exists
+        // for: an effectful function operand and an effectful argument count as
+        // two, regardless of what the effects turn out to be.
+        #[test]
+        fn ap_node_counts_both_operands(
+            f_effect in any::<Option<i32>>(),
+            a in any::<Option<i32>>(),
+        ) {
+            let lifted_fn: FreeAp<OptionF, Box<dyn Fn(i32) -> i32>> =
+                FreeAp::<OptionF, i32>::lift_f(f_effect).fmap(boxed_shift);
+            let lifted_arg = FreeAp::<OptionF, i32>::lift_f(a);
+            prop_assert_eq!(FreeAp::ap(lifted_fn, lifted_arg).count_effects(), 2);
         }
     }
 }

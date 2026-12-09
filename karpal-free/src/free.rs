@@ -245,6 +245,9 @@ mod law_tests {
     use karpal_core::hkt::OptionF;
     use proptest::prelude::*;
 
+    #[cfg(all(not(feature = "std"), feature = "alloc"))]
+    use alloc::{vec, vec::Vec};
+
     // Helper to extract Pure value for comparison
     fn extract_pure<F: HKT, A>(free: Free<F, A>) -> Option<A> {
         match free {
@@ -289,5 +292,184 @@ mod law_tests {
             let result = m.chain(Free::pure);
             prop_assert_eq!(extract_pure(result), Some(x));
         }
+    }
+
+    // ---- The F8 headline: interpreter commutes with the program -------------
+    //
+    // Three equations, each quantified over three instances and, per instance,
+    // *two* interpreters — one of which destroys the effect (`OptionDropAll`,
+    // `ResultFixErr`, `VecEmpty`-like), so an interpreter that never applies its
+    // `NT` cannot pass both.
+    //
+    //   lift  : fold_map(lift_f(fa))      == NT::transform(fa)
+    //   pure  : fold_map(pure(a))         == M::pure(a)
+    //   bind  : fold_map(p.chain(k))      == M::chain(fold_map(p), |a| fold_map(k(a)))
+    use crate::test_support::{
+        OptionDropAll, OptionIdentity, OptionToVec, ResultFixErr, ResultToOption, VecReverse,
+        VecToFirst, free_program3,
+    };
+    use karpal_core::hkt::{ResultF, VecF};
+
+    fn lift_is_preserved<F, M, NT>(fa: F::Of<i32>) -> (M::Of<i32>, M::Of<i32>)
+    where
+        F: HKT + Functor,
+        M: Applicative + Chain,
+        NT: NaturalTransformation<F, M>,
+        F::Of<i32>: Clone,
+    {
+        let got = Free::<F, i32>::lift_f(fa.clone()).fold_map::<M, NT>();
+        (got, NT::transform(fa))
+    }
+
+    fn pure_is_preserved<F, M, NT>(a: i32) -> (M::Of<i32>, M::Of<i32>)
+    where
+        F: HKT + Functor,
+        M: Applicative + Chain,
+        NT: NaturalTransformation<F, M>,
+    {
+        (Free::<F, i32>::pure(a).fold_map::<M, NT>(), M::pure(a))
+    }
+
+    fn bind_is_preserved<F, M, NT>(
+        fx: F::Of<i32>,
+        fy: F::Of<i32>,
+        fz: F::Of<i32>,
+        fw: F::Of<i32>,
+    ) -> (M::Of<i32>, M::Of<i32>)
+    where
+        F: HKT + Functor,
+        M: Applicative + Chain,
+        NT: NaturalTransformation<F, M>,
+        F::Of<i32>: Clone,
+    {
+        // `p` is depth >= 3 with effectful leaves; `k` is a further effectful
+        // step, so the right-hand side really has to sequence two runs of the
+        // interpreter rather than reuse one.
+        let program = || free_program3::<F>(fx.clone(), fy.clone(), fz.clone());
+        let step = |fw: F::Of<i32>| {
+            move |a: i32| Free::<F, i32>::lift_f(F::fmap(fw.clone(), move |w| w.wrapping_add(a)))
+        };
+        let left = program().chain(step(fw.clone())).fold_map::<M, NT>();
+        let right = M::chain(program().fold_map::<M, NT>(), |a: i32| {
+            step(fw.clone())(a).fold_map::<M, NT>()
+        });
+        (left, right)
+    }
+
+    proptest! {
+        #[test]
+        fn defining_laws_over_option_source(
+            fx in any::<Option<i32>>(),
+            fy in any::<Option<i32>>(),
+            fz in any::<Option<i32>>(),
+            fw in any::<Option<i32>>(),
+            a in any::<i32>(),
+        ) {
+            // interpreter 1: OptionF ~> VecF (`Some(a) => [a]`)
+            let (l, r) = lift_is_preserved::<OptionF, VecF, OptionToVec>(fx);
+            prop_assert_eq!(l, r);
+            let (l, r) = pure_is_preserved::<OptionF, VecF, OptionToVec>(a);
+            prop_assert_eq!(l, r);
+            let (l, r) = bind_is_preserved::<OptionF, VecF, OptionToVec>(fx, fy, fz, fw);
+            prop_assert_eq!(l, r);
+
+            // interpreter 2: OptionF ~> OptionF that drops every effect
+            let (l, r) = lift_is_preserved::<OptionF, OptionF, OptionDropAll>(fx);
+            prop_assert_eq!(l, r);
+            let (l, r) = pure_is_preserved::<OptionF, OptionF, OptionDropAll>(a);
+            prop_assert_eq!(l, r);
+            let (l, r) = bind_is_preserved::<OptionF, OptionF, OptionDropAll>(fx, fy, fz, fw);
+            prop_assert_eq!(l, r);
+        }
+
+        #[test]
+        fn defining_laws_over_vec_source(
+            fx in prop::collection::vec(any::<i32>(), 0..3),
+            fy in prop::collection::vec(any::<i32>(), 0..3),
+            fz in prop::collection::vec(any::<i32>(), 0..3),
+            fw in prop::collection::vec(any::<i32>(), 0..3),
+            a in any::<i32>(),
+        ) {
+            // interpreter 1: VecF ~> OptionF (first element)
+            let (l, r) = lift_is_preserved::<VecF, OptionF, VecToFirst>(fx.clone());
+            prop_assert_eq!(l, r);
+            let (l, r) = pure_is_preserved::<VecF, OptionF, VecToFirst>(a);
+            prop_assert_eq!(l, r);
+            let (l, r) =
+                bind_is_preserved::<VecF, OptionF, VecToFirst>(fx.clone(), fy.clone(), fz.clone(), fw.clone());
+            prop_assert_eq!(l, r);
+
+            // interpreter 2: VecF ~> VecF (reversing)
+            let (l, r) = lift_is_preserved::<VecF, VecF, VecReverse>(fx.clone());
+            prop_assert_eq!(l, r);
+            let (l, r) = pure_is_preserved::<VecF, VecF, VecReverse>(a);
+            prop_assert_eq!(l, r);
+            let (l, r) = bind_is_preserved::<VecF, VecF, VecReverse>(fx, fy, fz, fw);
+            prop_assert_eq!(l, r);
+        }
+
+        #[test]
+        fn defining_laws_over_result_source(
+            fx in any::<Result<i32, i32>>(),
+            fy in any::<Result<i32, i32>>(),
+            fz in any::<Result<i32, i32>>(),
+            fw in any::<Result<i32, i32>>(),
+            a in any::<i32>(),
+        ) {
+            // interpreter 1: ResultF<i32> ~> OptionF
+            let (l, r) = lift_is_preserved::<ResultF<i32>, OptionF, ResultToOption>(fx);
+            prop_assert_eq!(l, r);
+            let (l, r) = pure_is_preserved::<ResultF<i32>, OptionF, ResultToOption>(a);
+            prop_assert_eq!(l, r);
+            let (l, r) = bind_is_preserved::<ResultF<i32>, OptionF, ResultToOption>(fx, fy, fz, fw);
+            prop_assert_eq!(l, r);
+
+            // interpreter 2: ResultF<i32> ~> ResultF<i32>, every effect `Err(7)`
+            let (l, r) = lift_is_preserved::<ResultF<i32>, ResultF<i32>, ResultFixErr>(fx);
+            prop_assert_eq!(l, r);
+            let (l, r) = pure_is_preserved::<ResultF<i32>, ResultF<i32>, ResultFixErr>(a);
+            prop_assert_eq!(l, r);
+            let (l, r) = bind_is_preserved::<ResultF<i32>, ResultF<i32>, ResultFixErr>(fx, fy, fz, fw);
+            prop_assert_eq!(l, r);
+        }
+    }
+
+    // The generator above is only as good as its shape: prove the program is a
+    // three-deep `Roll` nest whose leaves are the caller's effects.
+    #[test]
+    fn program3_is_three_deep_with_effectful_leaves() {
+        let p = free_program3::<OptionF>(Some(1), Some(2), Some(3));
+        match p {
+            Free::Roll(level1) => match *level1 {
+                Some(Free::Roll(level2)) => match *level2 {
+                    Some(Free::Roll(level3)) => match *level3 {
+                        Some(Free::Pure(v)) => assert_eq!(v, 6),
+                        _ => panic!("third leaf is not an effectful Pure"),
+                    },
+                    _ => panic!("depth 2 is not a Roll"),
+                },
+                _ => panic!("depth 1 is not a Roll"),
+            },
+            _ => panic!("depth 0 is not a Roll"),
+        }
+    }
+
+    // An effectful leaf really is effectful: `None` / `[]` / `Err` survive the
+    // interpretation instead of being turned into a value.
+    #[test]
+    fn effectful_leaves_short_circuit_the_interpretation() {
+        assert_eq!(
+            free_program3::<OptionF>(None, Some(1), Some(2)).fold_map::<OptionF, OptionIdentity>(),
+            None
+        );
+        assert_eq!(
+            free_program3::<VecF>(vec![], vec![1], vec![2]).fold_map::<VecF, VecReverse>(),
+            Vec::<i32>::new()
+        );
+        assert_eq!(
+            free_program3::<ResultF<i32>>(Err(7), Ok(1), Ok(2))
+                .fold_map::<OptionF, ResultToOption>(),
+            None
+        );
     }
 }

@@ -196,8 +196,29 @@ mod tests {
 #[cfg(test)]
 mod law_tests {
     use super::*;
-    use karpal_core::hkt::OptionF;
+    use crate::test_support::{
+        OptionDropAllToVec, OptionToVec, ResultToNothing, ResultToOption, VecEmpty, VecReverse,
+    };
+    use karpal_core::hkt::{OptionF, ResultF, VecF};
     use proptest::prelude::*;
+
+    #[cfg(all(not(feature = "std"), feature = "alloc"))]
+    use alloc::{vec, vec::Vec};
+
+    /// `Lan<G, H, A, B>::new(hb, f).lower::<NT>() == f(NT::transform(hb))`.
+    ///
+    /// This is the specialisation the whole construction is: the source is
+    /// transformed, *then* the extract function is applied. It is checked for
+    /// three source functors and, for each, under two different natural
+    /// transformations — one of which destroys the structure, so an
+    /// implementation that ignored either `f` or `NT` could not pass both.
+    fn sum(v: Vec<i32>) -> i32 {
+        v.into_iter().fold(0i32, i32::wrapping_add)
+    }
+
+    fn head_or_neg(o: Option<i32>) -> i32 {
+        o.unwrap_or(-1)
+    }
 
     struct OptToId;
     impl NaturalTransformation<OptionF, IdentityF> for OptToId {
@@ -214,6 +235,50 @@ mod law_tests {
                 .fmap(|a| a)
                 .lower::<OptToId>();
             prop_assert_eq!(result, x);
+        }
+
+        // `Lan::<VecF, OptionF, _, _>`: source `Option<i32>`, extract over
+        // `Vec<i32>`, two interpreters (`Some => [a]`, `_ => []`).
+        #[test]
+        fn lower_specialisation_from_option_source(hb in any::<Option<i32>>()) {
+            prop_assert_eq!(
+                Lan::<VecF, OptionF, i32, i32>::new(hb, sum).lower::<OptionToVec>(),
+                sum(OptionToVec::transform(hb)),
+            );
+            prop_assert_eq!(
+                Lan::<VecF, OptionF, i32, i32>::new(hb, sum).lower::<OptionDropAllToVec>(),
+                sum(OptionDropAllToVec::transform(hb)),
+            );
+        }
+
+        // Source and target are both `VecF`; the interpreters are the reversing
+        // one and the one that empties the vector.
+        #[test]
+        fn lower_specialisation_from_vec_source(hb in prop::collection::vec(any::<i32>(), 0..5)) {
+            let first = |v: Vec<i32>| v.first().copied().unwrap_or(-1);
+            prop_assert_eq!(
+                Lan::<VecF, VecF, i32, i32>::new(hb.clone(), first).lower::<VecReverse>(),
+                first(VecReverse::transform(hb.clone())),
+            );
+            prop_assert_eq!(
+                Lan::<VecF, VecF, i32, i32>::new(hb.clone(), first).lower::<VecEmpty>(),
+                first(VecEmpty::transform(hb)),
+            );
+        }
+
+        // Result source, Option target: keep `Ok` vs. always drop.
+        #[test]
+        fn lower_specialisation_from_result_source(hb in any::<Result<i32, i32>>()) {
+            prop_assert_eq!(
+                Lan::<OptionF, ResultF<i32>, i32, i32>::new(hb, head_or_neg)
+                    .lower::<ResultToOption>(),
+                head_or_neg(ResultToOption::transform(hb)),
+            );
+            prop_assert_eq!(
+                Lan::<OptionF, ResultF<i32>, i32, i32>::new(hb, head_or_neg)
+                    .lower::<ResultToNothing>(),
+                head_or_neg(ResultToNothing::transform(hb)),
+            );
         }
 
         // Functor composition: fmap(g . f) == fmap(g) . fmap(f)

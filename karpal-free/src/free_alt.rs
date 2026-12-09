@@ -551,4 +551,41 @@ mod law_tests {
                 prop_assert_eq!(left, right);
             }
     }
+
+    // ---- The defining law -------------------------------------------------
+    //
+    // `retract(alt(lift_f(fa), lift_f(fb))) == F::alt(fa, fb)` for *effectful*
+    // operands — including the ones that carry no value at all (`None`, `[]`),
+    // which is where a `retract` that flattenned the branches before the
+    // alternative would diverge from `F::alt`.
+    //
+    // `FreeAlt::retract` interprets into `F`'s own `Alternative`; there is no
+    // `fold_map`-with-`NT` route here (the tree's node trait is `F: Alternative`
+    // throughout), so the interpreter grid for this construction *is* the
+    // instance grid: `OptionF` and `VecF`.
+    proptest! {
+        #[test]
+        fn alt_retract_preserves_effects_option(
+            fa in any::<Option<i32>>(),
+            fb in any::<Option<i32>>(),
+        ) {
+            let got = FreeAlt::<OptionF, i32>::lift_f(fa)
+                .alt(FreeAlt::lift_f(fb))
+                .retract();
+            let expect = OptionF::alt(fa, fb);
+            prop_assert_eq!(got, expect);
+        }
+
+        #[test]
+        fn alt_retract_preserves_effects_vec(
+            fa in prop::collection::vec(any::<i32>(), 0..4),
+            fb in prop::collection::vec(any::<i32>(), 0..4),
+        ) {
+            let got = FreeAlt::<VecF, i32>::lift_f(fa.clone())
+                .alt(FreeAlt::lift_f(fb.clone()))
+                .retract();
+            let expect = VecF::alt(fa, fb);
+            prop_assert_eq!(got, expect);
+        }
+    }
 }
