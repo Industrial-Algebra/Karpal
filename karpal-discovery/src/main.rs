@@ -31,7 +31,7 @@ use karpal_discovery::payload::{
     ConceptSummary, ItemSummary, KarpalPayload, PlanStepWire, ProbeInfo, RankedEntry,
     RecommendDiagnostics,
 };
-use lonis_schema::{Attribution, Block, ToolError};
+use lonis_schema::{Attribution, Block, ParticipantId, ToolError};
 
 /// One entry in the static tool registry — the single source of truth for
 /// the provider manifest, the tool list, and the tool contracts.
@@ -229,6 +229,10 @@ fn run_describe(name: &str) {
         side_effects: lonis_schema::SideEffects::ReadOnly,
         cost: lonis_schema::Cost::Low,
         capabilities: Vec::new(),
+        // R2 verification tier (lonis 0.2, ADR-0010): the static `TOOLS`
+        // registry is hand-curated, reviewed source — `Curated` is the
+        // honest tag; it serializes onto the contract wire by design.
+        verification: Some(lonis_schema::Verification::Curated),
     };
     println!(
         "{}",
@@ -847,12 +851,17 @@ fn run_imports(input: Value) {
     });
 }
 
+/// The producer identity on every emitted block, as a validated
+/// `source:slug` `ParticipantId` (lonis 0.2 typed identity seam, ADR-0010).
+/// Validated once at startup rather than via the infallible `From<&str>`:
+/// an unnamespaced slug would silently produce an identity that fails
+/// `ParticipantId::new` — the parsing trust boundary.
+const PRODUCER_ID: &str = "karpal:discovery";
+
 /// Emit one payload as a single-element block array (ADR-0003).
 fn emit(payload: KarpalPayload) {
-    let block = Block::new(
-        Attribution::new("karpal-discovery", "karpal-discovery"),
-        payload,
-    );
+    let identity = ParticipantId::new(PRODUCER_ID).expect("PRODUCER_ID is a valid source:slug");
+    let block = Block::new(Attribution::new(identity, "karpal-discovery"), payload);
     let blocks = vec![block];
     println!(
         "{}",

@@ -112,6 +112,11 @@ fn payload_data(stdout: &str, expected_kind: &str) -> String {
         block["attribution"]["provenance"]["producer"], "karpal-discovery",
         "envelope producer"
     );
+    assert_eq!(
+        block["attribution"]["identity"], "karpal:discovery",
+        "identity is a validated source:slug ParticipantId (lonis 0.2, ADR-0010) — \
+         the bare slug would fail ParticipantId::new"
+    );
     assert!(
         block["attribution"]["provenance"]["when"]
             .as_str()
