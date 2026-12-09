@@ -9,7 +9,9 @@ use crate::lattice::Lattice;
 /// - `a.join(bottom()) == a`
 /// - `a.meet(top()) == a`
 pub trait BoundedLattice: Lattice {
+    /// The greatest element of the lattice (`MAX` on the integer instances).
     fn top() -> Self;
+    /// The least element of the lattice (`MIN` on the integer instances).
     fn bottom() -> Self;
 }
 
@@ -47,14 +49,15 @@ mod tests {
 
     #[test]
     fn bool_bounded_lattice() {
-        assert_eq!(bool::top(), true);
-        assert_eq!(bool::bottom(), false);
+        assert!(bool::top());
+        assert!(!bool::bottom());
     }
 }
 
 #[cfg(test)]
 mod law_tests {
     use super::*;
+    use crate::test_support::int_corners;
     use proptest::prelude::*;
 
     proptest! {
@@ -76,6 +79,34 @@ mod law_tests {
         #[test]
         fn meet_bottom_absorb(a in any::<i32>()) {
             prop_assert_eq!(a.meet(i32::bottom()), i32::bottom());
+        }
+    }
+
+    #[test]
+    fn join_bottom_identity_corner_exhaustive() {
+        for &a in int_corners!(i16) {
+            assert_eq!(a.join(i16::bottom()), a, "a={a}");
+        }
+    }
+
+    #[test]
+    fn meet_top_identity_corner_exhaustive() {
+        for &a in int_corners!(i16) {
+            assert_eq!(a.meet(i16::top()), a, "a={a}");
+        }
+    }
+
+    #[test]
+    fn join_top_absorb_corner_exhaustive() {
+        for &a in int_corners!(i16) {
+            assert_eq!(a.join(i16::top()), i16::top(), "a={a}");
+        }
+    }
+
+    #[test]
+    fn meet_bottom_absorb_corner_exhaustive() {
+        for &a in int_corners!(i16) {
+            assert_eq!(a.meet(i16::bottom()), i16::bottom(), "a={a}");
         }
     }
 }

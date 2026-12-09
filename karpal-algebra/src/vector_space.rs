@@ -5,9 +5,13 @@ use crate::field::Field;
 use crate::module::Module;
 
 /// A `Module` over a `Field` — a vector space.
+///
+/// See the floating-point caveat on `Module` and `Field`.
 pub trait VectorSpace<F: Field>: Module<F> {}
 
+// Approximate instance — see the trait's floating-point caveat.
 impl VectorSpace<f32> for f32 {}
+// Approximate instance — see the trait's floating-point caveat.
 impl VectorSpace<f64> for f64 {}
 
 impl<F: Field + crate::abelian::AbelianGroup> VectorSpace<F> for (F, F) {}
