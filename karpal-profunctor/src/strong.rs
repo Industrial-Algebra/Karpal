@@ -18,12 +18,17 @@ use crate::profunctor::Profunctor;
 /// - **Naturality in the focus:** for `f: A' -> A` and `g: B -> B'`,
 ///   `first(dimap(f, g, p)) == dimap(|(a', c)| (f(a'), c), |(b, c)| (g(b), c), first(p))`.
 ///   (`first` commutes with mapping the focused component.)
-/// - **The untouched context is untouched:** for any `h: C -> C'`,
-///   `|(a, c)| first(p)(a, h(c))` equals `|(a, c)| (|(b, _)| (b, h(c))) ∘ first(p)` —
-///   mapping `C` before or after `first(p)` gives the same function.
+/// - **The untouched context is untouched (dinaturality):** for any
+///   `h: C -> C'`, `lmap(|(a, c)| (a, h(c)), first(p)) ==
+///   rmap(|(b, c)| (b, h(c)), first(p))` — where the `first` on each side is
+///   instantiated at the context type that makes the sides meet (`C` on the
+///   left's `first`, `C'` on the right's). Mapping the context before or after
+///   `first(p)` gives the same function `A × C -> B × C'`.
 /// - **`second` via `first`:** `second(p) == dimap(|(c, a)| (a, c), |(b, c)| (c, b), first(p))`.
-/// - **Unit coherence:** adding and removing a `()` context recovers `p`:
-///   `|(a, ())| first(p)(a, ())` composed with `|a| (a, ())` is `p`.
+/// - **Unit coherence:** adding and then removing a `()` context recovers `p`:
+///   `dimap(|a| (a, ()), |(b, ())| b, first(p)) == p`.
+///   (For `ForgetF` the covariant projection is ignored, as always — the law
+///   reduces to "reading `(a, ())` is reading `a`".)
 /// - **Associativity coherence:** nesting `first(first(p))` and `first(p)` on
 ///   reassociated tuples `((A, C1), C2)` vs `(A, (C1, C2))` agree after reassociation.
 pub trait Strong: Profunctor {
@@ -99,9 +104,27 @@ mod law_tests {
             prop_assert_eq!(lhs((a, c)), rhs((a, c)));
         }
 
-        /// Mapping `C` before or after `first(p)` gives the same function.
+        /// Dinaturality of the untouched context: mapping `C` in before
+        /// `first(p)` gives the same function as mapping it out after.
+        ///
+        /// The equation, instantiated exactly: `lmap(id × h, first_C(p)) ==
+        /// rmap(id × h, first_C'(p))`.
         #[test]
-        fn fnp_first_untouched_context(a in any::<i32>(), c in -100i32..100) {
+        fn fnp_first_untouched_context(a in any::<i32>(), c in any::<i32>()) {
+            let h = |c: i32| c.wrapping_add(1);
+            // LHS: lmap(id × h, first_C(p))   — map context IN
+            let lhs = FnP::lmap(move |(a, c): (i32, i32)| (a, h(c)), FnP::first::<i32, i32, i32>(fnp_p()));
+            // RHS: rmap(id × h, first_C'(p)) — map context OUT. Since h: i32 -> i32 here,
+            // both firsts are at i32; the equation is still the dinaturality one (the
+            // two sides are DIFFERENT compositions that must agree pointwise).
+            let rhs = FnP::rmap(move |(b, c): (i32, i32)| (b, h(c)), FnP::first::<i32, i32, i32>(fnp_p()));
+            prop_assert_eq!(lhs((a, c)), rhs((a, c)));
+        }
+
+        /// Specialization of dinaturality at `h = id`; kept as the direct
+        /// statement that `first(p)` leaves `C` alone.
+        #[test]
+        fn fnp_first_preserves_context(a in any::<i32>(), c in -100i32..100) {
             let h = |x: i32| x.wrapping_add(1);
             let before = FnP::first::<i32, i32, i32>(fnp_p());
             let after = FnP::first::<i32, i32, i32>(fnp_p());
@@ -112,15 +135,26 @@ mod law_tests {
             prop_assert_eq!(lhs, (b, h(c)));
         }
 
-        /// A read-only profunctor discards the untouched context, so the law
-        /// reduces to: the summary does not depend on it.
+        /// The read-only degenerate reading of dinaturality: both
+        /// `lmap(id × h)` and `rmap(id × h)` collapse to "context ignored", so
+        /// reading `(a, h(c))` equals reading `(a, c)` for any `h`.
         #[test]
         fn forget_first_untouched_context(a in any::<i32>(), c in -100i32..100) {
             let h = |x: i32| x.wrapping_add(1);
-            let before = <ForgetF<i32> as Strong>::first::<i32, i32, i32>(forget_p());
-            let after = <ForgetF<i32> as Strong>::first::<i32, i32, i32>(forget_p());
 
-            prop_assert_eq!(before((a, h(c))), after((a, c)));
+            let lhs = <ForgetF<i32> as Profunctor>::lmap::<(i32, i32), i32, (i32, i32)>(
+                move |(a, c): (i32, i32)| (a, h(c)),
+                <ForgetF<i32> as Strong>::first::<i32, i32, i32>(forget_p()),
+            );
+            let rhs = <ForgetF<i32> as Profunctor>::rmap::<(i32, i32), (i32, i32), (i32, i32)>(
+                move |(b, c): (i32, i32)| (b, h(c)),
+                <ForgetF<i32> as Strong>::first::<i32, i32, i32>(forget_p()),
+            );
+
+            prop_assert_eq!(lhs((a, c)), rhs((a, c)));
+            // …and both equal the plain read, since `ForgetF` ignores `C`.
+            let plain = <ForgetF<i32> as Strong>::first::<i32, i32, i32>(forget_p())((a, h(c)));
+            prop_assert_eq!(lhs((a, c)), plain);
         }
 
         /// `second` via `first`.

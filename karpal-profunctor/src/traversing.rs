@@ -39,10 +39,21 @@ use crate::strong::Strong;
 ///   — a single focus that is the whole structure is `dimap`.
 /// - **Strength/choice compatibility:** `wander` over the one-element product
 ///   traversal equals `first(p)`; over the one-element sum traversal, `left(p)`.
-/// - **Traversal identity:** `wander(get_all, modify_all, |a| a)` updates every
-///   focus to itself, leaving the structure unchanged.
-/// - **Traversal composition:** nesting `wander` over composed traversals equals
-///   `wander` over the composition.
+/// - **Traversal identity (per representation):** with `p = |a| a`,
+///   `wander(get_all, modify_all, p)` is the identity **update** for `FnP` —
+///   the structure is returned unchanged. For `ForgetF<R>` it is the identity
+///   **summary**: the fold of `get_all` over the monoid, with no per-focus
+///   change (`ForgetF<i32>` on `[1, 2]` yields `3`, not `[1, 2]`). These are
+///   different equations because the two instances interpret the same
+///   traversal differently (update vs. read); neither is a law of the trait
+///   in structural terms.
+/// - **Traversal composition:** for traversals `t = (get, mod)` on `S` yielding
+///   foci `A` and `u = (get', mod')` on `A` yielding foci `B`, their
+///   composition is `(get ∘⃗ get', mod ∘ mod')` where
+///   `get''(s) = get(s).flat_map(get')` and
+///   `mod''(s, k) = mod(s, |a| mod'(a, k))`. Then
+///   `wander(get'', mod'', p) == wander(get, mod, wander(get', mod', p))`.
+///   (Tested on nested `Vec<Vec<i32>>`.)
 /// - **Naturality:** mapping each focus with `f` before `p` or after equals
 ///   `dimap`-ing `p`.
 pub trait Traversing: Strong + Choice {
@@ -73,6 +84,7 @@ mod law_tests {
     use crate::profunctor::Profunctor;
     use alloc::boxed::Box;
     use alloc::vec;
+    use core::cell::RefCell;
     use proptest::prelude::*;
 
     fn fnp_p() -> Box<dyn Fn(i32) -> i32> {
@@ -101,6 +113,13 @@ mod law_tests {
 
     fn vec_get_all_mapped(s: &Vec<i32>) -> Vec<i32> {
         s.iter().map(|x| add7(*x)).collect()
+    }
+
+    /// The modifier half of the same `add7`-mapped traversal that
+    /// [`vec_get_all_mapped`] enumerates: it visits exactly `add7(a)` for each
+    /// focus `a`, so the pair is coherent.
+    fn vec_modify_all_mapped(s: Vec<i32>, k: &dyn Fn(i32) -> i32) -> Vec<i32> {
+        s.into_iter().map(|x| k(add7(x))).collect()
     }
 
     fn outer_get_all(s: &Vec<Vec<i32>>) -> Vec<Vec<i32>> {
@@ -257,7 +276,11 @@ mod law_tests {
         }
 
         /// Nesting `wander` over composed traversals equals `wander` over the
-        /// composition.
+        /// composition: `wander(get'', mod'', p) ==
+        /// wander(get, mod, wander(get', mod', p))`, where `get''(s) =
+        /// get(s).flat_map(get')` and `mod''(s, k) = mod(s, |a| mod'(a, k))`
+        /// — here `flat_get_all`/`flat_modify_all` against
+        /// `outer_*` around `vec_*`.
         #[test]
         fn fnp_traversal_composition(
             v in prop::collection::vec(prop::collection::vec(any::<i32>(), 0..5), 0..5),
@@ -283,40 +306,71 @@ mod law_tests {
         }
 
         /// Mapping each focus with `f` before `p` (and `g` after) equals
-        /// `dimap`-ing `p`.
+        /// `wander` over the `f`-mapped traversal, with `g` on the result.
+        ///
+        /// The equation, stated in the test: with `f = add7`, `g = mul3`,
+        /// `wander(get, mod, dimap(f, g, p)) ==
+        /// rmap(fmap g, dimap(|s| s, |s| s, wander(get ∘ f, mod ∘ f, p)))`,
+        /// where `fmap g` maps `g` over the foci of the produced structure.
+        /// Both RHS callbacks describe the **same** mapped traversal:
+        /// `get ∘ f` enumerates exactly the foci `mod ∘ f` visits.
         #[test]
         fn fnp_wander_naturality(v in prop::collection::vec(any::<i32>(), 0..8)) {
+            let fmap_mul3 = |xs: Vec<i32>| xs.into_iter().map(mul3).collect::<Vec<i32>>();
+
             let lhs = FnP::wander(
                 vec_get_all,
                 vec_modify_all,
                 FnP::dimap(add7, mul3, fnp_p()),
             );
-            let rhs = FnP::wander(
-                vec_get_all,
-                |s: Vec<i32>, k: &dyn Fn(i32) -> i32| {
-                    vec_modify_all(s, &|x| mul3(k(add7(x))))
-                },
-                fnp_p(),
+            let rhs = FnP::rmap(
+                fmap_mul3,
+                FnP::dimap(
+                    |s: Vec<i32>| s,
+                    |s: Vec<i32>| s,
+                    FnP::wander(vec_get_all_mapped, vec_modify_all_mapped, fnp_p()),
+                ),
             );
 
+            // Coherence: the RHS getter enumerates exactly the foci the RHS
+            // modifier visits.
+            let visited = RefCell::new(Vec::<i32>::new());
+            let _ = vec_modify_all_mapped(v.clone(), &|a| {
+                visited.borrow_mut().push(a);
+                a
+            });
+            prop_assert_eq!(vec_get_all_mapped(&v), visited.into_inner());
             prop_assert_eq!(lhs(v.clone()), rhs(v.clone()));
         }
 
         /// Mapping each focus with `f` before `p` equals reading the
-        /// `f`-mapped structure; `g` is unobservable for `ForgetF`.
+        /// `f`-mapped traversal; `g` is unobservable for `ForgetF`.
+        ///
+        /// The equation, stated in the test: with `f = add7`,
+        /// `wander(get, mod, lmap(f, p)) == wander(get ∘ f, mod ∘ f, p)`.
+        /// Both RHS callbacks describe the **same** mapped traversal:
+        /// `get ∘ f` enumerates exactly the foci `mod ∘ f` visits.
         #[test]
         fn forget_wander_naturality(v in prop::collection::vec(any::<i32>(), 0..8)) {
             let lhs = <ForgetF<i32> as Traversing>::wander(
                 vec_get_all,
                 vec_modify_all,
-                Box::new(|x: i32| forget_p()(add7(x))),
+                <ForgetF<i32> as Profunctor>::lmap::<i32, i32, i32>(add7, forget_p()),
             );
             let rhs = <ForgetF<i32> as Traversing>::wander(
                 vec_get_all_mapped,
-                vec_modify_all,
+                vec_modify_all_mapped,
                 forget_p(),
             );
 
+            // Coherence: the RHS getter enumerates exactly the foci the RHS
+            // modifier visits.
+            let visited = RefCell::new(Vec::<i32>::new());
+            let _ = vec_modify_all_mapped(v.clone(), &|a| {
+                visited.borrow_mut().push(a);
+                a
+            });
+            prop_assert_eq!(vec_get_all_mapped(&v), visited.into_inner());
             prop_assert_eq!(lhs(v.clone()), rhs(v.clone()));
         }
     }
