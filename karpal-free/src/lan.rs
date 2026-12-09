@@ -75,8 +75,11 @@ where
 
 /// Marker type for `Lan<G, H, _, B>`.
 ///
-/// Note: Cannot implement `HKT` or `Functor` due to Rust's GAT limitations
-/// (extra type parameters G, H, B cannot be threaded through `type Of<T>`).
+/// Note: `LanF` does not implement `HKT` or `Functor` — a design choice,
+/// not a GAT limitation: `impl<G: HKT, H: HKT, B> HKT for LanMarker<G, H, B>
+/// { type Of<T> = Lan<G, H, T, B>; }` compiles. The block for `Functor` is
+/// the trait's unrestricted closure lifetime against the stored `Fn`, a
+/// separate matter.
 /// Use `Lan::fmap` directly.
 pub struct LanF<G: HKT, H: HKT, B>(PhantomData<(G, H, B)>);
 

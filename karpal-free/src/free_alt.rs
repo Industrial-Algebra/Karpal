@@ -2,10 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #[cfg(feature = "std")]
-use std::{vec, vec::Vec};
+use std::{boxed::Box, rc::Rc, vec, vec::Vec};
 
 #[cfg(all(not(feature = "std"), feature = "alloc"))]
-use alloc::{vec, vec::Vec};
+use alloc::{boxed::Box, rc::Rc, vec, vec::Vec};
 
 use core::marker::PhantomData;
 
@@ -13,6 +13,143 @@ use karpal_core::alternative::Alternative;
 use karpal_core::hkt::HKT;
 
 use crate::free_ap::FreeAp;
+
+// ---- Private dyn-safe trait for the free Alternative tree ----
+
+/// Dyn-safe node of the free Alternative tree.
+///
+/// Each node erases its intermediate types via trait-object dispatch; only
+/// operations over the trait parameters (`F`, `A`) are dyn-compatible.
+trait AltNodeDyn<F: HKT + 'static, A: 'static> {
+    /// Interpret this node into `F`'s own Alternative.
+    fn retract_node(self: Box<Self>) -> F::Of<A>
+    where
+        F: Alternative;
+
+    /// Number of alternative branches under this node.
+    fn count_alternatives_node(&self) -> usize;
+
+    /// Number of `lift_f` effects under this node.
+    fn count_effects_node(&self) -> usize;
+}
+
+/// Leaf: zero or more independent `FreeAp` branches.
+///
+/// `pure`/`lift_f` build a one-branch list, `zero` an empty one.
+struct BranchList<F: HKT + 'static, A: 'static> {
+    branches: Vec<FreeAp<F, A>>,
+}
+
+impl<F: HKT + 'static, A: 'static> AltNodeDyn<F, A> for BranchList<F, A> {
+    fn retract_node(self: Box<Self>) -> F::Of<A>
+    where
+        F: Alternative,
+    {
+        let mut iter = self.branches.into_iter();
+        match iter.next() {
+            None => F::zero(),
+            Some(first) => {
+                let mut result = first.retract();
+                for branch in iter {
+                    result = F::alt(result, branch.retract());
+                }
+                result
+            }
+        }
+    }
+
+    fn count_alternatives_node(&self) -> usize {
+        self.branches.len()
+    }
+
+    fn count_effects_node(&self) -> usize {
+        self.branches.iter().map(|b| b.count_effects()).sum()
+    }
+}
+
+/// Choice node: `alt` of two alternatives, at least one of which is a
+/// strict subtree (two branch lists are concatenated instead).
+struct ChoiceNode<F: HKT + 'static, A: 'static> {
+    left: FreeAlt<F, A>,
+    right: FreeAlt<F, A>,
+}
+
+impl<F: HKT + 'static, A: 'static> AltNodeDyn<F, A> for ChoiceNode<F, A> {
+    fn retract_node(self: Box<Self>) -> F::Of<A>
+    where
+        F: Alternative,
+    {
+        F::alt(self.left.retract(), self.right.retract())
+    }
+
+    fn count_alternatives_node(&self) -> usize {
+        self.left.count_alternatives() + self.right.count_alternatives()
+    }
+
+    fn count_effects_node(&self) -> usize {
+        self.left.count_effects() + self.right.count_effects()
+    }
+}
+
+/// Map node: deferred function composition over a subtree.
+struct MapNode<F: HKT + 'static, Src: 'static, A: 'static> {
+    inner: FreeAlt<F, Src>,
+    transform: Rc<dyn Fn(Src) -> A>,
+}
+
+impl<F: HKT + 'static, Src: 'static, A: 'static> AltNodeDyn<F, A> for MapNode<F, Src, A> {
+    fn retract_node(self: Box<Self>) -> F::Of<A>
+    where
+        F: Alternative,
+    {
+        let t = self.transform;
+        // `Alternative: Applicative: Apply: Functor`, so `F::fmap` is available.
+        F::fmap(self.inner.retract(), move |s| t(s))
+    }
+
+    fn count_alternatives_node(&self) -> usize {
+        self.inner.count_alternatives()
+    }
+
+    fn count_effects_node(&self) -> usize {
+        self.inner.count_effects()
+    }
+}
+
+/// Product node: distributive `ap`, kept lazy.
+///
+/// `FreeAp` is *not* `Clone` (a leaf owns an `F::Of<B>` by value and a boxed
+/// closure), so a branch cannot be copied into every `(function, argument)`
+/// pair of an eager cartesian product. Keeping the two sides as one node and
+/// interpreting them at `retract` needs **no** duplication: each side is
+/// retracted once and combined with the target's own `ap`.
+struct ProductNode<F: HKT + 'static, B: 'static, A: 'static> {
+    ff: FreeAlt<F, Box<dyn Fn(B) -> A>>,
+    fa: FreeAlt<F, B>,
+}
+
+impl<F: HKT + 'static, B: Clone + 'static, A: 'static> AltNodeDyn<F, A> for ProductNode<F, B, A> {
+    fn retract_node(self: Box<Self>) -> F::Of<A>
+    where
+        F: Alternative,
+    {
+        // `Apply::ap` requires the argument type to be `Clone`.
+        let ff = self.ff.retract();
+        let fa = self.fa.retract();
+        F::ap(ff, fa)
+    }
+
+    fn count_alternatives_node(&self) -> usize {
+        self.ff.count_alternatives() * self.fa.count_alternatives()
+    }
+
+    fn count_effects_node(&self) -> usize {
+        // Every pair `(i, j)` carries `effects(f_i) + effects(a_j)`.
+        let n_ff = self.ff.count_alternatives();
+        let n_fa = self.fa.count_alternatives();
+        self.ff.count_effects() * n_fa + self.fa.count_effects() * n_ff
+    }
+}
 
 /// Free Alternative Functor — build alternative computations as data.
 ///
@@ -32,15 +169,28 @@ use crate::free_ap::FreeAp;
 /// `retract` collapses the structure into `F`'s own Alternative,
 /// combining branches with `F::alt` and handling empty lists with
 /// `F::zero`.
+///
+/// # `ap`, and why the representation is a tree
+///
+/// `ap` distributes one alternative over the other:
+/// `ap(alt_i f_i, alt_j a_j) = alt_{i,j} ap(f_i, a_j)`. Materializing that
+/// cartesian product would copy every branch `n` times, but `FreeAp` holds
+/// its effect by value and cannot be cloned, so the product is kept as one
+/// lazy node (`ProductNode`) and interpreted at `retract` time as
+/// `F::ap(ff.retract(), fa.retract())`. For cartesian targets (`VecF`) that
+/// is exactly the distributive product; for `OptionF` it is the target's
+/// own `ap` over the two folded alternatives.
 pub struct FreeAlt<F: HKT + 'static, A: 'static> {
-    alternatives: Vec<FreeAp<F, A>>,
+    inner: Box<dyn AltNodeDyn<F, A>>,
 }
 
 impl<F: HKT + 'static, A: 'static> FreeAlt<F, A> {
     /// Wrap a pure value.
     pub fn pure(a: A) -> Self {
         FreeAlt {
-            alternatives: vec![FreeAp::pure(a)],
+            inner: Box::new(BranchList {
+                branches: vec![FreeAp::pure(a)],
+            }),
         }
     }
 
@@ -51,42 +201,57 @@ impl<F: HKT + 'static, A: 'static> FreeAlt<F, A> {
         F::Of<A>: 'static,
     {
         FreeAlt {
-            alternatives: vec![FreeAp::lift_f(fa)],
+            inner: Box::new(BranchList {
+                branches: vec![FreeAp::lift_f(fa)],
+            }),
         }
     }
 
     /// The empty alternative (zero / failure).
     pub fn zero() -> Self {
         FreeAlt {
-            alternatives: Vec::new(),
+            inner: Box::new(BranchList {
+                branches: Vec::new(),
+            }),
         }
     }
 
     /// Combine two alternatives (choice).
     pub fn alt(self, other: FreeAlt<F, A>) -> Self {
-        let mut alts = self.alternatives;
-        alts.extend(other.alternatives);
-        FreeAlt { alternatives: alts }
+        FreeAlt {
+            inner: Box::new(ChoiceNode {
+                left: self,
+                right: other,
+            }),
+        }
     }
 
     /// Map a function over all branches.
     pub fn fmap<B: 'static>(self, f: impl Fn(A) -> B + 'static) -> FreeAlt<F, B> {
-        // We need to share f across all branches.
-        #[cfg(all(not(feature = "std"), feature = "alloc"))]
-        use alloc::rc::Rc;
-        #[cfg(feature = "std")]
-        use std::rc::Rc;
+        FreeAlt {
+            inner: Box::new(MapNode {
+                inner: self,
+                transform: Rc::new(f),
+            }),
+        }
+    }
 
-        let f = Rc::new(f);
-        let alternatives = self
-            .alternatives
-            .into_iter()
-            .map(|branch| {
-                let f = f.clone();
-                branch.fmap(move |a| f(a))
-            })
-            .collect();
-        FreeAlt { alternatives }
+    /// Apply: `self` supplies functions, `other` supplies arguments across
+    /// every alternative pair (the free Alternative's distributive `ap`).
+    ///
+    /// Interpreting the result gives the target's `ap` over the two folded
+    /// alternatives, i.e. the Alternative law `ap` distributes over `alt`
+    /// for cartesian targets, and `ap(zero(), x) == zero()` always (the
+    /// annihilation law, which holds in every `Alternative` instance).
+    pub fn ap<B: Clone + 'static, C: 'static>(self, other: FreeAlt<F, B>) -> FreeAlt<F, C>
+    where
+        A: Fn(B) -> C + 'static,
+    {
+        let ff: FreeAlt<F, Box<dyn Fn(B) -> C>> =
+            self.fmap(|f: A| Box::new(f) as Box<dyn Fn(B) -> C>);
+        FreeAlt {
+            inner: Box::new(ProductNode { ff, fa: other }),
+        }
     }
 
     /// Interpret by collapsing into `F`'s own Alternative.
@@ -96,27 +261,17 @@ impl<F: HKT + 'static, A: 'static> FreeAlt<F, A> {
     where
         F: Alternative,
     {
-        let mut iter = self.alternatives.into_iter();
-        match iter.next() {
-            None => F::zero(),
-            Some(first) => {
-                let mut result = first.retract();
-                for branch in iter {
-                    result = F::alt(result, branch.retract());
-                }
-                result
-            }
-        }
+        self.inner.retract_node()
     }
 
     /// Count the total number of alternative branches.
     pub fn count_alternatives(&self) -> usize {
-        self.alternatives.len()
+        self.inner.count_alternatives_node()
     }
 
     /// Count the total number of effects across all branches.
     pub fn count_effects(&self) -> usize {
-        self.alternatives.iter().map(|b| b.count_effects()).sum()
+        self.inner.count_effects_node()
     }
 }
 
@@ -230,69 +385,170 @@ mod tests {
         let result = fa.alt(fb);
         assert_eq!(result.count_alternatives(), 2);
     }
+
+    #[test]
+    fn ap_counts_are_the_product() {
+        let f: fn(i32) -> i32 = |x| x + 1;
+        let g: fn(i32) -> i32 = |x| x * 2;
+        let ff = FreeAlt::<OptionF, fn(i32) -> i32>::lift_f(Some(f)).alt(FreeAlt::lift_f(Some(g)));
+        let fa = FreeAlt::<OptionF, i32>::lift_f(Some(1)).alt(FreeAlt::lift_f(Some(2)));
+        let product = ff.ap(fa);
+        // 2 branches on each side -> 2 * 2 pairs.
+        assert_eq!(product.count_alternatives(), 4);
+        // each pair carries 1 + 1 effects -> 8 in total.
+        assert_eq!(product.count_effects(), 8);
+        assert_eq!(product.retract(), Some(2)); // ap(first fn, first value)
+    }
 }
 
 #[cfg(test)]
 mod law_tests {
     use super::*;
-    use karpal_core::hkt::OptionF;
+    use karpal_core::alt::Alt;
+    use karpal_core::apply::Apply;
+    use karpal_core::hkt::{OptionF, VecF};
     use proptest::prelude::*;
 
     proptest! {
-        // Functor identity
-        #[test]
-        fn functor_identity(a in any::<i32>()) {
-            let original = FreeAlt::<OptionF, i32>::lift_f(Some(a)).retract();
-            let mapped = FreeAlt::<OptionF, i32>::lift_f(Some(a)).fmap(|x| x).retract();
-            prop_assert_eq!(original, mapped);
-        }
+            // Functor identity
+            #[test]
+            fn functor_identity(a in any::<i32>()) {
+                let original = FreeAlt::<OptionF, i32>::lift_f(Some(a)).retract();
+                let mapped = FreeAlt::<OptionF, i32>::lift_f(Some(a)).fmap(|x| x).retract();
+                prop_assert_eq!(original, mapped);
+            }
 
-        // Functor composition
-        #[test]
-        fn functor_composition(a in any::<i32>()) {
-            let f = |x: i32| x.wrapping_add(1);
-            let g = |x: i32| x.wrapping_mul(2);
+            // Functor composition
+            #[test]
+            fn functor_composition(a in any::<i32>()) {
+                let f = |x: i32| x.wrapping_add(1);
+                let g = |x: i32| x.wrapping_mul(2);
 
-            let left = FreeAlt::<OptionF, i32>::lift_f(Some(a))
-                .fmap(move |x| g(f(x)))
-                .retract();
-            let right = FreeAlt::<OptionF, i32>::lift_f(Some(a))
-                .fmap(f)
-                .fmap(g)
-                .retract();
-            prop_assert_eq!(left, right);
-        }
+                let left = FreeAlt::<OptionF, i32>::lift_f(Some(a))
+                    .fmap(move |x| g(f(x)))
+                    .retract();
+                let right = FreeAlt::<OptionF, i32>::lift_f(Some(a))
+                    .fmap(f)
+                    .fmap(g)
+                    .retract();
+                prop_assert_eq!(left, right);
+            }
 
-        // Alt associativity
-        #[test]
-        fn alt_associativity(a in any::<i32>(), b in any::<i32>(), c in any::<i32>()) {
-            let left = FreeAlt::<OptionF, i32>::lift_f(Some(a))
-                .alt(FreeAlt::lift_f(Some(b)))
-                .alt(FreeAlt::lift_f(Some(c)))
-                .retract();
-            let right = FreeAlt::<OptionF, i32>::lift_f(Some(a))
-                .alt(FreeAlt::lift_f(Some(b)).alt(FreeAlt::lift_f(Some(c))))
-                .retract();
-            prop_assert_eq!(left, right);
-        }
+            // Alt associativity
+            #[test]
+            fn alt_associativity(a in any::<i32>(), b in any::<i32>(), c in any::<i32>()) {
+                let left = FreeAlt::<OptionF, i32>::lift_f(Some(a))
+                    .alt(FreeAlt::lift_f(Some(b)))
+                    .alt(FreeAlt::lift_f(Some(c)))
+                    .retract();
+                let right = FreeAlt::<OptionF, i32>::lift_f(Some(a))
+                    .alt(FreeAlt::lift_f(Some(b)).alt(FreeAlt::lift_f(Some(c))))
+                    .retract();
+                prop_assert_eq!(left, right);
+            }
 
-        // Plus identity: alt(zero, x) == x and alt(x, zero) == x
-        #[test]
-        fn plus_left_identity(a in any::<i32>()) {
-            let left = FreeAlt::<OptionF, i32>::zero()
-                .alt(FreeAlt::lift_f(Some(a)))
-                .retract();
-            let right = FreeAlt::<OptionF, i32>::lift_f(Some(a)).retract();
-            prop_assert_eq!(left, right);
-        }
+            // Plus identity: alt(zero, x) == x and alt(x, zero) == x
+            #[test]
+            fn plus_left_identity(a in any::<i32>()) {
+                let left = FreeAlt::<OptionF, i32>::zero()
+                    .alt(FreeAlt::lift_f(Some(a)))
+                    .retract();
+                let right = FreeAlt::<OptionF, i32>::lift_f(Some(a)).retract();
+                prop_assert_eq!(left, right);
+            }
 
-        #[test]
-        fn plus_right_identity(a in any::<i32>()) {
-            let left = FreeAlt::<OptionF, i32>::lift_f(Some(a))
-                .alt(FreeAlt::zero())
-                .retract();
-            let right = FreeAlt::<OptionF, i32>::lift_f(Some(a)).retract();
-            prop_assert_eq!(left, right);
-        }
+            #[test]
+            fn plus_right_identity(a in any::<i32>()) {
+                let left = FreeAlt::<OptionF, i32>::lift_f(Some(a))
+                    .alt(FreeAlt::zero())
+                    .retract();
+                let right = FreeAlt::<OptionF, i32>::lift_f(Some(a)).retract();
+                prop_assert_eq!(left, right);
+            }
+
+            // Alternative law (homomorphism): ap(pure(f), pure(a)) == pure(f(a))
+            #[test]
+            fn ap_pure_pure(a in any::<i32>()) {
+                let f: fn(i32) -> i32 = |x| x.wrapping_mul(3);
+                let left = FreeAlt::<OptionF, fn(i32) -> i32>::pure(f)
+                    .ap(FreeAlt::<OptionF, i32>::pure(a))
+                    .retract();
+                let right = FreeAlt::<OptionF, i32>::pure(f(a)).retract();
+                prop_assert_eq!(left, right);
+            }
+
+            // Alternative law (annihilation): ap(zero(), x) == zero()
+            #[test]
+            fn ap_zero_left(a in any::<i32>()) {
+                let left = FreeAlt::<OptionF, fn(i32) -> i32>::zero()
+                    .ap(FreeAlt::<OptionF, i32>::pure(a))
+                    .retract();
+                let right: Option<i32> = FreeAlt::<OptionF, i32>::zero().retract();
+                prop_assert_eq!(left, right);
+            }
+
+            // ap(lift_f(ff), lift_f(fa)) == F::ap(ff, fa), on OptionF
+            #[test]
+            fn ap_lift_lift_option(a in any::<i32>()) {
+                let f: fn(i32) -> i32 = |x| x.wrapping_add(1);
+                let left = FreeAlt::<OptionF, fn(i32) -> i32>::lift_f(Some(f))
+                    .ap(FreeAlt::<OptionF, i32>::lift_f(Some(a)))
+                    .retract();
+                prop_assert_eq!(left, OptionF::ap(Some(f), Some(a)));
+
+                let left_none = FreeAlt::<OptionF, fn(i32) -> i32>::lift_f(Some(f))
+                    .ap(FreeAlt::<OptionF, i32>::lift_f(None))
+                    .retract();
+                prop_assert_eq!(left_none, OptionF::ap(Some(f), None::<i32>));
+            }
+
+            // ap(lift_f(ff), lift_f(fa)) == F::ap(ff, fa), on VecF
+            #[test]
+            fn ap_lift_lift_vec(
+                xs in prop::collection::vec(any::<i32>(), 0..4),
+                ys in prop::collection::vec(any::<i32>(), 0..4),
+            ) {
+                let f: fn(i32) -> i32 = |x| x.wrapping_add(1);
+                let left = FreeAlt::<VecF, fn(i32) -> i32>::lift_f(vec![f])
+                    .ap(FreeAlt::<VecF, i32>::lift_f(xs.clone()))
+                    .retract();
+                prop_assert_eq!(left, VecF::ap(vec![f], xs));
+                // effects on both sides: one function effect, whole argument vector
+                let both = FreeAlt::<VecF, fn(i32) -> i32>::lift_f(vec![f, f])
+                    .ap(FreeAlt::<VecF, i32>::lift_f(ys.clone()))
+                    .retract();
+                prop_assert_eq!(both, VecF::ap(vec![f, f], ys));
+            }
+
+            // Distributivity through the free structure, OptionF:
+            // ap(alt(f, g), x) == alt(ap(f, x), ap(g, x))
+            #[test]
+            fn ap_distributes_over_alt_option(x in any::<i32>()) {
+                let f: fn(i32) -> i32 = |a| a.wrapping_add(1);
+                let g: fn(i32) -> i32 = |a| a.wrapping_mul(2);
+                let ff = FreeAlt::<OptionF, fn(i32) -> i32>::lift_f(Some(f))
+                    .alt(FreeAlt::lift_f(Some(g)));
+                let fa = FreeAlt::<OptionF, i32>::lift_f(Some(x));
+                let left = ff.ap(fa).retract();
+                let right = OptionF::alt(
+                    OptionF::ap(Some(f), Some(x)),
+                    OptionF::ap(Some(g), Some(x)),
+                );
+                prop_assert_eq!(left, right);
+            }
+
+            // Distributivity through the free structure, VecF (cartesian target):
+            // ap(alt(f, g), xs) == alt(ap(f, xs), ap(g, xs))
+            #[test]
+            fn ap_distributes_over_alt_vec(xs in prop::collection::vec(any::<i32>(), 0..4)) {
+                let f: fn(i32) -> i32 = |a| a.wrapping_add(1);
+                let g: fn(i32) -> i32 = |a| a.wrapping_mul(2);
+                let ff = FreeAlt::<VecF, fn(i32) -> i32>::lift_f(vec![f])
+                    .alt(FreeAlt::lift_f(vec![g]));
+                let left = ff.ap(FreeAlt::<VecF, i32>::lift_f(xs.clone())).retract();
+                let mut right = VecF::ap(vec![f], xs.clone());
+                right.extend(VecF::ap(vec![g], xs));
+                prop_assert_eq!(left, right);
+            }
     }
 }

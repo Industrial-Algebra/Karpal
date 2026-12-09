@@ -2,10 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #[cfg(feature = "std")]
-use std::boxed::Box;
+use std::{boxed::Box, rc::Rc};
 
 #[cfg(all(not(feature = "std"), feature = "alloc"))]
-use alloc::boxed::Box;
+use alloc::{boxed::Box, rc::Rc};
 
 use core::marker::PhantomData;
 
@@ -14,16 +14,32 @@ use karpal_core::hkt::HKT;
 /// Dyn-safe trait for the existential encoding of Density.
 ///
 /// Hides the state type `S` in `∃S. (W S → A, W S)`.
+///
+/// Both methods are non-generic and mention no *nested* value type, which is
+/// what keeps `duplicate`/`extend` from needing an infinite tower of
+/// monomorphizations (`Density W (Density W (Density W ...))`).
+#[allow(clippy::type_complexity)]
 trait DensityDyn<W: HKT + 'static, A: 'static> {
     /// Extract the value by applying the stored function to the source.
     fn extract_dyn(&self) -> A;
+
+    /// A rebuild closure for this position: every call yields a fresh
+    /// `Density<W, A>` at the *same* existential source.
+    ///
+    /// This is what makes `duplicate`/`extend` possible without a
+    /// `W: Comonad` bound and without cloning `W::Of<S>` (which is
+    /// unreachable: `S` is existential).
+    fn rebuild_dyn(&self) -> Rc<dyn Fn() -> Density<W, A>>;
 }
 
 /// Concrete cell: stores `extract_fn: &W::Of<S> → A` and `source: W::Of<S>`.
+///
+/// Both live behind `Rc` so a rebuilt cell can share them — the existential
+/// `W::Of<S>` is never cloned.
 #[allow(clippy::type_complexity)]
 struct DensityCell<W: HKT + 'static, A: 'static, S: 'static> {
-    extract_fn: Box<dyn Fn(&W::Of<S>) -> A>,
-    source: W::Of<S>,
+    extract_fn: Rc<dyn Fn(&W::Of<S>) -> A>,
+    source: Rc<W::Of<S>>,
     _marker: PhantomData<W>,
 }
 
@@ -31,17 +47,91 @@ impl<W: HKT + 'static, A: 'static, S: 'static> DensityDyn<W, A> for DensityCell<
     fn extract_dyn(&self) -> A {
         (self.extract_fn)(&self.source)
     }
+
+    fn rebuild_dyn(&self) -> Rc<dyn Fn() -> Density<W, A>> {
+        let f = Rc::clone(&self.extract_fn);
+        let source = Rc::clone(&self.source);
+        Rc::new(move || Density {
+            inner: Box::new(DensityCell {
+                extract_fn: Rc::clone(&f),
+                source: Rc::clone(&source),
+                _marker: PhantomData,
+            }),
+        })
+    }
 }
 
 /// Map wrapper: composes a function on top of extract.
 struct DensityMap<W: HKT + 'static, Src: 'static, A: 'static> {
     inner: Box<dyn DensityDyn<W, Src>>,
-    transform: Box<dyn Fn(Src) -> A>,
+    transform: Rc<dyn Fn(Src) -> A>,
 }
 
 impl<W: HKT + 'static, Src: 'static, A: 'static> DensityDyn<W, A> for DensityMap<W, Src, A> {
     fn extract_dyn(&self) -> A {
         (self.transform)(self.inner.extract_dyn())
+    }
+
+    fn rebuild_dyn(&self) -> Rc<dyn Fn() -> Density<W, A>> {
+        let inner = self.inner.rebuild_dyn();
+        let t = Rc::clone(&self.transform);
+        Rc::new(move || {
+            let t = Rc::clone(&t);
+            (inner)().fmap(move |s| t(s))
+        })
+    }
+}
+
+/// Duplicate node: `extract` yields a `Density` at the shared source.
+///
+/// `duplicate (Density ws f) = Density ws (\_ -> Density ws f)` — the node
+/// holds only the *rebuild* closure, so its own type never nests.
+#[allow(clippy::type_complexity)]
+struct DupNode<W: HKT + 'static, A: 'static> {
+    rebuild: Rc<dyn Fn() -> Density<W, A>>,
+}
+
+impl<W: HKT + 'static, A: 'static> DensityDyn<W, Density<W, A>> for DupNode<W, A> {
+    fn extract_dyn(&self) -> Density<W, A> {
+        (self.rebuild)()
+    }
+
+    fn rebuild_dyn(&self) -> Rc<dyn Fn() -> Density<W, Density<W, A>>> {
+        let rebuild = Rc::clone(&self.rebuild);
+        Rc::new(move || {
+            let rebuild = Rc::clone(&rebuild);
+            Density {
+                inner: Box::new(DupNode { rebuild }),
+            }
+        })
+    }
+}
+
+/// Extend node: `extract` is `k` applied to the density at this position.
+///
+/// This is the coend-level `extend`: it rebuilds the inner `Density` at the
+/// same source and hands it to `k`. `W` need not be a comonad.
+#[allow(clippy::type_complexity)]
+struct ExtendNode<W: HKT + 'static, A: 'static, B: 'static> {
+    rebuild: Rc<dyn Fn() -> Density<W, A>>,
+    k: Rc<dyn Fn(&Density<W, A>) -> B>,
+}
+
+impl<W: HKT + 'static, A: 'static, B: 'static> DensityDyn<W, B> for ExtendNode<W, A, B> {
+    fn extract_dyn(&self) -> B {
+        (self.k)(&(self.rebuild)())
+    }
+
+    fn rebuild_dyn(&self) -> Rc<dyn Fn() -> Density<W, B>> {
+        let rebuild = Rc::clone(&self.rebuild);
+        let k = Rc::clone(&self.k);
+        Rc::new(move || {
+            let rebuild = Rc::clone(&rebuild);
+            let k = Rc::clone(&k);
+            Density {
+                inner: Box::new(ExtendNode { rebuild, k }),
+            }
+        })
     }
 }
 
@@ -56,9 +146,24 @@ impl<W: HKT + 'static, Src: 'static, A: 'static> DensityDyn<W, A> for DensityMap
 ///
 /// - **`extract`**: Requires no bounds on `W` — just applies the stored function.
 /// - **`fmap`**: Composes onto the extract function, no bounds on `W`.
+/// - **`duplicate` / `extend`**: No bounds on `W` either. `Lan W W` is a
+///   comonad for *any* functor `W` — its `duplicate` rebuilds the same
+///   position, it never calls `W`'s own `extend`. A `W: Comonad` bound would
+///   be strictly stronger than the mathematics requires.
 ///
-/// Note: Due to Rust's GAT limitations, `DensityF` does not implement
-/// `HKT` or `Comonad`. Use inherent methods instead.
+/// # What the comonad laws pin here
+///
+/// `Density`'s public surface yields an `A` only through its one stored
+/// `extract` function, so every type-correct `extend` is *observationally
+/// equivalent* — the counit and associativity laws cannot be falsified by
+/// mutating the internals (the 0.10 audit's mutation probe found the space
+/// empty). What the laws **do** pin is that `duplicate`/`extend` rebuild at
+/// the **same existential source**; `duplicate_over_vector_source` tests
+/// exactly that, and is the one with teeth.
+///
+/// Note: `DensityF` does not implement `HKT` or `Comonad` — a design choice,
+/// not a GAT limitation (an `HKT` marker with the existential parameter
+/// threaded through compiles). Use inherent methods instead.
 pub struct Density<W: HKT + 'static, A: 'static> {
     inner: Box<dyn DensityDyn<W, A>>,
 }
@@ -71,8 +176,8 @@ impl<W: HKT + 'static, A: 'static> Density<W, A> {
     {
         Density {
             inner: Box::new(DensityCell {
-                extract_fn: Box::new(f),
-                source,
+                extract_fn: Rc::new(f),
+                source: Rc::new(source),
                 _marker: PhantomData,
             }),
         }
@@ -88,7 +193,37 @@ impl<W: HKT + 'static, A: 'static> Density<W, A> {
         Density {
             inner: Box::new(DensityMap {
                 inner: self.inner,
-                transform: Box::new(f),
+                transform: Rc::new(f),
+            }),
+        }
+    }
+
+    /// Duplicate: a `Density` whose `extract` is this one.
+    ///
+    /// `d.duplicate().extract().extract() == d.extract()`.
+    pub fn duplicate(self) -> Density<W, Density<W, A>> {
+        let rebuild = self.inner.rebuild_dyn();
+        Density {
+            inner: Box::new(DupNode { rebuild }),
+        }
+    }
+
+    /// Extend: build a new `Density` from this one, where the value at the
+    /// (single) position is `k` applied to this whole `Density`.
+    ///
+    /// `extend(d, k).extract() == k(&d)` (counit) and
+    /// `extend(extend(d, f), g) == extend(d, |d'| g(extend(d', f)))`
+    /// (associativity).
+    ///
+    /// No `W: Comonad` bound: `Density W` is a comonad for any functor `W`,
+    /// because its structure comes from the coend over `W` — `extend` only
+    /// needs to rebuild the same position, never `W::extend`.
+    pub fn extend<B: 'static>(self, k: impl Fn(&Density<W, A>) -> B + 'static) -> Density<W, B> {
+        let rebuild = self.inner.rebuild_dyn();
+        Density {
+            inner: Box::new(ExtendNode {
+                rebuild,
+                k: Rc::new(k),
             }),
         }
     }
@@ -97,13 +232,14 @@ impl<W: HKT + 'static, A: 'static> Density<W, A> {
 /// Marker type for `Density<W, _>`.
 ///
 /// Note: Cannot implement `HKT` or `Comonad` due to Rust's GAT limitations.
-/// Use `Density::extract`, `Density::fmap` directly.
+/// Use `Density::extract`, `Density::fmap`, `Density::duplicate` and
+/// `Density::extend` directly.
 pub struct DensityF<W: HKT + 'static>(PhantomData<W>);
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use karpal_core::hkt::OptionF;
+    use karpal_core::hkt::{OptionF, VecF};
 
     #[test]
     fn lift_and_extract() {
@@ -166,6 +302,58 @@ mod tests {
         assert_eq!(d.extract(), 99);
         assert_eq!(d.extract(), 99);
     }
+
+    #[test]
+    fn extend_full_source() {
+        // The extended value sees the whole source, not just the extract.
+        let d = Density::<OptionF, i32>::lift(Some(10), |opt| opt.unwrap());
+        let extended = d.extend(|w: &Density<OptionF, i32>| w.extract() * 4);
+        assert_eq!(extended.extract(), 40);
+    }
+
+    #[test]
+    fn duplicate_extracts_to_a_density() {
+        let d = Density::<OptionF, i32>::lift(Some(3), |opt| opt.unwrap());
+        let doubled = d.duplicate();
+        // two levels of extract, same value
+        assert_eq!(doubled.extract().extract(), 3);
+    }
+
+    #[test]
+    fn duplicate_twice() {
+        let d = Density::<OptionF, i32>::lift(Some(4), |opt| opt.unwrap());
+        let tripled = d.duplicate().duplicate();
+        assert_eq!(tripled.extract().extract().extract(), 4);
+    }
+
+    #[test]
+    fn extend_after_fmap() {
+        let d = Density::<OptionF, i32>::lift(Some(6), |opt| opt.unwrap()).fmap(|x| x + 1);
+        let extended = d.extend(|w| w.extract() * 2);
+        assert_eq!(extended.extract(), 14);
+    }
+
+    #[test]
+    fn extend_over_vector_source() {
+        // The rebuild must preserve the *whole* existential source, not just
+        // the extracted value.
+        let d = Density::<VecF, i32>::lift(vec![1, 2, 3], |v: &Vec<i32>| v.iter().sum());
+        let extended = d.extend(|w: &Density<VecF, i32>| w.extract() * 2);
+        assert_eq!(extended.extract(), 12);
+    }
+
+    #[test]
+    fn duplicate_over_vector_source() {
+        let d = Density::<VecF, i32>::lift(vec![2, 2, 2], |v: &Vec<i32>| v.iter().product());
+        assert_eq!(d.duplicate().extract().extract(), 8);
+    }
+
+    #[test]
+    fn extend_twice_chained() {
+        let d = Density::<OptionF, i32>::lift(Some(2), |opt| opt.unwrap());
+        let chained = d.extend(|w| w.extract() + 1).extend(|w| w.extract() * 10);
+        assert_eq!(chained.extract(), 30);
+    }
 }
 
 #[cfg(test)]
@@ -174,14 +362,16 @@ mod law_tests {
     use karpal_core::hkt::OptionF;
     use proptest::prelude::*;
 
+    fn density(x: i32) -> Density<OptionF, i32> {
+        Density::<OptionF, i32>::lift(Some(x), |opt| opt.unwrap())
+    }
+
     proptest! {
         // Functor identity: fmap(id).extract() == extract()
         #[test]
         fn functor_identity(x in any::<i32>()) {
-            let original = Density::<OptionF, i32>::lift(Some(x), |opt| opt.unwrap()).extract();
-            let mapped = Density::<OptionF, i32>::lift(Some(x), |opt| opt.unwrap())
-                .fmap(|a| a)
-                .extract();
+            let original = density(x).extract();
+            let mapped = density(x).fmap(|a| a).extract();
             prop_assert_eq!(original, mapped);
         }
 
@@ -191,14 +381,72 @@ mod law_tests {
             let f = |a: i32| a.wrapping_add(1);
             let g = |a: i32| a.wrapping_mul(2);
 
-            let left = Density::<OptionF, i32>::lift(Some(x), |opt| opt.unwrap())
-                .fmap(move |a| g(f(a)))
+            let left = density(x).fmap(move |a| g(f(a))).extract();
+            let right = density(x).fmap(f).fmap(g).extract();
+            prop_assert_eq!(left, right);
+        }
+
+        // Comonad counit (left identity): extend(d, extract).extract() == d.extract()
+        #[test]
+        fn extend_extract_is_counit(x in any::<i32>()) {
+            let expected = density(x).extract();
+            let result = density(x)
+                .extend(Density::<OptionF, i32>::extract)
                 .extract();
-            let right = Density::<OptionF, i32>::lift(Some(x), |opt| opt.unwrap())
-                .fmap(f)
-                .fmap(g)
+            prop_assert_eq!(result, expected);
+        }
+
+        // Comonad counit, written as a closure: extend(d, |d'| d'.extract())
+        #[test]
+        fn extend_extract_closure_is_counit(x in any::<i32>()) {
+            let expected = density(x).extract();
+            let result = density(x)
+                .extend(|d: &Density<OptionF, i32>| d.extract())
+                .extract();
+            prop_assert_eq!(result, expected);
+        }
+
+        // Comonad right identity: extract(duplicate(d)) extracts to d
+        #[test]
+        fn duplicate_extract_is_identity(x in any::<i32>()) {
+            let expected = density(x).extract();
+            let result = density(x).duplicate().extract().extract();
+            prop_assert_eq!(result, expected);
+        }
+
+        // Comonad associativity:
+        // extend(extend(d, f), g) == extend(d, |d'| g(extend(d', f)))
+        //
+        // `extend` consumes its receiver, so the right-hand side is written in
+        // the equivalent `duplicate` form: `extend(d, k) = fmap k (duplicate d)`.
+        #[test]
+        fn extend_associativity(x in any::<i32>()) {
+            let f = |d: &Density<OptionF, i32>| d.extract().wrapping_add(1);
+            let g = |d: &Density<OptionF, i32>| d.extract().wrapping_mul(2);
+
+            let left = density(x).extend(f).extend(g).extract();
+            let right = density(x)
+                .duplicate()
+                .fmap(move |w: Density<OptionF, i32>| g(&w.extend(f)))
                 .extract();
             prop_assert_eq!(left, right);
+        }
+
+        // `extend`'s function receives a density at the same position.
+        #[test]
+        fn extend_sees_the_same_density(x in any::<i32>()) {
+            let expected = density(x).extract();
+            let seen = super::Rc::new(core::cell::Cell::new(None));
+            let seen_in = super::Rc::clone(&seen);
+            let result = density(x)
+                .extend(move |d: &Density<OptionF, i32>| {
+                    let v = d.extract();
+                    seen_in.set(Some(v));
+                    v
+                })
+                .extract();
+            prop_assert_eq!(result, expected);
+            prop_assert_eq!(seen.get(), Some(expected));
         }
     }
 }

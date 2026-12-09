@@ -71,8 +71,10 @@ impl<F: HKT, A: 'static, B: 'static> Coyoneda<F, A, B> {
 
 /// Marker type for `Coyoneda<F, _, B>`.
 ///
-/// Note: Cannot implement `HKT` or `Functor` because `Coyoneda` has
-/// three type parameters and the `B` parameter is fixed at construction.
+/// Note: `CoyonedaF` does not implement `HKT` or `Functor` — a design
+/// choice, not a limitation: a marker threading the fixed `B` through
+/// `type Of<T> = Coyoneda<F, T, B>` compiles. `Functor` is blocked by the
+/// trait's closure lifetime against the stored `Box<dyn Fn(B) -> A>`.
 /// Use `Coyoneda::fmap` directly.
 pub struct CoyonedaF<F: HKT>(PhantomData<F>);
 

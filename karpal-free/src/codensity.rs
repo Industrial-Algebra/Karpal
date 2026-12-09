@@ -89,8 +89,10 @@ impl<F: HKT + 'static, Src: 'static, A: 'static> CodensityInner<F, A> for Codens
 /// - **CPS conversion**: build computations in CPS, then interpret into
 ///   the target monad via `to_monad`.
 ///
-/// Note: Due to Rust's GAT limitations (`type Of<T>` cannot add `T: 'static`),
-/// `CodensityF` does not implement `HKT` or `Monad`. Use inherent methods.
+/// Note: `CodensityF` does not implement `HKT` or `Monad` — a design choice,
+/// not a GAT limitation (`type Of<T> = Codensity<F, T>` compiles with `T`
+/// unconstrained at the marker). The stored continuations require `'static`,
+/// which is where a `Monad` impl would bind. Use inherent methods.
 pub struct Codensity<F: HKT + 'static, A: 'static> {
     inner: Box<dyn CodensityInner<F, A>>,
 }

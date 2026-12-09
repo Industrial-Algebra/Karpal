@@ -87,8 +87,10 @@ impl<F: HKT + 'static, G: HKT + 'static, A: 'static, B: Clone + 'static, C: Clon
 
 /// Marker type for `Day<F, G, _, B, C>`.
 ///
-/// Note: Cannot implement `HKT` or `Functor` due to Rust's GAT limitations
-/// (extra type parameters F, G, B, C cannot be threaded through `type Of<T>`).
+/// Note: `DayF` does not implement `HKT` or `Functor` — a design choice,
+/// not a GAT limitation: an `HKT` marker threading `F, G, B, C` through
+/// `type Of<T>` compiles. The `Functor` block is the trait's closure
+/// lifetime, a separate matter.
 /// Use `Day::fmap` directly.
 pub struct DayF<F: HKT + 'static, G: HKT + 'static>(PhantomData<(F, G)>);
 
