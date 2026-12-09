@@ -331,13 +331,10 @@ mod law_tests {
                 vec_modify_all,
                 FnP::dimap(add7, mul3, fnp_p()),
             );
+            // Exactly the bullet's form: rmap(fmap g, wander(get∘f, mod∘f, p)).
             let rhs = FnP::rmap(
                 fmap_mul3,
-                FnP::dimap(
-                    |s: Vec<i32>| s,
-                    |s: Vec<i32>| s,
-                    FnP::wander(vec_get_all_mapped, vec_modify_all_mapped, fnp_p()),
-                ),
+                FnP::wander(vec_get_all_mapped, vec_modify_all_mapped, fnp_p()),
             );
 
             // Coherence: the RHS getter enumerates exactly the foci the RHS
