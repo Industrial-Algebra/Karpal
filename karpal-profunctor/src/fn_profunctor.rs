@@ -1,6 +1,8 @@
 // Copyright (C) 2026 Industrial Algebra
 // SPDX-License-Identifier: Apache-2.0
 
+//! [`FnP`]: the function arrow, the canonical read-write `Profunctor`.
+
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 
@@ -93,6 +95,10 @@ impl Choice for FnP {
 #[cfg(test)]
 mod tests {
     use super::*;
+    // `no_std` has no prelude, so the allocation-backed helper the tests rely
+    // on must be imported explicitly.
+    #[cfg(all(not(feature = "std"), feature = "alloc"))]
+    use alloc::string::ToString;
 
     #[test]
     fn fnp_dimap() {
