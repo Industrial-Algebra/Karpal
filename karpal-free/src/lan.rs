@@ -88,6 +88,11 @@ mod tests {
     use super::*;
     use karpal_core::hkt::OptionF;
 
+    #[cfg(all(not(feature = "std"), feature = "alloc"))]
+    use alloc::format;
+    #[cfg(all(not(feature = "std"), feature = "alloc"))]
+    use alloc::string::{String, ToString};
+
     #[test]
     fn new_and_lower() {
         struct OptToId;

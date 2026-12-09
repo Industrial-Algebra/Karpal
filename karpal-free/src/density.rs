@@ -241,6 +241,13 @@ mod tests {
     use super::*;
     use karpal_core::hkt::{OptionF, VecF};
 
+    #[cfg(all(not(feature = "std"), feature = "alloc"))]
+    use alloc::format;
+    #[cfg(all(not(feature = "std"), feature = "alloc"))]
+    use alloc::vec;
+    #[cfg(all(not(feature = "std"), feature = "alloc"))]
+    use alloc::vec::Vec;
+
     #[test]
     fn lift_and_extract() {
         let d = Density::<OptionF, i32>::lift(Some(42), |opt| opt.unwrap());

@@ -277,7 +277,7 @@ mod law_tests {
         #[test]
         fn monad_left_identity(x in any::<i32>()) {
             let f = |a: i32| Free::<OptionF, i32>::pure(a.wrapping_mul(2));
-            let left = Free::<OptionF, i32>::pure(x).chain(&f);
+            let left = Free::<OptionF, i32>::pure(x).chain(f);
             let right = f(x);
             prop_assert_eq!(extract_pure(left), extract_pure(right));
         }

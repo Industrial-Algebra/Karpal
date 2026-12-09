@@ -83,6 +83,13 @@ mod tests {
     use super::*;
     use karpal_core::hkt::{OptionF, VecF};
 
+    #[cfg(all(not(feature = "std"), feature = "alloc"))]
+    use alloc::format;
+    #[cfg(all(not(feature = "std"), feature = "alloc"))]
+    use alloc::string::ToString;
+    #[cfg(all(not(feature = "std"), feature = "alloc"))]
+    use alloc::vec;
+
     #[test]
     fn lift_lower_roundtrip_option() {
         let result = Coyoneda::<OptionF, _, _>::lift(Some(42)).lower();

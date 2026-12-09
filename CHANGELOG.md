@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed (0.10 audit)
+
+- **`karpal-free` — breaking: `Yoneda<F, A>` is now `Yoneda<F, A, B>`.** The type carries the original ("base") type from `lift` as its own parameter, so `fmap` composes functions without touching `F` — three chained maps are one traversal, not three. Every `Yoneda<F, A>` annotation becomes `Yoneda<F, A, A>` at a `lift` site. `Yoneda::lift`'s bounds are relaxed to what the lemma actually needs.
+- **`karpal-free` — `FreeAlt::ap` added**, distributing one alternative's function branches over the other's argument branches; the cartesian product is kept as a single lazy node and interpreted at `retract`.
+- **`karpal-free` — `Density::{extend, duplicate}` added.** `Lan W W` is a comonad for *any* functor `W`, so neither operation needs a `W: Comonad` bound.
+- **`karpal-free` — `Density` now uses `Rc` internally** so a rebuilt cell shares its extract function and source instead of cloning the existential state.
+- **`karpal-free` — claims corrected where they outran the code.** `Codensity` is the **pure-and-bind fragment** of the Codensity monad, not `Ran F F`: no public constructor introduces an `F` effect, so every lowering is `F::pure(a)` and `Codensity<OptionF, _>` cannot stand for `None`. `Cofree` is **strict** — `tail` is an eagerly built `Box<F::Of<Cofree<F, A>>>`, so every value is finite and `unfold` needs a terminating seed; it cannot produce an infinite stream. Five false "GAT limitation" claims on the HKT markers are replaced with the real reason each marker has no `HKT`/`Functor`/`Monad` impl.
+- **`karpal-free` — the README examples are now doctests** in the crate-level docs, so `cargo test --doc -p karpal-free` executes them instead of letting them rot (both were uncompilable: `Coyoneda::lift` needs three type parameters, and `Free::roll` does not exist).
+- **`karpal-free` — the `alloc`-only configuration builds under test** (`--no-default-features --features alloc`), with the test modules' `format`/`vec`/`String`/`ToString` imports taken from `alloc`; the three `thread_local!`-based map-fusion tests are `std`-only and gated accordingly.
+
 ## [0.9.1] — 2026-09-13
 
 ### Fixed

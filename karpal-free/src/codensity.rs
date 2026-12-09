@@ -13,11 +13,8 @@ use karpal_core::applicative::Applicative;
 use karpal_core::chain::Chain;
 use karpal_core::hkt::HKT;
 
-/// Private dyn-safe trait for the Codensity computation tree.
-///
-/// The only eliminator is `to_monad`, which collapses the tree into `F::Of<A>`
-/// using `F::pure` and `F::chain`. The generic `lower_with` (∀R) cannot be
-/// made dyn-safe, so we only support lowering into F's own monad.
+// Private node of the `Codensity` computation tree. The eliminator is
+// `to_monad` on the public type — see the public doc.
 trait CodensityInner<F: HKT + 'static, A: 'static> {
     /// Collapse this computation into `F::Of<A>`.
     fn to_monad(self: Box<Self>) -> F::Of<A>
@@ -73,26 +70,27 @@ impl<F: HKT + 'static, Src: 'static, A: 'static> CodensityInner<F, A> for Codens
     }
 }
 
-/// Codensity Monad — the CPS transform of a type constructor `F`.
+/// Codensity — the CPS *shape* of a computation over `F`, without effects.
 ///
-/// `Codensity<F, A> ≅ ∀R. (A → F R) → F R`
+/// `Codensity<F, A>` is a tree of `pure`, `fmap`, and `chain` nodes. It
+/// **cannot introduce an `F` effect**: there is no `lift`/`wrap` constructor,
+/// so every value lowers (`to_monad`) to `F::pure(a)` for some `a`. It is
+/// therefore the **pure-and-bind fragment** of the Codensity monad — not
+/// `Ran F F`, which ranges over all `F`-effectful computations and would
+/// let `Codensity<OptionF, A>` stand for `None`.
 ///
-/// This is the right Kan extension of `F` along itself (`Ran F F A`),
-/// specialised into a concrete type. The key property: `pure`, `fmap`,
-/// and `chain` require **no bounds on `F`** — only `to_monad` needs
-/// `F: Applicative + Chain`.
+/// What it is good for: building a computation whose *structure* (the bind
+/// chain) is reassociated left-nested by construction, with the guarantee
+/// `c.chain(k).to_monad() == F::chain(c.to_monad(), |a| k(a).to_monad())`
+/// (tested). What it does not do: improve the asymptotics of an existing
+/// `F`-computation, because it cannot hold one.
 ///
-/// # Use cases
-///
-/// - **Monad transformer improvement**: wrapping a free monad in Codensity
-///   can improve asymptotic performance of left-associated binds.
-/// - **CPS conversion**: build computations in CPS, then interpret into
-///   the target monad via `to_monad`.
-///
-/// Note: `CodensityF` does not implement `HKT` or `Monad` — a design choice,
-/// not a GAT limitation (`type Of<T> = Codensity<F, T>` compiles with `T`
-/// unconstrained at the marker). The stored continuations require `'static`,
-/// which is where a `Monad` impl would bind. Use inherent methods.
+/// Why not the full thing: the eliminator of `Ran F F` is `∀R. (Nat(F, R) → R A)`,
+/// which is not dyn-safe in this encoding; and an effect-introducing
+/// constructor needs an `F::Of<A>` stored existentially alongside a
+/// continuation that consumes it — a different representation (see the
+/// `Free` module, which does have `lift_f`). A full `Codensity` is a design
+/// change, not a doc fix.
 pub struct Codensity<F: HKT + 'static, A: 'static> {
     inner: Box<dyn CodensityInner<F, A>>,
 }
@@ -150,6 +148,11 @@ pub struct CodensityF<F: HKT + 'static>(PhantomData<F>);
 mod tests {
     use super::*;
     use karpal_core::hkt::OptionF;
+
+    #[cfg(all(not(feature = "std"), feature = "alloc"))]
+    use alloc::format;
+    #[cfg(all(not(feature = "std"), feature = "alloc"))]
+    use alloc::string::ToString;
 
     #[test]
     fn pure_to_monad() {
@@ -224,6 +227,22 @@ mod tests {
     fn fmap_changes_type() {
         let c = Codensity::<OptionF, i32>::pure(42).fmap(|x| format!("val={x}"));
         assert_eq!(c.to_monad(), Some("val=42".to_string()));
+    }
+
+    #[test]
+    fn codensity_cannot_hold_an_effect() {
+        // Pins the documented fragment: no public constructor introduces an F effect.
+        let p = Codensity::<OptionF, i32>::pure(1).to_monad();
+        let m = Codensity::<OptionF, i32>::pure(2)
+            .fmap(|x| x * 5)
+            .to_monad();
+        let c = Codensity::<OptionF, i32>::pure(3)
+            .chain(|x| Codensity::pure(x + 4))
+            .fmap(|x| x * 2)
+            .to_monad();
+        assert!(p.is_some());
+        assert!(m.is_some());
+        assert!(c.is_some());
     }
 }
 

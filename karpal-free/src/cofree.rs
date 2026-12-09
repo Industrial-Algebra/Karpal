@@ -19,10 +19,22 @@ use karpal_core::hkt::HKT;
 /// `Cofree<F, A>` pairs a value `A` at each node with a branching structure
 /// determined by `F`. The choice of `F` determines the shape:
 /// - `OptionF` → a non-empty list (finite stream)
-/// - `VecF` → a rose tree
-/// - `IdentityF` → an infinite stream
+/// - `VecF` → a finitely-branching rose tree
+/// - `IdentityF` → a **finite** single branch (see *Strictness*)
 ///
 /// Each node carries a value (`head`) and subtrees (`tail`).
+///
+/// # Strictness
+///
+/// `Cofree` is **strict**: `tail` is an eagerly constructed
+/// `Box<F::Of<Cofree<F, A>>>`, and `unfold` builds every descendant before
+/// returning the root. Every `Cofree` value is therefore finite, and
+/// `unfold` must be given a **terminating** seed function — a seed that
+/// recurses forever (`Cofree::<IdentityF, _>::unfold(0, |s| (*s, s + 1))`)
+/// overflows the stack. An infinite stream would need a lazy tail, which
+/// `F::Of` — a pure GAT — cannot express without a thunk type; that is a
+/// change to the public `tail` field, not a doc fix. For productive
+/// infinite structures, use an explicit `Vec`/iterator-based stream type.
 pub struct Cofree<F: HKT, A> {
     /// The value at this node.
     pub head: A,
@@ -88,6 +100,8 @@ impl<F: HKT + Functor, A> Cofree<F, A> {
     ///
     /// The function takes a seed and returns `(head, F<Seed>)` — the value
     /// at this node and seeds for the subtrees.
+    ///
+    /// **Terminating seeds only** — see *Strictness* on the type.
     pub fn unfold<Seed>(seed: Seed, f: impl Fn(&Seed) -> (A, F::Of<Seed>)) -> Self {
         Self::unfold_inner(seed, &f)
     }
@@ -200,7 +214,16 @@ mod tests {
         let c1 = extended.tail.as_ref().as_ref().unwrap();
         assert_eq!(c1.head, 2 + 3); // 5
         let c2 = c1.tail.as_ref().as_ref().unwrap();
-        assert_eq!(c2.head, 3 + 0); // 3
+        assert_eq!(c2.head, 3); // 3
+    }
+
+    // Run with --ignored to see the documented stack overflow (exit 134 in debug).
+    // Not a passing test by design.
+    #[test]
+    #[ignore = "documented stack overflow: a non-terminating seed is not supported"]
+    fn unfold_of_a_nonterminating_seed_is_not_supported() {
+        use karpal_core::hkt::IdentityF;
+        let _infinite = Cofree::<IdentityF, u64>::unfold(0, |s| (*s, s + 1));
     }
 
     #[test]

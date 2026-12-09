@@ -229,6 +229,11 @@ mod tests {
     use super::*;
     use karpal_core::hkt::OptionF;
 
+    #[cfg(all(not(feature = "std"), feature = "alloc"))]
+    use alloc::format;
+    #[cfg(all(not(feature = "std"), feature = "alloc"))]
+    use alloc::string::String;
+
     #[test]
     fn pure_retract() {
         let fa = FreeAp::<OptionF, i32>::pure(42);

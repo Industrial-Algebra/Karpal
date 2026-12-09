@@ -99,6 +99,11 @@ mod tests {
     use super::*;
     use karpal_core::hkt::OptionF;
 
+    #[cfg(all(not(feature = "std"), feature = "alloc"))]
+    use alloc::format;
+    #[cfg(all(not(feature = "std"), feature = "alloc"))]
+    use alloc::string::{String, ToString};
+
     struct OptionId;
     impl NaturalTransformation<OptionF, OptionF> for OptionId {
         fn transform<A>(fa: Option<A>) -> Option<A> {

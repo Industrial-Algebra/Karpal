@@ -28,9 +28,11 @@ use karpal_core::hkt::HKT;
 ///
 /// # Relationship to Codensity
 ///
-/// `Ran<F, F, A>` specialised to `G = H = F` is exactly `Codensity<F, A>`.
-/// The `Codensity` type in this crate provides a concrete, ergonomic
-/// implementation of that specialisation.
+/// `Ran<F, F, A>` (`G = H = F`) is the right Kan extension of `F` along
+/// itself. The `Codensity` type in this crate is **not** a concrete instance
+/// of it: it has no constructor that introduces an `F` effect, so it provides
+/// only the pure-and-bind fragment. See `Codensity`'s doc for why the full
+/// eliminator is not expressible in this encoding.
 pub trait Ran<G: HKT, H: HKT> {
     /// The input type (corresponds to `A` in `∀R. (A → G R) → H R`).
     type Input;
@@ -86,6 +88,13 @@ where
 mod tests {
     use super::*;
     use karpal_core::hkt::OptionF;
+
+    #[cfg(all(not(feature = "std"), feature = "alloc"))]
+    use alloc::string::{String, ToString};
+    #[cfg(all(not(feature = "std"), feature = "alloc"))]
+    use alloc::vec;
+    #[cfg(all(not(feature = "std"), feature = "alloc"))]
+    use alloc::vec::Vec;
 
     struct SimpleRan(i32);
 

@@ -87,6 +87,13 @@ mod tests {
     use super::*;
     use karpal_core::hkt::{OptionF, VecF};
 
+    #[cfg(all(not(feature = "std"), feature = "alloc"))]
+    use alloc::format;
+    #[cfg(all(not(feature = "std"), feature = "alloc"))]
+    use alloc::string::ToString;
+    #[cfg(all(not(feature = "std"), feature = "alloc"))]
+    use alloc::vec;
+
     #[test]
     fn lift_lower_roundtrip_option() {
         let result = Yoneda::<OptionF, i32, i32>::lift(Some(42)).lower();
@@ -139,21 +146,28 @@ mod law_tests {
     use super::*;
     use karpal_core::hkt::{OptionF, ResultF, VecF};
     use proptest::prelude::*;
+    // `thread_local!` and the counter it guards are `std`-only; the three
+    // map-fusion tests that use them are gated below.
+    #[cfg(feature = "std")]
     use std::cell::Cell;
 
     // ---- Counting functor: proves map fusion by counting `F::fmap` calls ----
 
+    #[cfg(feature = "std")]
     thread_local! {
         static FMAP_COUNT: Cell<usize> = const { Cell::new(0) };
     }
 
     /// Test-local functor whose `fmap` increments a thread-local counter.
+    #[cfg(feature = "std")]
     struct Counting;
 
+    #[cfg(feature = "std")]
     impl HKT for Counting {
         type Of<T> = Vec<T>;
     }
 
+    #[cfg(feature = "std")]
     impl Functor for Counting {
         fn fmap<A, B>(fa: Vec<A>, f: impl Fn(A) -> B) -> Vec<B> {
             FMAP_COUNT.with(|c| c.set(c.get() + 1));
@@ -161,6 +175,7 @@ mod law_tests {
         }
     }
 
+    #[cfg(feature = "std")]
     fn take_fmap_count() -> usize {
         FMAP_COUNT.with(|c| c.replace(0))
     }
@@ -225,6 +240,7 @@ mod law_tests {
         }
 
         // Fusion: three chained maps are ONE traversal of `F`, not three.
+        #[cfg(feature = "std")]
         #[test]
         fn three_chained_maps_fuse_into_one_traversal(
             a in prop::collection::vec(any::<i32>(), 0..5),
@@ -252,6 +268,7 @@ mod law_tests {
         }
     }
 
+    #[cfg(feature = "std")]
     #[test]
     fn no_maps_is_one_traversal() {
         take_fmap_count();
@@ -260,6 +277,7 @@ mod law_tests {
         assert_eq!(take_fmap_count(), 1);
     }
 
+    #[cfg(feature = "std")]
     #[test]
     fn five_chained_maps_fuse_into_one_traversal() {
         take_fmap_count();
