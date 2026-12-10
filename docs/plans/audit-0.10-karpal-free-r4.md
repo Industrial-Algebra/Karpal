@@ -2,7 +2,7 @@
 
 > **Historical record.** Premises below were later refuted — see `audit-0.10-karpal-free-r5.md`. Do not read as current. (Specifically: this contract's `Codensity` premise named the wrong module — the `Rc`-shared nodes are `Density`'s, and `Codensity`'s tree is not `Clone`.)
 
-**Round:** 4 of ≤12 · **Dispatch class:** Review (floor gpt-6.1-sol) · **Record:** `report-only`
+**Round:** 4 of ≤12 · **Dispatch class:** Review (floor gpt-6.1-sol) · **Record:** PR #188 (thread) — *contract originally said `report-only`; rounds 2–6 were posted to the thread retrospectively on 2026-12-10. `report-only` is for pre-PR reviews; this branch had an open PR throughout.*
 **Target:** `/home/lucien/working/industrial-algebra/Karpal`, branch `chore/audit-karpal-free` at HEAD `7160474`. **Diff vs develop:** 29 files, +3978/−310 — 10 commits.
 **Settled — do NOT re-raise:** r1 F1–F12, r2 R2-1…9, r3 R3-1…5 as *findings* (all fixed — **verify the fixes**); F2/F5 as claim corrections by operator decision; the construction-table lawfulness grids. **Also settled, verified by the orchestrator in isolation:** for `Coyoneda`/`Lan`/`Day` — whose structs declare no `A: 'static` — the stored `Box<dyn Fn(..) -> A>`'s default `'static` **is** what blocks `Functor` (6-line crate: no struct bounds → E0310 on `A` + closure; parameterizing the closure does not clear it). Their notes say "requires"; do not flag that as false.
 

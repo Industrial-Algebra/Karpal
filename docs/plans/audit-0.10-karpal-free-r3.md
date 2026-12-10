@@ -2,7 +2,7 @@
 
 > **Historical record.** Premises below were later refuted — see `audit-0.10-karpal-free-r4.md`. Do not read as current. (Specifically: this contract treated `A: 'static` on the struct as a pure design choice cleared by deleting it; removing it also breaks the constructors, so the bound is load-bearing.)
 
-**Round:** 3 of ≤12 · **Dispatch class:** Review (floor gpt-6.1-sol) · **Record:** `report-only`
+**Round:** 3 of ≤12 · **Dispatch class:** Review (floor gpt-6.1-sol) · **Record:** PR #188 (thread) — *contract originally said `report-only`; rounds 2–6 were posted to the thread retrospectively on 2026-12-10. `report-only` is for pre-PR reviews; this branch had an open PR throughout.*
 **Target:** `/home/lucien/working/industrial-algebra/Karpal`, branch `chore/audit-karpal-free` at HEAD `5595aeb`. **Diff vs develop:** 26 files, +3412/−310 — 8 commits.
 **Settled — do NOT re-raise:** r1's F1–F12 dispositions; r2's R2-1…R2-9 as *findings* (all fixed in unit 4 — **verify the fixes**, don't re-raise them); F2/F5 as claim corrections by operator decision; the construction-table lawfulness grids.
 

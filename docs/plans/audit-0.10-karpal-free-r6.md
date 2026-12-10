@@ -2,7 +2,7 @@
 
 > **Outcome: CONVERGED** (0 P1 / 0 P2 / 1 P3 — contract bookkeeping, corrected below). Final round for this crate.
 
-**Round:** 6 of ≤12 · **Dispatch class:** Review (floor gpt-6.1-sol) · **Record:** `report-only`
+**Round:** 6 of ≤12 · **Dispatch class:** Review (floor gpt-6.1-sol) · **Record:** PR #188 (thread) — *contract originally said `report-only`; rounds 2–6 were posted to the thread retrospectively on 2026-12-10. `report-only` is for pre-PR reviews; this branch had an open PR throughout.*
 **Target:** `/home/lucien/working/industrial-algebra/Karpal`, branch `chore/audit-karpal-free` at HEAD `d4b172f`. **Diff vs develop:** 38 files, +4876/−363 — 21 commits at the r6 head (20 through `d4b172f`). *(Count corrected after the round — the contract said 18.)*
 **Settled — do NOT re-raise:** r1–r5 findings as *findings* (all fixed); F2/F5 as claim corrections by operator decision; the construction-table lawfulness grids; **r5's full universal-claim census** (~95 hits, each probed, zero falsified) and its five re-derived laws; every sentence the earlier contracts list as verified-settled (Coyoneda/Lan/Day "requires"; the FreeAlt `iff` under its stated qualification; Cofree "active recursive positions").
 

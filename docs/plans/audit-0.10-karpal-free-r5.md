@@ -1,6 +1,6 @@
 # Review Contract — Audit: `karpal-free`, round 5
 
-**Round:** 5 of ≤12 · **Dispatch class:** Review (floor gpt-6.1-sol) · **Record:** `report-only`
+**Round:** 5 of ≤12 · **Dispatch class:** Review (floor gpt-6.1-sol) · **Record:** PR #188 (thread) — *contract originally said `report-only`; rounds 2–6 were posted to the thread retrospectively on 2026-12-10. `report-only` is for pre-PR reviews; this branch had an open PR throughout.*
 **Target:** `/home/lucien/working/industrial-algebra/Karpal`, branch `chore/audit-karpal-free` at HEAD `9dc6627`. **Diff vs develop:** 34 files, +4432/−362 — 16 commits (as of `e38d1d5`, the unit-7 base; 32 files at this round's HEAD `9dc6627`).
 **Settled — do NOT re-raise:** r1 F1–F12, r2 R2-1…9, r3 R3-1…5, r4 R4-1…4 as *findings* (all fixed — **verify the fixes**); F2/F5 as claim corrections by operator decision; the construction-table lawfulness grids; **Coyoneda/Lan/Day's "requires" wording** (verified in isolation — their structs declare no bound, so the stored object's default `'static` is the Functor block); the FreeAlt `iff` under "function-major, pairwise-distinguishable outputs" (4,096-shape grid, r4 A2); "active recursive positions" as the reading of "contains" for Cofree (r4 A3).
 
