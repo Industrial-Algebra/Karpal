@@ -20,9 +20,9 @@ use karpal_profunctor::Traversing;
 ///
 /// 1. Identity:     `trav.over(s, |x| x) == s`
 /// 2. Composition:  `trav.over(trav.over(s, f), g) == trav.over(s, |x| g(f(x)))`
-/// 3. Coherence:    `get_all(&s)` enumerates exactly the foci `over(s, k)` updates — same
-///    order, same multiplicity — and the result of `over(s, k)` depends on `s` only through
-///    the values `k` returns for those foci.
+/// 3. Coherence:    `over(s, k)` applies `k` to exactly the foci `get_all(&s)` enumerates —
+///    same order, same multiplicity — and, for a fixed `s`, depends on `k` only through `k`'s
+///    values at those foci: if `k` and `k'` agree on every focus, `over(s, k) == over(s, k')`.
 ///
 /// Laws 1–2 constrain `modify_all` alone: a pair with an arbitrary `get_all` satisfies them.
 /// Law 3 is a precondition on `new`'s caller — the type stores two independent closures and
