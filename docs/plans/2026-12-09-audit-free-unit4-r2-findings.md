@@ -104,7 +104,7 @@ for c in "" "--no-default-features" "--no-default-features --features alloc"; do
 cargo clippy -p karpal-free --all-targets --all-features -- -D warnings 2>&1 | grep -cE '^error(\[|:)'
 RUSTDOCFLAGS='-D warnings -D missing-docs' cargo doc -p karpal-free --no-deps >/dev/null 2>&1; echo "docs exit $?"
 cargo fmt --all --check && echo FMT-OK
-(cd book && mdbook build 2>&1 | grep -ciE 'error|warn'); (cd book-ja && mdbook build 2>&1 | grep -ciE 'error|warn')
+mdbook build 2>&1 | grep -ciE "error|warn"; mdbook build book-ja 2>&1 | grep -ciE "error|warn"   # book.toml is at the repo root; book-ja/book.toml
 grep -nE 'Yoneda<[A-Za-z_]+, *[A-Za-z_]+>' book/src/reference/free-constructions.md book-ja/src/reference/free-constructions.md ROADMAP.md | grep -vE '<F, *A, *B>|<F, *T, *B>' | wc -l   # → 0
 ```
 
