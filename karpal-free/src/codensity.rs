@@ -140,8 +140,13 @@ impl<F: HKT + 'static, A: 'static> Codensity<F, A> {
 
 /// Marker type for `Codensity<F, _>`.
 ///
-/// Note: Cannot implement `HKT` or `Monad` due to Rust's GAT limitations.
-/// Use `Codensity::pure`, `Codensity::fmap`, `Codensity::chain` directly.
+/// Note: `CodensityF` does not implement `HKT` or `Monad` — a design choice,
+/// not a GAT limitation. An `HKT` marker compiles only with `T: 'static` on
+/// its `Of` (`type Of<T: 'static> = Codensity<F, T>`): the representation
+/// stores `Box<dyn Fn(Src) -> A>` with no lifetime bound, so `'static`
+/// reaches `A`. A `Monad` impl is blocked for the same reason — the trait's
+/// closures carry no `'static`. Use `Codensity::pure`, `Codensity::fmap`,
+/// `Codensity::chain` directly.
 pub struct CodensityF<F: HKT + 'static>(PhantomData<F>);
 
 #[cfg(test)]

@@ -74,8 +74,9 @@ impl<F: HKT, A: 'static, B: 'static> Coyoneda<F, A, B> {
 /// Note: `CoyonedaF` does not implement `HKT` or `Functor` — a design
 /// choice, not a limitation: a marker threading the fixed `B` through
 /// `type Of<T> = Coyoneda<F, T, B>` compiles. `Functor` is blocked by the
-/// trait's closure lifetime against the stored `Box<dyn Fn(B) -> A>`.
-/// Use `Coyoneda::fmap` directly.
+/// stored `Box<dyn Fn(B) -> A>`, which carries no lifetime bound and so
+/// forces `A: 'static` — while `Functor::fmap<A, B>` is generic over
+/// unbounded `A`, `B` (E0310 on both). Use `Coyoneda::fmap` directly.
 pub struct CoyonedaF<F: HKT>(PhantomData<F>);
 
 #[cfg(test)]

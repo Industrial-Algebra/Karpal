@@ -33,10 +33,12 @@ use karpal_core::hkt::HKT;
 /// ```
 ///
 /// Note: `YonedaF` does not implement `HKT` or `Functor` — a design choice,
-/// not a GAT limitation (an `HKT` marker with the `B` parameter threaded
-/// through compiles). What *does* block a `Functor` impl is the trait's
-/// unrestricted closure lifetime against `f`'s `'static`. Use the inherent
-/// `fmap` method instead.
+/// not a GAT limitation. An `HKT` marker threading `B` through compiles
+/// with `T: 'static` on its `Of` (the stored `Box<dyn Fn(B) -> A>` is
+/// unbounded, so `'static` reaches `A`). What cannot be written at all is a
+/// `Functor` impl: `Functor::fmap` takes `impl Fn(A) -> B` with no
+/// `'static`, and the stored closure requires it. Use the inherent `fmap`
+/// method instead.
 pub struct Yoneda<F: HKT + Functor + 'static, A: 'static, B: 'static> {
     f: Box<dyn Fn(B) -> A>,
     fb: F::Of<B>,
@@ -78,8 +80,13 @@ impl<F: HKT + Functor + 'static, A: 'static, B: 'static> Yoneda<F, A, B> {
 
 /// Marker type for `Yoneda<F, _, _>`.
 ///
-/// Note: Cannot implement `HKT` or `Functor` due to Rust's GAT limitations
-/// (`type Of<T>` cannot add `T: 'static` in impl). Use `Yoneda::fmap` directly.
+/// Note: `YonedaF` does not implement `HKT` or `Functor` — a design choice.
+/// An `HKT` marker for `Yoneda` **can** be written, but only as
+/// `type Of<T: 'static> = Yoneda<F, T, B>`: the representation stores a
+/// `Box<dyn Fn(B) -> A>` with no lifetime bound, so `'static` reaches `A`.
+/// A `Functor` impl is what genuinely cannot be written — `Functor::fmap`
+/// takes `impl Fn(A) -> B` with no `'static`, and the stored closure needs
+/// it (E0310 on the closure). Use `Yoneda::fmap` directly.
 pub struct YonedaF<F: HKT + Functor + 'static>(PhantomData<F>);
 
 #[cfg(test)]

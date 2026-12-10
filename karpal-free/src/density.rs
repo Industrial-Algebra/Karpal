@@ -161,9 +161,11 @@ impl<W: HKT + 'static, A: 'static, B: 'static> DensityDyn<W, B> for ExtendNode<W
 /// the **same existential source**; `duplicate_over_vector_source` tests
 /// exactly that, and is the one with teeth.
 ///
-/// Note: `DensityF` does not implement `HKT` or `Comonad` — a design choice,
-/// not a GAT limitation (an `HKT` marker with the existential parameter
-/// threaded through compiles). Use inherent methods instead.
+/// Note: `DensityF` does not implement `HKT` or `Comonad` — a design choice.
+/// An `HKT` marker cannot be written even with `T: 'static` on its `Of`: the
+/// stored `dyn DensityDyn<W, A>` mentions `A` in its own methods, and the
+/// outlives obligation cannot be discharged at the marker (see
+/// [`DensityF`]). Use inherent methods instead.
 pub struct Density<W: HKT + 'static, A: 'static> {
     inner: Box<dyn DensityDyn<W, A>>,
 }
@@ -231,9 +233,14 @@ impl<W: HKT + 'static, A: 'static> Density<W, A> {
 
 /// Marker type for `Density<W, _>`.
 ///
-/// Note: Cannot implement `HKT` or `Comonad` due to Rust's GAT limitations.
-/// Use `Density::extract`, `Density::fmap`, `Density::duplicate` and
-/// `Density::extend` directly.
+/// Note: `DensityF` does not implement `HKT` or `Comonad` — a design choice.
+/// Unlike the other markers here, an `HKT` marker for `Density` cannot be
+/// written even *with* `T: 'static` on its `Of` (the compiler asks for the
+/// impossible `'static + 'static`): `Density` stores a `dyn DensityDyn<W, A>`
+/// whose methods mention `A`, and that outlives obligation cannot be
+/// discharged at the marker. This is not a GAT limitation either — it is the
+/// trait object. Use `Density::extract`, `Density::fmap`, `Density::duplicate`
+/// and `Density::extend` directly.
 pub struct DensityF<W: HKT + 'static>(PhantomData<W>);
 
 #[cfg(test)]

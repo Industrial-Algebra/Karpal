@@ -172,9 +172,12 @@ impl<F: HKT + 'static, A: 'static> Freer<F, A> {
 
 /// HKT marker for `Freer<F, _>`.
 ///
-/// Note: Cannot implement `HKT` or `Functor` due to Rust's GAT limitations
-/// (`type Of<T>` cannot add `T: 'static` in impl when trait doesn't have it).
-/// Use `Freer::fmap` directly.
+/// Note: `FreerF` does not implement `HKT` or `Functor` — a design choice.
+/// An `HKT` marker compiles with `T: 'static` on its `Of` (a GAT *may* add a
+/// bound the trait lacks); the representation stores `Box<dyn Fn(..)>` with
+/// no lifetime bound, so `'static` reaches `A`. A `Functor` impl is what
+/// cannot be written: `Functor::fmap`'s `impl Fn(A) -> B` carries no
+/// `'static`. Use `Freer::fmap` directly.
 pub struct FreerF<F: HKT + 'static>(PhantomData<F>);
 
 #[cfg(test)]

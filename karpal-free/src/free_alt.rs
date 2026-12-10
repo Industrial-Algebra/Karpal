@@ -277,9 +277,12 @@ impl<F: HKT + 'static, A: 'static> FreeAlt<F, A> {
 
 /// Marker type for `FreeAlt<F, _>`.
 ///
-/// Note: Cannot implement `HKT`, `Functor`, `Alt`, or `Plus` due to Rust's
-/// GAT limitations (`type Of<T>` cannot add `T: 'static` in impl when trait
-/// doesn't have it). Use `FreeAlt` methods directly.
+/// Note: `FreeAltF` does not implement `HKT`, `Functor`, `Alt`, or `Plus` —
+/// a design choice. An `HKT` marker compiles with `T: 'static` on its `Of`
+/// (a GAT *may* add a bound the trait lacks); the representation stores
+/// `Box<dyn Fn(..)>` with no lifetime bound, so `'static` reaches `A`. The
+/// class impls are what cannot be written: their closures carry no
+/// `'static`. Use `FreeAlt` methods directly.
 pub struct FreeAltF<F: HKT + 'static>(PhantomData<F>);
 
 #[cfg(test)]

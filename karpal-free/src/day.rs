@@ -89,9 +89,11 @@ impl<F: HKT + 'static, G: HKT + 'static, A: 'static, B: Clone + 'static, C: Clon
 ///
 /// Note: `DayF` does not implement `HKT` or `Functor` — a design choice,
 /// not a GAT limitation: an `HKT` marker threading `F, G, B, C` through
-/// `type Of<T>` compiles. The `Functor` block is the trait's closure
-/// lifetime, a separate matter.
-/// Use `Day::fmap` directly.
+/// `type Of<T>` compiles. The `Functor` block is a separate matter: the
+/// stored `Box<dyn Fn(B, C) -> A>` carries no lifetime bound, so it forces
+/// `A: 'static` — which `Functor::fmap<A, B>`'s unbounded `A`, `B` and its
+/// `impl Fn(A) -> B` cannot satisfy (E0310 on all three). Use `Day::fmap`
+/// directly.
 pub struct DayF<F: HKT + 'static, G: HKT + 'static>(PhantomData<(F, G)>);
 
 #[cfg(test)]
