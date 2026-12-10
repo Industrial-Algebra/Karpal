@@ -568,7 +568,18 @@ impl<S, A> Fold<S, A> {
 
 #### 法則
 
-`get_all` は純粋で全域、順序付けられ、有限な列挙です; `fold_map` はその左モノイドフォールドであり、したがって写された関数についてのモノイド射です: lawful な `Monoid` に対して `fold_map(&s, |a| f(a).combine(g(a))) == fold_map(&s, f).combine(fold_map(&s, g))`。`any`、`all`、`find`、`length` は `get_all` から導出されます。
+`get_all` は純粋で全域、順序付けられ、有限な列挙であり、`fold_map` はその列挙をちょうど左から折りたたみます。これを言い表す二つの事実が、lawful な `Monoid` `R` すべてに対して成り立ちます:
+
+1. **列挙**: `fold_map(&s, |a| vec![a]) == get_all(&s)`（`Vec<A>` モノイドにおいて）。`Vec<A>` は焦点の自由モノイドであり、その連結は可換ではないため、この一つの等式が「どの焦点を、どの順で折りたたむか」を固定します。
+2. **準同型**: `fold_map` はすべてのモノイド射 `h: R → Q`（`h(R::empty()) == Q::empty()` かつ `h(x.combine(y)) == h(x).combine(h(y))` を満たす関数）を保ちます: `h(fold_map(&s, f)) == fold_map(&s, |a| h(f(a)))`。
+
+この二つを合わせると `fold_map` はすべての `f` に対して定まります。「リスト上で `f` を折りたたむ」ことはモノイド射 `Vec<A> → R` なので、2 を適用してから 1 を使うと、`fold_map(&s, f)` は `get_all(&s)` 上の `f` の左フォールドになります。
+
+`R` が*可換*ならば、さらに各点ごとに分割できます:
+
+`fold_map(&s, |a| f(a).combine(g(a))) == fold_map(&s, f).combine(fold_map(&s, g))`。
+
+可換でなければこの等式は偽です: `String` で焦点が `[1, 2]`、`f(a) = "<a>"`、`g(a) = "[a]"` のとき、左辺は `"<1>[1]<2>[2]"`、右辺は `"<1><2>[1][2]"` になります。`any`、`all`、`find`、`length` は `get_all` から導かれます。
 
 
 #### 例

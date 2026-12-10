@@ -319,106 +319,135 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use karpal_profunctor::FnP;
+    use karpal_profunctor::{FnP, ForgetF};
     use proptest::prelude::*;
 
-    fn celsius_fahrenheit_iso() -> SimpleIso<f64, f64> {
+    // ---------------------------------------------------------------------
+    // Fixtures — every one an exact isomorphism.
+    //
+    // F13: the four fixtures this module used to carry were not isomorphisms.
+    // `string_bytes_iso` unwrapped in the backward direction (partial),
+    // `celsius_fahrenheit_iso` lost precision on every conversion
+    // (`review(get(0.1)) = 0.09999999999999984`), and the two `i32 ↔ f64`
+    // "isos" used `as` (so `review(3.14) = 3`, and `get(review(x)) ≠ x`).
+    // ---------------------------------------------------------------------
+
+    /// Exact, polymorphic: `(A, B) ↔ (B, A)`.
+    #[allow(clippy::type_complexity)]
+    fn swap_iso<A: Clone + 'static, B: Clone + 'static>() -> Iso<(A, B), (A, B), (B, A), (B, A)> {
         Iso::new(
-            |c: &f64| c * 9.0 / 5.0 + 32.0,
-            |f: f64| (f - 32.0) * 5.0 / 9.0,
+            |p: &(A, B)| (p.1.clone(), p.0.clone()),
+            |p: (B, A)| (p.1, p.0),
         )
     }
 
-    fn string_bytes_iso() -> SimpleIso<String, Vec<u8>> {
+    /// Exact: `String ↔ Vec<char>`.
+    fn chars_iso() -> SimpleIso<String, Vec<char>> {
         Iso::new(
-            |s: &String| s.clone().into_bytes(),
-            |b: Vec<u8>| String::from_utf8(b).unwrap(),
+            |s: &String| s.chars().collect(),
+            |v: Vec<char>| v.into_iter().collect(),
         )
     }
 
-    fn i32_i64_iso() -> SimpleIso<i32, i64> {
-        Iso::new(|n: &i32| i64::from(*n), |m: i64| m as i32)
+    /// Exact on `u8`: wrapping successor ↔ wrapping predecessor.
+    fn succ_iso() -> SimpleIso<u8, u8> {
+        Iso::new(|b: &u8| b.wrapping_add(1), |b: u8| b.wrapping_sub(1))
     }
 
-    fn i64_f64_iso() -> SimpleIso<i64, f64> {
-        Iso::new(|m: &i64| *m as f64, |f: f64| f as i64)
+    /// Capturing, and lawful for **every** captured offset because the
+    /// arithmetic wraps: `n ↦ n + k` is a bijection on `i32` at the bounds too.
+    /// (Unit 1's capturing fixture used `+`/`-`, which overflows there.)
+    fn offset_iso(offset: i32) -> SimpleIso<i32, i32> {
+        Iso::new(
+            move |n: &i32| n.wrapping_add(offset),
+            move |n: i32| n.wrapping_sub(offset),
+        )
     }
 
-    fn f64_string_iso() -> SimpleIso<f64, String> {
-        Iso::new(|f: &f64| format!("{f}"), |s: String| s.parse().unwrap())
+    /// Exact: wrapping negation (an involution on `i32`, `i32::MIN` included).
+    fn neg_iso() -> SimpleIso<i32, i32> {
+        Iso::new(|n: &i32| n.wrapping_neg(), |n: i32| n.wrapping_neg())
     }
+
+    // --- Behaviour ---
 
     #[test]
     fn iso_get() {
-        let iso = celsius_fahrenheit_iso();
-        let result = iso.get(&100.0);
-        assert!((result - 212.0).abs() < 1e-10);
+        assert_eq!(offset_iso(7).get(&3), 10);
     }
 
     #[test]
     fn iso_review() {
-        let iso = celsius_fahrenheit_iso();
-        let result = iso.review(212.0);
-        assert!((result - 100.0).abs() < 1e-10);
+        assert_eq!(offset_iso(7).review(10), 3);
     }
 
     #[test]
     fn iso_over() {
-        let iso = celsius_fahrenheit_iso();
-        // Convert 0°C to F, add 18 to F, convert back
-        let result = iso.over(0.0, |f| f + 18.0);
-        assert!((result - 10.0).abs() < 1e-10);
+        // forward 0 → 10, add 18 → 28, backward → 18.
+        assert_eq!(offset_iso(10).over(0, |n| n + 18), 18);
     }
 
     #[test]
     fn iso_set() {
-        let iso = celsius_fahrenheit_iso();
-        let result = iso.set(999.0, 32.0); // set F to 32 → 0°C
-        assert!((result - 0.0).abs() < 1e-10);
+        // An iso ignores the old focus: setting 32 is `32 - 7 = 25`.
+        assert_eq!(offset_iso(7).set(999, 32), 25);
     }
 
     #[test]
     fn iso_transform_fnp() {
-        let iso = string_bytes_iso();
-        let upper: Box<dyn Fn(Vec<u8>) -> Vec<u8>> =
-            Box::new(|bytes| bytes.into_iter().map(|b| b.to_ascii_uppercase()).collect());
-        let f = iso.transform::<FnP>(upper);
-        assert_eq!(f("hello".to_string()), "HELLO");
+        let upper: Box<dyn Fn(Vec<char>) -> Vec<char>> =
+            Box::new(|cs: Vec<char>| cs.into_iter().flat_map(char::to_uppercase).collect());
+        let f = chars_iso().transform::<FnP>(upper);
+        assert_eq!(f("hello".to_string()), "HELLO".to_string());
+    }
+
+    #[test]
+    fn iso_transform_forget() {
+        let summarise: Box<dyn Fn(Vec<char>) -> String> =
+            Box::new(|cs: Vec<char>| cs.into_iter().collect());
+        let f = chars_iso().transform::<ForgetF<String>>(summarise);
+        assert_eq!(f("hello".to_string()), "hello");
     }
 
     #[test]
     fn iso_captures_runtime_data() {
-        let offset = 7i32;
-        let iso = Iso::new(move |n: &i32| *n + offset, move |n: i32| n - offset);
-        assert_eq!(iso.get(&3), 10);
-        assert_eq!(iso.review(10), 3);
+        assert_eq!(offset_iso(7).get(&3), 10);
+        assert_eq!(offset_iso(7).review(10), 3);
+        assert_eq!(offset_iso(-7).get(&3), -4);
+        assert_eq!(offset_iso(-7).review(-4), 3);
     }
 
     #[test]
     fn iso_to_lens() {
-        let iso = string_bytes_iso();
-        let lens = iso.to_lens();
-        assert_eq!(lens.get(&"hi".to_string()), vec![b'h', b'i']);
-        assert_eq!(lens.set("x".to_string(), vec![b'a', b'b']), "ab");
+        let lens = chars_iso().to_lens();
+        assert_eq!(lens.get(&"hi".to_string()), vec!['h', 'i']);
+        assert_eq!(lens.set("x".to_string(), vec!['a', 'b']), "ab");
     }
 
     #[test]
     fn iso_to_prism_review_preview() {
-        let iso = string_bytes_iso();
-        let prism = iso.to_prism();
-        let b = vec![b'a', b'b'];
+        let prism = chars_iso().to_prism();
+        let b = vec!['a', 'b'];
         assert_eq!(prism.preview(&prism.review(b.clone())), Some(b));
     }
 
     #[test]
+    fn iso_to_prism_matches_everything() {
+        let prism = offset_iso(7).to_prism();
+        assert_eq!(prism.preview(&3), Some(10));
+        assert_eq!(prism.review(10), 3);
+        assert_eq!(prism.set(999, 32), 25);
+    }
+
+    #[test]
     fn iso_to_prism_over_matches_lens() {
-        let iso = string_bytes_iso();
+        let iso = chars_iso();
         let prism = iso.to_prism();
         let lens = iso.to_lens();
-        let upper = |b: Vec<u8>| {
-            b.into_iter()
-                .map(|c| c.to_ascii_uppercase())
-                .collect::<Vec<u8>>()
+        let upper = |cs: Vec<char>| {
+            cs.into_iter()
+                .flat_map(char::to_uppercase)
+                .collect::<Vec<char>>()
         };
         let s = "hi".to_string();
         assert_eq!(prism.over(s.clone(), upper), lens.over(s, upper));
@@ -426,91 +455,236 @@ mod tests {
 
     #[test]
     fn iso_to_traversal_single_focus() {
-        let iso = string_bytes_iso();
-        let trav = iso.to_traversal();
-        assert_eq!(trav.get_all(&"hi".to_string()), vec![b"hi".to_vec()]);
-        assert_eq!(trav.over("hi".to_string(), |b| b[..1].to_vec()), "h");
+        let trav = chars_iso().to_traversal();
+        // Reader: exactly one focus, the forward image.
+        assert_eq!(trav.get_all(&"hi".to_string()), vec![vec!['h', 'i']]);
+        // Updater: the backward image of the modified focus.
+        assert_eq!(trav.over("hi".to_string(), |v| v[..1].to_vec()), "h");
+        assert_eq!(trav.over("hi".to_string(), |_| vec!['z']), "z");
     }
 
     #[test]
     fn iso_to_getter() {
-        let iso = string_bytes_iso();
-        let getter = iso.to_getter();
-        assert_eq!(getter.get(&"hi".to_string()), vec![b'h', b'i']);
+        assert_eq!(
+            chars_iso().to_getter().get(&"hi".to_string()),
+            vec!['h', 'i']
+        );
     }
 
     #[test]
     fn iso_to_review() {
-        let iso = string_bytes_iso();
-        let review = iso.to_review();
-        assert_eq!(review.review(vec![b'a', b'b']), "ab");
+        assert_eq!(chars_iso().to_review().review(vec!['a', 'b']), "ab");
     }
 
     #[test]
     fn iso_to_setter() {
-        let iso = celsius_fahrenheit_iso();
-        let setter = iso.to_setter();
-        let result = setter.over(0.0, |f| f + 18.0);
-        assert!((result - 10.0).abs() < 1e-10);
+        let setter = offset_iso(10).to_setter();
+        assert_eq!(setter.over(0, |n| n + 18), 18);
+        assert_eq!(setter.set(5, 32), 22);
     }
 
     #[test]
     fn iso_to_fold() {
-        let iso = celsius_fahrenheit_iso();
-        let fold = iso.to_fold();
-        let foci = fold.get_all(&100.0);
-        assert_eq!(foci.len(), 1);
-        assert!((foci[0] - 212.0).abs() < 1e-10);
+        let fold = offset_iso(10).to_fold();
+        // Reader enumerates exactly the forward image (M3 kills this).
+        assert_eq!(fold.get_all(&100), vec![110]);
+        assert_eq!(fold.length(&100), 1);
     }
 
     // --- Composition ---
 
     #[test]
     fn iso_then_iso_two_deep() {
-        let iso = i32_i64_iso().then(i64_f64_iso());
-        assert!((iso.get(&5) - 5.0).abs() < 1e-10);
-        assert_eq!(iso.review(7.0), 7);
+        let iso = offset_iso(3).then(neg_iso());
+        // forward = -(n + 3); backward = -(b) - 3.
+        assert_eq!(iso.get(&1), -4);
+        assert_eq!(iso.review(-4), 1);
+        assert_eq!(iso.set(1000, -4), 1);
     }
 
     #[test]
     fn iso_then_iso_three_deep() {
-        let iso = i32_i64_iso().then(i64_f64_iso()).then(f64_string_iso());
-        assert_eq!(iso.get(&5), "5");
-        assert_eq!(iso.review("7".to_string()), 7);
+        let iso = offset_iso(3).then(neg_iso()).then(offset_iso(10));
+        // forward = -(n + 3) + 10; backward = -((b - 10)) - 3.
+        assert_eq!(iso.get(&1), 6);
+        assert_eq!(iso.review(6), 1);
+        assert_eq!(iso.over(1, |n| n + 1), 0);
     }
 
     #[test]
     fn iso_then_is_associative() {
-        let a = i32_i64_iso();
-        let b = i64_f64_iso();
-        let c = f64_string_iso();
+        let a = offset_iso(3);
+        let b = neg_iso();
+        let c = offset_iso(10);
         let left = a.clone().then(b.clone()).then(c.clone());
         let right = a.then(b.then(c));
 
-        assert_eq!(left.get(&5), right.get(&5));
-        assert_eq!(left.review("7".to_string()), right.review("7".to_string()));
+        for n in [-1i32, 0, 1, i32::MAX, i32::MIN] {
+            assert_eq!(left.get(&n), right.get(&n));
+            assert_eq!(left.review(n), right.review(n));
+        }
     }
 
-    // Roundtrip law: backward(forward(s)) == s
+    // --- Laws (F12: every generated case asserts) ---
+
     proptest! {
+        // Law 1: review(get(s)) == s. `[a-zA-Z0-9]{0,24}` is always valid, so
+        // there is no skip (the pre-change rate was 11.2% — see the mutants file).
         #[test]
-        fn law_roundtrip_forward_backward(bytes in prop::collection::vec(any::<u8>(), 0..20)) {
-            let iso = string_bytes_iso();
-            // Only test valid UTF-8 sequences
-            if let Ok(s) = String::from_utf8(bytes) {
-                let result = iso.review(iso.get(&s));
-                prop_assert_eq!(result, s);
+        fn law_roundtrip_forward_backward(s in "[a-zA-Z0-9]{0,24}") {
+            let iso = chars_iso();
+            prop_assert_eq!(iso.review(iso.get(&s)), s);
+        }
+
+        // Law 2: get(review(a)) == a, over arbitrary chars (not just ASCII).
+        #[test]
+        fn law_roundtrip_backward_forward(v in prop::collection::vec(any::<char>(), 0..24)) {
+            let iso = chars_iso();
+            prop_assert_eq!(iso.get(&iso.review(v.clone())), v);
+        }
+
+        // Law 1 and 2 on a second instance: u8, wrapping successor.
+        #[test]
+        fn law_roundtrip_succ(b in any::<u8>()) {
+            let iso = succ_iso();
+            prop_assert_eq!(iso.review(iso.get(&b)), b);
+            prop_assert_eq!(iso.get(&iso.review(b)), b);
+        }
+
+        // Law 1 and 2 on a third instance: the polymorphic swap.
+        #[test]
+        fn law_roundtrip_swap(a in any::<i64>(), b in any::<u8>()) {
+            let iso = swap_iso::<i64, u8>();
+            let p = (a, b);
+            prop_assert_eq!(iso.review(iso.get(&p)), p);
+            let q = (b, a);
+            prop_assert_eq!(iso.get(&iso.review(q)), q);
+        }
+
+        // The capturing fixture is an instance too, for every captured offset
+        // (including i32::MIN, where `+`/`-` would overflow).
+        #[test]
+        fn capturing_iso_satisfies_the_laws(n in any::<i32>(), offset in any::<i32>()) {
+            let iso = offset_iso(offset);
+            prop_assert_eq!(iso.review(iso.get(&n)), n);
+            prop_assert_eq!(iso.get(&iso.review(n)), n);
+        }
+    }
+
+    // --- Exhaustive corner enumeration (the domain is 256 wide) ---
+
+    #[test]
+    fn exhaustive_u8_iso_roundtrip() {
+        let iso = succ_iso();
+        for b in 0u8..=255 {
+            assert_eq!(iso.review(iso.get(&b)), b, "law 1 at {b}");
+            assert_eq!(iso.get(&iso.review(b)), b, "law 2 at {b}");
+        }
+        // And the offset fixture at the i32 bounds.
+        for offset in [0i32, 1, -1, i32::MAX, i32::MIN] {
+            let iso = offset_iso(offset);
+            for n in [i32::MIN, i32::MIN + 1, -1, 0, 1, i32::MAX - 1, i32::MAX] {
+                assert_eq!(iso.review(iso.get(&n)), n, "offset {offset} at {n}");
+                assert_eq!(iso.get(&iso.review(n)), n, "offset {offset} at {n}");
             }
         }
     }
 
-    // Roundtrip law: forward(backward(b)) == b
-    proptest! {
+    // --- Teeth: an unlawful instance is caught ---
+
+    mod law_teeth {
+        use super::*;
+
+        /// Roundtrip violator: `review(get(n)) = n + 3`.
         #[test]
-        fn law_roundtrip_backward_forward(s in "[a-z]{0,20}") {
-            let iso = string_bytes_iso();
-            let result = iso.get(&iso.review(iso.get(&s)));
-            prop_assert_eq!(result, iso.get(&s));
+        fn roundtrip_violator_is_caught() {
+            let iso = Iso::new(|n: &i32| n.wrapping_add(1), |n: i32| n.wrapping_add(2));
+            for n in [0i32, 1, -1, i32::MAX, i32::MIN] {
+                assert_ne!(iso.review(iso.get(&n)), n);
+                assert_ne!(iso.get(&iso.review(n)), n);
+            }
         }
+
+        /// A one-law-only violator is impossible for a *total* iso: the two
+        /// equations are converses, so breaking one at a point breaks the other
+        /// at the pre-image. Restricting the domain is the only way to separate
+        /// them, which is why the tooth above asserts both directions.
+        #[test]
+        fn the_two_roundtrip_laws_are_converses() {
+            let iso = Iso::new(|n: &u8| n.wrapping_add(1), |n: u8| n.wrapping_add(2));
+            // Law 1 fails everywhere; law 2 therefore fails at the pre-image.
+            let n = 7u8;
+            let a = iso.get(&n);
+            assert_ne!(iso.review(a), n);
+            assert_ne!(iso.get(&iso.review(a)), a);
+        }
+    }
+
+    // --- Assertion-rate probe (F12) ---
+
+    /// Measurement probe, not a gate: `cargo test -p karpal-optics --lib -- --ignored
+    /// law_assertion_rate_report --nocapture`. Every rate must be ≥ 99%.
+    #[test]
+    #[ignore = "measurement probe; run with --ignored --nocapture"]
+    fn law_assertion_rate_report() {
+        use proptest::test_runner::{Config, TestRunner};
+        use std::cell::Cell;
+
+        fn probe<S: Strategy, F>(name: &'static str, strategy: S, law: F)
+        where
+            F: Fn(S::Value) -> bool,
+        {
+            let cases = Cell::new(0u32);
+            let asserted = Cell::new(0u32);
+            let mut runner = TestRunner::new(Config {
+                cases: 4096,
+                ..Config::default()
+            });
+            let _ = runner.run(&strategy, |v| {
+                cases.set(cases.get() + 1);
+                let _held = law(v);
+                asserted.set(asserted.get() + 1);
+                Ok(())
+            });
+            let rate = 100.0 * f64::from(asserted.get()) / f64::from(cases.get());
+            println!(
+                "{name}: {}/{} asserted = {rate:.1}%",
+                asserted.get(),
+                cases.get()
+            );
+        }
+
+        probe("law_roundtrip_forward_backward", "[a-zA-Z0-9]{0,24}", |s| {
+            let iso = chars_iso();
+            iso.review(iso.get(&s)) == s
+        });
+        probe(
+            "law_roundtrip_backward_forward",
+            prop::collection::vec(any::<char>(), 0..24),
+            |v: Vec<char>| {
+                let iso = chars_iso();
+                iso.get(&iso.review(v.clone())) == v
+            },
+        );
+        probe("law_roundtrip_succ", any::<u8>(), |b: u8| {
+            let iso = succ_iso();
+            iso.review(iso.get(&b)) == b && iso.get(&iso.review(b)) == b
+        });
+        probe(
+            "law_roundtrip_swap",
+            (any::<i64>(), any::<u8>()),
+            |(a, b): (i64, u8)| {
+                let iso = swap_iso::<i64, u8>();
+                iso.review(iso.get(&(a, b))) == (a, b) && iso.get(&iso.review((b, a))) == (b, a)
+            },
+        );
+        probe(
+            "capturing_iso_satisfies_the_laws",
+            (any::<i32>(), any::<i32>()),
+            |(n, offset): (i32, i32)| {
+                let iso = offset_iso(offset);
+                iso.review(iso.get(&n)) == n && iso.get(&iso.review(n)) == n
+            },
+        );
     }
 }

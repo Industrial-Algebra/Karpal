@@ -1,0 +1,331 @@
+# Mutation record — `karpal-optics`, unit 2 (tests that would notice)
+
+**Crate 5 of the 0.10 audit · PR #189 · unit 2** — measured against the unit-2
+test suite (`karpal-optics/src/*.rs`, test modules only), branch
+`chore/audit-karpal-optics`, base HEAD `78bfa80`.
+
+This file records, for the reviewers: the three unlawful fixtures unit 1
+introduced (§1b) and the four F13 fixtures they replace, the assertion rate of
+**every** proptest law in the crate (F12), the exhaustive corner enumerations,
+the law→instance→violator matrix (F5/R1-19), and the full mutation table
+(F11 + the r1/r2 survivors). **No survivor and no surviving control: all 17
+compilable mutants and both controls are killed 3/3.**
+
+---
+
+## 1. Harness
+
+```sh
+git worktree add --detach /tmp/karpal-optics-mut2/scratch HEAD   # no branch touched
+# base = HEAD + the unit-2 test modules; reset by copying base/*.rs back
+CARGO_TARGET_DIR=/tmp/karpal-optics-mut2/target \
+  cargo test -p karpal-optics --lib                              # the kill run
+```
+
+* Every mutant is an **exact replacement** with `count(anchor) == 1` asserted
+  before the write; an anchor that does not match exactly once is reported as
+  "not applied" and is **not** a result. All 18 applied (the harness asserts the
+  match count, so this is measured, not assumed).
+* Each mutant is **compiled** (`--no-run`, separately) and then run **3×**;
+  `karpal-optics/proptest-regressions/` is deleted before every run and no
+  `proptest-regressions/` directory is left behind (verified with `find`).
+* The crate's own tests are the whole suite here — no external mutation tool.
+* Mitants M10–M14 are *relatives*: the literal forms are ill-typed (§7). The
+  substitute edits add the minimal bounds that make the described behaviour
+  expressible, and the mutant-specific test-support derives they need are listed
+  with them.
+
+---
+
+## 2. Fixtures: lawful instances replace unlawful ones
+
+### 2.1 §1b — the three capturing fixtures **unit 1** introduced (found while verifying unit 4)
+
+These three were introduced by the audit itself (unit-1 plan, "a callback may
+capture run-time data"). They were only ever used for behaviour assertions,
+which is exactly how they slipped past the law tests. Each is replaced by a
+lawful fixture **and** a law test over both run-time choices.
+
+| Fixture (unit 1) | Why it was not an instance | Replacement | Law test |
+|---|---|---|---|
+| `lens.rs` `index_lens(index)` on `Vec<i32>` (`v[index]`) | panics for `index >= len`; the getter is not total, so it is not a lens on `Vec<i32>` | `chosen_field_lens(first: bool) -> SimpleLens<Pair, i32>` on `struct Pair { a: i32, b: i32 }` (getter reads `a`/`b`, setter replaces the chosen field) | `capturing_lens_satisfies_the_laws` (GetPut, PutGet, PutPut; `first in any::<bool>()`) |
+| `prism.rs` `big_circle_prism(min_radius)` (`Circle(r) if r >= min`) | its builder `Circle` never matches for `r < min`, so `preview(review(r)) = None != Some(r)` — law 1 (ReviewPreview) fails | `chosen_variant_prism(first: bool) -> SimplePrism<Either, i32>` on `enum Either { L(i32), R(i32) }` (the variant prism for the run-time-chosen variant; `Err(s)` residual is `s` itself) | `capturing_prism_satisfies_the_laws` (ReviewPreview, PreviewReview, **failure preservation**) |
+| `iso.rs` capturing offset iso (`*n + offset` / `n - offset`) | overflows at the `i32` bounds: `get`/`review` are not total | `offset_iso(offset)` with `wrapping_add` / `wrapping_sub` (a genuine bijection for every captured offset, `i32::MIN` included) | `capturing_iso_satisfies_the_laws` over `any::<i32>()` **and** every captured `offset in any::<i32>()` |
+
+Behaviour assertions were kept: `lens_captures_runtime_data`,
+`prism_captures_runtime_data`, `iso_captures_runtime_data`.
+
+The `Lens` doc example that carried the same false claim ("a lens may capture
+run-time data") was corrected in `9342933` — the same commit that fixed
+`README.md`; no `Lens` law or doc comment is touched by this unit.
+
+### 2.2 F13 — four fixtures named "iso" that were not isomorphisms
+
+| Deleted | Why not an isomorphism | Used where | Replaced by |
+|---|---|---|---|
+| `string_bytes_iso` (`String ↔ Vec<u8>`) | backward `unwrap`s `from_utf8` — partial, so neither roundtrip law is total | the *only* instance the Iso laws ran on (`iso.rs`), and `lens_then_accepts_iso_inner` | `chars_iso()` (`String ↔ Vec<char>`, exact), `swap_iso<A, B>()` |
+| `celsius_fahrenheit_iso` | `review(get(0.1)) = 0.09999999999999984` — law 1 false | all `iso_to_*` behaviour tests, `iso_to_fold`, `iso_to_setter` | `offset_iso(7)` / `chars_iso()` (exact integer/char arithmetic) |
+| `i32 ↔ f64` in `getter.rs` (`as`, both ways) | `review(3.14) = 3`, so `get(review(a)) != a` | `getter_from_iso` | `succ_iso()` on `u8`, exact assertions |
+| `i32 ↔ f64` in `review.rs` (`as`, both ways) | same violation | `review_from_iso` | `chars_iso()`, exact assertions |
+
+`Shape::Circle(f64)` in `prism.rs` became `Shape { Circle(i64), Rectangle(i64, i64) }`:
+every law it instantiates is an **equation**, and no `f64` fixture can be exact.
+Behaviour tests kept exact integer values instead. `Point { x: f64, y: f64 }` in
+`getter.rs` still reads `y` (`getter_get` asserts it), so no dead field remains —
+`clippy -D warnings` is clean.
+
+New lawful iso fixtures: `swap_iso` (polymorphic `(A,B) ↔ (B,A)`), `chars_iso`
+(`String ↔ Vec<char>`), `succ_iso` (`u8` wrapping successor), `offset_iso`
+(capturing, wrapping), `neg_iso` (`i32` wrapping negation), `wrapping_succ_iso`
+(`i64`, for the prism composition).
+
+---
+
+## 3. Assertion rate (F12) — every proptest law, before → after
+
+Probe: one `#[test] #[ignore] fn law_assertion_rate_report` per test module
+(six modules: `iso`, `lens`, `prism`, `setter`, `fold`, `traversal`; 29 laws total), each driving the real
+strategy through a `TestRunner` at **4096 cases** with counters and printing
+`asserted/cases`.
+
+```sh
+cargo test -p karpal-optics --lib -- --ignored law_assertion_rate_report --nocapture
+```
+
+| Law | Before | After |
+|---|---|---|
+| `law_roundtrip_forward_backward` (iso) | **11.2 %** (459/4096 — the `if let Ok(s) = String::from_utf8` skip; F12 measured 9.8–13.3 %) | **100.0 %** (4096/4096, no skip; `"[a-zA-Z0-9]{0,24}"`) |
+| `law_roundtrip_backward_forward` (iso) | 100 % (but on an *unlawful* iso — §2.2) | **100.0 %**, now over `vec(any::<char>(), 0..24)` (non-ASCII included) |
+| `law_roundtrip_succ`, `law_roundtrip_swap`, `capturing_iso_satisfies_the_laws` | — (new) | 100.0 % each |
+| `law_get_put_name`, `law_put_get_name`, `law_put_put_name` | — (new; `[a-z]{0,12}`) | 100.0 % each |
+| `law_get_put_age`, `law_put_get_age`, `law_put_put_age` | 100 % but generator `0u32..1000` — no boundary ever probed (r1 survivors `age-fixture-clamp-1001`, `age-fixture-mod-1000` lived here) | 100.0 %, generator `any::<u32>()` (full range) |
+| `capturing_lens_satisfies_the_laws` | — (new) | 100.0 % |
+| `composed_law_get_put`, `composed_law_put_get`, `composed_law_put_put` | 100 %, generator `0u32..1000` | 100.0 %, `any::<u32>()` |
+| `law_review_preview`, `law_preview_review`, `law_over_identity_circle`, `law_over_identity_rect`, `law_failure_preservation` | 100 %, but over `f64` (an equality assertion on floats) | 100.0 %, over `any::<i64>()` |
+| `capturing_prism_satisfies_the_laws` | — (new) | 100.0 % |
+| `law_setter_composition` | 100 % | 100.0 % |
+| `law_setter_identity_composed`, `law_setter_composition_composed` | — (new) | 100.0 % |
+| `law_fold_map_morphism_i32`, `law_fold_map_morphism_composed_fold` | — (new) | 100.0 % |
+| `law_identity`, `law_composition`, `coherence_flat` (traversal) | — (new) | 100.0 % |
+
+Every law now asserts in **every** generated case; the only conditional left in
+a law body is `if let Some(a) = preview(&s)` in `law_preview_review` and
+`capturing_prism_satisfies_the_laws`, which is the law's own premise (the
+assertion is *inside* the premise, and the probe counts the case as asserted —
+the premise holds for the generated shapes in both branches, exercised
+exhaustively in §4).
+
+---
+
+## 4. Exhaustive corner enumeration (small domains)
+
+| Fixture | Enumeration | Time (debug, incl. cargo) |
+|---|---|---|
+| `iso.rs` `succ_iso` (u8) | all 256 sources, both roundtrip laws; plus `offset_iso` at `{i32::MIN, MIN+1, -1, 0, 1, MAX-1, MAX}` for offsets `{0, ±1, MAX, MIN}` | 56 ms |
+| `prism.rs` `chosen_variant_prism` over `Either<u8>` | ReviewPreview over all 256 replacements; PreviewReview + failure preservation + `set` over all 512 sources × 256 replacements, for **both** run-time choices | 59 ms |
+| `lens.rs` `first_byte_lens` over `BytePair { u8, u8 }` | GetPut over all 65 536 sources; PutGet over all 65 536 sources × 256 replacements (16.7 M); PutPut over the 256 sources with `second = 0` × all 256 first writes × all 256 second writes (16.7 M) — the full `256²` second-write set was affordable, so **no corner-set reduction was used** | 457 ms |
+| `traversal.rs` `byte_slice_traversal` (over `Vec<u8>`) | all 256 one-element sources × 256 replacements: identity, coherence, `set`, and composition with a second constant map | 89 ms |
+
+---
+
+## 5. Laws → instances → teeth
+
+Every law documented on a type is property-tested on **≥ 2 lawful instances**
+(different source types), and each has a `mod law_teeth` violator whose failure
+is asserted (the law expression is evaluated and shown false; the coherence law
+uses `#[should_panic]` on the harness).
+
+| Law | Instances (all property-tested) | One-law-only violator |
+|---|---|---|
+| `Lens` GetPut | `Person.name`, `Person.age`, `Pair` (`chosen_field_lens`), composed `Company→ceo→age`, exhaustive `BytePair` | ✅ `Hidden` whose setter zeroes a field the getter does not read (`get_put_violator_is_caught`) — PutGet and PutPut hold |
+| `Lens` PutGet | same | ✅ clamping setter `a.clamp(-100, 100)` (`put_get_violator_is_caught`) — GetPut and PutPut hold, PutGet fails at 101 |
+| `Lens` PutPut | same | ✅ `Counted`: the setter bumps a counter field only when the focus changes (`put_put_violator_is_caught`) — GetPut and PutGet hold, two writes ≠ one |
+| `Prism` ReviewPreview | `Shape` (i64), `Either` (capturing), exhaustive `ByteEither` | ✅ a prism that never matches (`review_preview_violator_is_caught`) — law 2 vacuous, law 3 holds |
+| `Prism` PreviewReview | same | ✅ a matcher that accepts both variants with a builder that constructs one (`preview_review_violator_is_caught`) — law 1 holds, law 3 vacuous |
+| `Prism` failure preservation | same | ✅ `|s| s.ok_or(Some(99))` (`failure_preservation_violator_is_caught`) — laws 1–2 hold, `over(None, id) = Some(99)` |
+| `Iso` roundtrip (both directions) | `chars_iso`, `succ_iso`, `swap_iso`, `offset_iso` (capturing), exhaustive u8 | ⚠️ **no one-law-only violator exists for a total iso**: the two equations are converses, so breaking one at `n` breaks the other at its pre-image (stated and asserted in `the_two_roundtrip_laws_are_converses`). `roundtrip_violator_is_caught` shows both failing |
+| `Setter` identity + composition | `point_x_setter` (existing), three-deep composed setter | ✅ the doc's own `|s, f| s + 2 * (f(s) - s)` (`composition_violator_is_caught`) — identity holds, composition fails (95 vs 77) |
+| `Traversal` identity | `vec_each_traversal`, nested/2-/3-deep composites, `Lens`/`Prism`/`Iso` traversals | ✅ sort+dedup normalization (`identity_violator_is_caught`) — composition holds (depends only on the support), `over([2,1], id) = [1,2]` |
+| `Traversal` composition | same | ✅ callback applied twice (`composition_violator_is_caught`) — identity holds, composition fails |
+| `Traversal` coherence | all of the above plus the affine `Lens ∘ Prism` (2-deep) and `Traversal ∘ Lens ∘ Prism` (3-deep) composites, via `assert_get_all_matches_modify_all` + `assert_result_depends_only_on_foci`; order through `ForgetF<String>` | ✅ `incoherent_traversal()` (empty `get_all`, mapping `modify_all`): laws 1–2 hold, the harness panics (`incoherent_traversal_is_rejected_by_the_harness`, `#[should_panic(expected = "right: []")]`) |
+| `Fold` `fold_map` morphism | `vec_fold` (i32) and the composed fold (i32) | ⚠️ **the law is a theorem for lawful monoids**, so the only violator is on the monoid side: `BadMonoid` (`a * b + 1`) makes LHS 191 ≠ RHS 791 (`fold_map_morphism_violator_is_caught`). See §8.1 — the *documented* equation is false for non-commutative monoids |
+| `then` associativity / identity (all 8 families) | existing per-family associativity tests; `Getter` identity added (`getter_then_identity_is_neutral`) | — (associativity is not in the plan's teeth list) |
+
+`Getter`/`Review` document no laws beyond purity/totality and composition, so
+they have instances but no law-tooth of their own; the `Getter::then` *order*
+violation (dropping the outer getter) is caught
+(`law_teeth::then_dropping_the_outer_getter_is_caught`).
+
+---
+
+## 6. Mutation table
+
+`--lib` suite: 175 passing tests + 6 ignored measurement probes. `compiles` = measured with
+`cargo test --lib --no-run`; `runs` = 3 full `--lib` runs. **Killed 3/3 = the
+named tests failed in all three runs.**
+
+| id | mutant (type-correct) | applied (anchor) | compiles | runs | killed by |
+|---|---|---|---|---|---|
+| **M1** | `Fold::then` drops the inner enumeration (`.take(0)`) | y — `fold_fn: Arc::new(move \|s: &S\| {` body | y | 3/3 | `fold_then_preserves_outer_then_inner_order`, `fold_then_fold_two_deep`, `fold_then_fold_three_deep`, `fold_then_accepts_getter_to_fold`, `fold_map_on_composed_fold`, `fold_any_all_find_on_composed_folds` |
+| **M2** | `Fold::fold_map` returns `R::empty()` | y — `(self.fold_fn)(s) … .fold(R::empty(), …)` | y | 3/3 | `fold_map_sum`, `fold_map_string`, `fold_map_on_composed_fold`, `fold_map_morphism_needs_a_commutative_monoid` |
+| **M3** | `Iso::to_fold` reader → empty | y — `Fold::from_parts(Arc::new(move \|s: &S\| vec![(fwd)(s)]))` | y | 3/3 | `iso_to_fold` |
+| **M4** | `Iso::to_traversal` reader → empty | y — `Arc::new(move \|s: &S\| vec![(fwd)(s)]),` (Traversal impl) | y | 3/3 | `iso_to_traversal_single_focus`, `traversal_from_iso`, `coherence_iso_traversal` |
+| **M5** | `Prism::to_fold` drops the matched focus | y — `Ok(a) => vec![a],` in `From<Prism> for Fold` | y | 3/3 | `prism_to_fold_match_and_non_match` |
+| **M6** | `Traversal::set`: constant callback panics | y — `(self.modify_all)(s, &\|_\| b.clone())` | y | 3/3 | `traversal_set`, `traversal_set_on_composed_traversal`, `exhaustive_u8_traversal_laws` |
+| **M7** | `Iso::to_setter` modify always panics | y — `Setter::from_parts(Arc::new(move \|s: S, f: …\| { (bwd)(f((fwd)(&s))) }))` | y | 3/3 | `iso_to_setter` |
+| **M8** | `Lens` fixture setter clamps `1001 → 1000` (calls `.min(1000)`) | y — `person_age_lens` setter | y | 3/3 | `law_get_put_age`, `law_put_get_age`, `composed_law_get_put`, `composed_law_put_get` |
+| **M9** | `Lens` fixture setter stores `age % 1000` | y — `person_age_lens` setter | y | 3/3 | `law_get_put_age`, `law_put_get_age`, `composed_law_get_put`, `composed_law_put_get` |
+| **M10′** | `Getter::then` replaces the outer getter with `A::default()` (**`A: Default` added**; substitutes for the ill-typed literal of §7) | y — `get: Arc::new(move \|s: &S\| (inner_get)(&(outer_get)(s)))` | y | 3/3 | `getter_composition`, `getter_three_deep_composition`, `getter_then_accepts_lens_to_getter_inner`, `getter_then_composes_in_order`, `getter_then_identity_is_neutral`, `law_teeth::then_dropping_the_outer_getter_is_caught` |
+| **M11′** | `Setter::then` drops the callback and feeds `Y::default()` to the inner modify (**`Y: Default` added**; "applies only the outer modify") | y — `modify: Arc::new(move \|s: S, f: …\|` body | y | 3/3 | `setter_then_setter_two_deep`, `setter_then_setter_three_deep`, `setter_then_accepts_lens_to_setter`, `law_setter_identity_composed` |
+| **M12′** | `Prism::then` builder **drops the inner build**, applying only the outer build to `B::default()` (**`B: Default` added**) | y — `build: Arc::new(move \|b: Y\| (outer_build)((inner_build)(b)))` | y | 3/3 | `prism_then_prism_two_deep`, `prism_then_prism_three_deep`, `prism_then_accepts_iso_inner` |
+| **M13′** | `Iso::then` forward **drops the inner forward**, returning `X::default()` (**`X: Default` added**) | y — `forward: Arc::new(move \|s: &S\| (inner_forward)(&(outer_forward)(s)))` | y | 3/3 | `iso_then_iso_two_deep`, `iso_then_iso_three_deep` |
+| **M14-literal** | `Iso::to_prism` matcher always `Err(s)` | y | **n** | — | **not a result** — `E0308 expected type parameter 'T', found type parameter 'S'` (§7) |
+| **M14′** | `Iso::to_prism` **builder drops the focus**, returning `backward(B::default())` (**`B: 'static + Default, T: 'static` added**) | y — `Prism::from_parts(Arc::new(move \|s: S\| Ok((fwd)(&s))), iso.backward)` | y | 3/3 | `iso_to_prism_review_preview`, `iso_to_prism_matches_everything`, `iso_to_prism_over_matches_lens`, `prism_then_accepts_iso_inner` |
+| **M15** | `Traversal::then` `get_all` enumerates the outer foci **reversed** (swapped order) | y — `get_all: Arc::new(move \|s: &S\| {` body | y | 3/3 | `traversal_composition`, `traversal_three_deep_composition`, `traversal_then_accepts_lens_inner`, `traversal_then_accepts_prism_inner`, `coherence_nested_traversals` |
+| **C1** (control) | age fixture getter is `age.wrapping_add(1)` | y | y | 3/3 | `law_get_put_age`, `law_put_get_age`, `lens_over`, `lens_transform_fnp`, `composed_over`, `composed_law_get_put`, `composed_law_put_get` |
+| **C2** (control) | `Traversal::then` drops the inner enumeration (`.take(0)` in `get_all`) | y | y | 3/3 | `traversal_composition`, `traversal_three_deep_composition`, `traversal_then_accepts_lens_inner`, `traversal_then_accepts_prism_inner`, `coherence_nested_traversals`, `coherence_affine_composites`, `cross_family_lens_to_traversal_then_prism` |
+
+**Survivors: none.** M8/M9 — the r1 `age-fixture-clamp-1001` /
+`age-fixture-mod-1000` class — are killed by the full-range `u32` lens laws (the
+pre-unit fixture generated `0..1000`, so neither boundary was reachable).
+
+Mutant-specific test-support edits (all inside `#[cfg(test)]`, none in shipped
+code): M10′ adds `Default` to the test-only `Point`/`Line`/`Page`; M11′ adds it
+to `Inner`/`Middle`; M12′ adds it to the test-only `Leaf`/`Middle` enums (with
+`#[default] Nil`).
+
+---
+
+## 7. Mutants that are ill-typed as written (with rustc's words)
+
+**M14 (`Iso::to_prism` matcher always `Err`)** — `From<Iso<S,T,A,B>> for Prism<S,T,A,B>`
+has no `T`-valued term, so "never matches" cannot be written for `T ≠ S`:
+
+```
+error[E0308]: mismatched types
+   --> karpal-optics/src/iso.rs:273:52
+273 |         Prism::from_parts(Arc::new(move |s: S| Err(s)), iso.backward)
+    |                                                --- ^ expected type parameter `T`, found type parameter `S`
+```
+
+Substitute **M14′** (§6) — the same *observable*: the prism's construction path
+stops using the focus it was given. Killed by the `to_prism` law tests.
+
+**M10, M12, M13 as literally stated are also ill-typed**, for one reason: the
+term being removed is the *only* term of the needed output type.
+
+* M10 `Getter::then` → `|s| inner_get(s)`: `inner_get: &A -> B`, so this is
+  `&S -> B` only if `S = A`.
+* M12 `Prism::then`'s builder applying only the outer build: `outer_build: B -> T`
+  and the closure receives `Y` — there is no `Y -> B` coercion except the inner
+  builder that the mutation removes.
+* M13 `Iso::then`'s forward applying only the outer forward: `outer_forward`
+  yields `A`, the closure must yield `X`.
+
+The substitutes in §6 add the one bound (`A: Default`, `Y: Default`,
+`B: Default`, `X: Default`) that supplies the missing term, and each is killed.
+
+---
+
+## 8. Defects this unit found (for the next unit / the reviewer)
+
+### 8.1 P1 — `Fold::fold_map`'s documented law is false for non-commutative monoids
+
+`fold.rs` states: "`fold_map` … is a monoid morphism in the mapped function:
+`fold_map(&s, |a| f(a).combine(g(a))) == fold_map(&s, f).combine(fold_map(&s, g))`
+for a lawful `Monoid`." With `String` (a lawful `Monoid`) over `[1, 2]`,
+`f = |x| format!("<{x}>")`, `g = |x| format!("[{x}]")`:
+
+* LHS `= "<1>[1]<2>[2]"` (per-focus interleaving),
+* RHS `= "<1><2>[1][2]"` (all `f`s, then all `g`s).
+
+They are equal only for a **commutative** monoid. The law needs the caveat, or
+the structure-level statement
+`fold_map(s ++ t, f) == fold_map(s, f) ++ fold_map(t, f)`.
+Enforced by `fold_map_morphism_needs_a_commutative_monoid`; the property tests
+instantiate the equation on `i32` (additive, commutative) only. **No doc comment
+was changed** (out of scope for this unit) — reported for a docs unit.
+
+### 8.2 The three capturing fixtures were unlawful, and only behaviour-tested
+
+Fixed here (§2.1). The generalisable lesson: a "captures run-time data" fixture
+must be instantiated as a *family* parameterised by the captured value, and the
+family must be law-tested at both ends — which is what the three replacements
+now do.
+
+### 8.3 `f64` fixtures cannot instantiate an equality law
+
+F13's `i32 ↔ f64` "isos" and the `Shape::Circle(f64)` law tests illustrate it:
+`review(3.14) == 3` and `review(get(0.1)) != 0.1` are arithmetic facts, not
+bugs. All law-asserting fixtures now use exact types (`i64`, `u8`, `i32`,
+`char`); `f64` survives only in behaviour tests.
+
+---
+
+## 9. Gates (unit 2)
+
+| Gate | Result |
+|---|---|
+| `cargo fmt --all --check` | clean |
+| `cargo clippy -p karpal-optics --all-targets --all-features -- -D warnings` | 0 errors |
+| `cargo test -p karpal-optics` | **213** passed (175 lib + 16 book guard + 22 doctests), 0 failed, 6 ignored (the probes) |
+| `cargo test -p karpal-optics --doc` | 22 passed |
+| `PROPTEST_CASES=4096 cargo test -p karpal-optics` | 213 passed (0.43 s lib) |
+| `cargo test -p karpal-std` | 9 passed |
+| `cargo test --workspace` | 1585 passed, 0 failed |
+| `cargo test -p karpal-discovery --features lonis` | 150 passed |
+| `proptest-regressions/` | none present (cleared between runs) |
+
+---
+
+## 10. Orchestrator verification of unit 2 (2026-12-10) — independent mutants, and the Fold law corrected
+
+Not adopted from the report: re-measured. Non-test code byte-identical to `HEAD` in all eight files; the guard, `src/lib.rs` and `book-examples.md` untouched; the unlawful fixtures gone; every gate in §9 re-run and green.
+
+### 10.1 Eight mutants chosen by the orchestrator, none from §6
+
+The §6 table covers `Fold::then`, `fold_map`, and the `to_fold`/`to_traversal` of `Iso` and `Prism`. It does not cover the `to_fold` of `Lens` and `Getter`, the three derived `Fold` queries, `length`, or a silent truncation of a traversal. Detached worktree at `HEAD` + unit 2's test modules; exact replace with `count == 1`; `cargo test -p karpal-optics --lib`.
+
+| id | Mutation | compiles | failed | killed by (first) |
+|---|---|---|---|---|
+| N1 | `From<Lens> for Fold` enumerates nothing | y | 1 | `fold_from_lens` |
+| N2 | `From<Getter> for Fold` enumerates nothing | y | 3 | `fold_from_getter`, `getter_to_fold`, … |
+| N3 | `Fold::any` = "non-empty" | y | 2 | `fold_any`, `fold_any_all_find_on_composed_folds` |
+| N4 | `Fold::all` = `true` | y | 2 | `fold_all`, … |
+| N5 | `Fold::find` = first element | y | 3 | `fold_find`, … |
+| N6 | `Traversal::get_all` drops the last focus (empty stays empty) | y | 18 | — |
+| N7 | `Fold::length` = `len − 1` | y | 5 | `fold_length`, … |
+| N8 | `Fold::fold_map` skips the first focus | y | 11 | `law_fold_map_is_the_left_fold_of_get_all` ×7, … |
+| N9 | `Fold::fold_map` combines right-to-left | y | 8 | `law_fold_map_is_the_left_fold_of_get_all` ×5, … |
+
+**No survivor.** N1 is killed by a single test — thin, but alive. N9's two passing enumeration-law instances are the single-focus edges (`Lens`, `Prism`), which cannot see order; the five multi-focus instances do.
+
+Not results, recorded so nobody re-runs them: `fold_map … .combine(R::empty())` is an **equivalent mutant** (`x ⊕ e == x` for a lawful monoid) — unkillable, rightly. Two mutants of mine were no-ops by construction (`.chain(None)`, `.take(usize::MAX)`); they say nothing about the tests.
+
+### 10.2 The Fold law — §8.1 was right, and the first correction was wrong too
+
+§8.1 is confirmed: the `Laws` block of `fold.rs` (and both books, verbatim) stated `fold_map(&s, |a| f(a).combine(g(a))) == fold_map(&s, f).combine(fold_map(&s, g))` **unconditionally**, which is false for every non-commutative monoid (with foci `[1, 2]`, `f = [e, x]`, `g = [y, e]`: left `y·x`, right `x·y`). Provenance: the equation was prescribed verbatim in the unit-1 **plan** (`2026-12-10-audit-optics-unit1-uniform-optics.md:259–260`), copied by unit 1 into `fold.rs` (`b9d3de7`), copied by unit 4 into both books (`500c063`). A third instance of one failure mode in this crate — the orchestrator's plan prose becoming a false law statement.
+
+The orchestrator's first repair replaced it with the unconditional **homomorphism** law, `h(fold_map(&s, f)) == fold_map(&s, |a| h(f(a)))`, and added three tests for it. Mutation then showed those tests have **no teeth**: N8 and N9 leave all three passing (0/3). That is not a test bug — *any* implementation that folds `f` over *some* list in *some* positional pattern respects every monoid homomorphism. No type-correct generic mutant can violate the homomorphism law; it is a true statement with the role of a *necessary condition*, not a testable law.
+
+The law with content is the one the old sentence's word "its" was silently carrying: **`fold_map` folds exactly `get_all`'s enumeration, from the left.** In the `Vec<A>` monoid — the free monoid on the foci, whose concatenation is not commutative — that is one equation, `fold_map(&s, |a| vec![a]) == get_all(&s)`, and it pins the foci *and* the order at once. Nothing asserted it as a law before (one example, `"123"`, pinned one instance). It is now:
+
+- stated as law 1 in `fold.rs`, EN and JA (the homomorphism fact is law 2, labelled as what transfers law 1 from `Vec<A>` to every `R`; the pointwise split is a corollary with its commutativity hypothesis, and the counterexample follows it);
+- asserted on **seven instances** — direct, nested, two-deep, three-deep, through the `Lens`, `Prism` and `Traversal` edges — and it kills N8 (7/7) and N9 (5/7);
+- still asserted in its homomorphism form by three tests on non-commutative monoids (`String`, `Vec<char>`), kept because the written equation must be instantiated, and recorded here as having no positional teeth.
+
+A `Fold` holds one callback, so law 1 cannot be violated by a *user-constructed* fold — only by the implementation of `fold_map`. Its tooth is mutation, which is what N8/N9 are.
+
+### 10.3 Gates after unit 2 + §10.2 (orchestrator's tree)
+
+| Gate | Result |
+|---|---|
+| `cargo fmt --all --check` | clean |
+| clippy `-D warnings` (karpal-optics, karpal-std) | 0 |
+| rustdoc `-D warnings -D missing-docs` | 0 |
+| `cargo test -p karpal-optics` | **223** (185 lib + 16 guard + 22 doctests; unit 2 delivered 213) |
+| `PROPTEST_CASES=4096` lib | 185 |
+| `cargo test --workspace` | **1,595** |
+| `cargo test -p karpal-discovery --features lonis` | 150 |
+| mdBook EN + JA | exit 0 |
+| book law block = code law block | 32/32 equations present in each language |

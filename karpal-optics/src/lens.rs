@@ -310,7 +310,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::iso::Iso;
+    use crate::iso::{Iso, SimpleIso};
     use crate::prism::Prism;
     use karpal_profunctor::FnP;
     use proptest::prelude::*;
@@ -358,8 +358,7 @@ mod tests {
         assert_eq!(updated.name, "Alice");
     }
 
-    // Lens laws
-    // GetPut: set(s, get(s)) == s
+    // Lens laws (unit instances; the properties are below)
     #[test]
     fn law_get_put() {
         let lens = person_name_lens();
@@ -368,7 +367,6 @@ mod tests {
         assert_eq!(result, p);
     }
 
-    // PutGet: get(set(s, b)) == b
     #[test]
     fn law_put_get() {
         let lens = person_name_lens();
@@ -376,7 +374,6 @@ mod tests {
         assert_eq!(lens.get(&result), "Bob");
     }
 
-    // PutPut: set(set(s, b1), b2) == set(s, b2)
     #[test]
     fn law_put_put() {
         let lens = person_name_lens();
@@ -410,24 +407,47 @@ mod tests {
         assert_eq!(result.age, 30);
     }
 
-    // --- Capturing lens ---
+    // --- Capturing lens (unit 1's `index_lens` was not a lens: `v[index]`
+    // panics out of range, so the getter was not total. A field lens chosen at
+    // run time is total for both choices and still captures run-time data.) ---
 
-    fn index_lens(index: usize) -> SimpleLens<Vec<i32>, i32> {
+    #[derive(Debug, Clone, PartialEq)]
+    struct Pair {
+        a: i32,
+        b: i32,
+    }
+
+    fn chosen_field_lens(first: bool) -> SimpleLens<Pair, i32> {
         Lens::new(
-            move |v: &Vec<i32>| v[index],
-            move |mut v: Vec<i32>, b: i32| {
-                v[index] = b;
-                v
+            move |p: &Pair| if first { p.a } else { p.b },
+            move |mut p: Pair, x: i32| {
+                if first {
+                    p.a = x;
+                } else {
+                    p.b = x;
+                }
+                p
             },
         )
     }
 
     #[test]
     fn lens_captures_runtime_data() {
-        let second = index_lens(1);
-        assert_eq!(second.get(&vec![1, 2, 3]), 2);
-        assert_eq!(second.set(vec![1, 2, 3], 9), vec![1, 9, 3]);
-        assert_eq!(second.over(vec![1, 2, 3], |x| x * 10), vec![1, 20, 3]);
+        let first = chosen_field_lens(true);
+        assert_eq!(first.get(&Pair { a: 1, b: 2 }), 1);
+        assert_eq!(first.set(Pair { a: 1, b: 2 }, 9), Pair { a: 9, b: 2 });
+        assert_eq!(
+            first.over(Pair { a: 1, b: 2 }, |x| x * 10),
+            Pair { a: 10, b: 2 }
+        );
+
+        let second = chosen_field_lens(false);
+        assert_eq!(second.get(&Pair { a: 1, b: 2 }), 2);
+        assert_eq!(second.set(Pair { a: 1, b: 2 }, 9), Pair { a: 1, b: 9 });
+        assert_eq!(
+            second.over(Pair { a: 1, b: 2 }, |x| x * 10),
+            Pair { a: 1, b: 20 }
+        );
     }
 
     // --- Composition tests ---
@@ -469,7 +489,6 @@ mod tests {
         }
     }
 
-    // Two-deep composition: Company → ceo → name
     #[test]
     fn composed_get() {
         let lens = company_ceo_lens().then(person_name_lens());
@@ -492,8 +511,6 @@ mod tests {
         assert_eq!(updated.ceo.age, 31);
         assert_eq!(updated.ceo.name, "Alice");
     }
-
-    // Three-deep: use a PersonWithAddr for a longer chain.
 
     #[derive(Debug, Clone, PartialEq)]
     struct PersonWithAddr {
@@ -575,19 +592,21 @@ mod tests {
         assert_eq!(updated_left, updated_right);
     }
 
+    /// Exact: `String ↔ Vec<char>` (the previous inner "iso" here was
+    /// `string_bytes_iso`, which unwraps in the backward direction).
+    fn chars_iso() -> SimpleIso<String, Vec<char>> {
+        Iso::new(
+            |s: &String| s.chars().collect(),
+            |v: Vec<char>| v.into_iter().collect(),
+        )
+    }
+
     #[test]
     fn lens_then_accepts_iso_inner() {
-        fn string_bytes_iso() -> crate::iso::SimpleIso<String, Vec<u8>> {
-            Iso::new(
-                |s: &String| s.clone().into_bytes(),
-                |b: Vec<u8>| String::from_utf8(b).unwrap(),
-            )
-        }
-
-        let lens = person_name_lens().then(string_bytes_iso());
-        assert_eq!(lens.get(&sample_person()), b"Alice".to_vec());
+        let lens = person_name_lens().then(chars_iso());
+        assert_eq!(lens.get(&sample_person()), vec!['A', 'l', 'i', 'c', 'e']);
         assert_eq!(
-            lens.set(sample_person(), b"Bob".to_vec()),
+            lens.set(sample_person(), vec!['B', 'o', 'b']),
             Person {
                 name: "Bob".to_string(),
                 age: 30,
@@ -645,42 +664,111 @@ mod tests {
         );
     }
 
-    // Composed lens law tests (proptest)
-    // Testing company_ceo().then(person_age()) since age is easy to generate.
+    // --- Laws as properties, over the full `u32` range (F12/r1: the previous
+    // `0u32..1000` generators never probed a boundary, which is how a setter
+    // clamping 1001 → 1000 and one storing `age % 1000` survived) ---
 
     proptest! {
-        // GetPut: set(s, get(s)) == s
         #[test]
-        fn composed_law_get_put(name in "[a-z]{1,8}", co_name in "[a-z]{1,8}", age in 0u32..1000) {
+        fn law_get_put_name(name in "[a-z]{0,12}", age in any::<u32>()) {
+            let lens = person_name_lens();
+            let p = Person { name, age };
+            prop_assert_eq!(lens.set(p.clone(), lens.get(&p)), p);
+        }
+
+        #[test]
+        fn law_put_get_name(name in "[a-z]{0,12}", age in any::<u32>(), b in "[a-z]{0,12}") {
+            let lens = person_name_lens();
+            let p = Person { name, age };
+            prop_assert_eq!(lens.get(&lens.set(p, b.clone())), b);
+        }
+
+        #[test]
+        fn law_put_put_name(
+            name in "[a-z]{0,12}",
+            age in any::<u32>(),
+            b1 in "[a-z]{0,12}",
+            b2 in "[a-z]{0,12}",
+        ) {
+            let lens = person_name_lens();
+            let p = Person { name, age };
+            prop_assert_eq!(lens.set(lens.set(p.clone(), b1), b2.clone()), lens.set(p, b2));
+        }
+
+        #[test]
+        fn law_get_put_age(name in "[a-z]{0,12}", age in any::<u32>()) {
+            let lens = person_age_lens();
+            let p = Person { name, age };
+            prop_assert_eq!(lens.set(p.clone(), lens.get(&p)), p);
+        }
+
+        #[test]
+        fn law_put_get_age(name in "[a-z]{0,12}", age in any::<u32>(), b in any::<u32>()) {
+            let lens = person_age_lens();
+            let p = Person { name, age };
+            prop_assert_eq!(lens.get(&lens.set(p, b)), b);
+        }
+
+        #[test]
+        fn law_put_put_age(
+            name in "[a-z]{0,12}",
+            age in any::<u32>(),
+            b1 in any::<u32>(),
+            b2 in any::<u32>(),
+        ) {
+            let lens = person_age_lens();
+            let p = Person { name, age };
+            prop_assert_eq!(lens.set(lens.set(p.clone(), b1), b2), lens.set(p, b2));
+        }
+
+        // A second, distinct lawful instance: the run-time-chosen field lens.
+        #[test]
+        fn capturing_lens_satisfies_the_laws(
+            first in any::<bool>(),
+            a in any::<i32>(),
+            b in any::<i32>(),
+            x in any::<i32>(),
+            y in any::<i32>(),
+        ) {
+            let lens = chosen_field_lens(first);
+            let s = Pair { a, b };
+            prop_assert_eq!(lens.set(s.clone(), lens.get(&s)), s.clone()); // GetPut
+            prop_assert_eq!(lens.get(&lens.set(s.clone(), x)), x); // PutGet
+            prop_assert_eq!(lens.set(lens.set(s.clone(), x), y), lens.set(s, y)); // PutPut
+        }
+
+        // Composed lens laws, full `u32` range.
+        #[test]
+        fn composed_law_get_put(name in "[a-z]{0,12}", co_name in "[a-z]{0,12}", age in any::<u32>()) {
             let lens = company_ceo_lens().then(person_age_lens());
-            let c = Company {
-                name: co_name,
-                ceo: Person { name, age },
-            };
+            let c = Company { name: co_name, ceo: Person { name, age } };
             let result = lens.set(c.clone(), lens.get(&c));
             prop_assert_eq!(result, c);
         }
 
-        // PutGet: get(set(s, b)) == b
         #[test]
-        fn composed_law_put_get(name in "[a-z]{1,8}", co_name in "[a-z]{1,8}", age in 0u32..1000, new_age in 0u32..1000) {
+        fn composed_law_put_get(
+            name in "[a-z]{0,12}",
+            co_name in "[a-z]{0,12}",
+            age in any::<u32>(),
+            new_age in any::<u32>(),
+        ) {
             let lens = company_ceo_lens().then(person_age_lens());
-            let c = Company {
-                name: co_name,
-                ceo: Person { name, age },
-            };
+            let c = Company { name: co_name, ceo: Person { name, age } };
             let result = lens.set(c, new_age);
             prop_assert_eq!(lens.get(&result), new_age);
         }
 
-        // PutPut: set(set(s, b1), b2) == set(s, b2)
         #[test]
-        fn composed_law_put_put(name in "[a-z]{1,8}", co_name in "[a-z]{1,8}", age in 0u32..1000, b1 in 0u32..1000, b2 in 0u32..1000) {
+        fn composed_law_put_put(
+            name in "[a-z]{0,12}",
+            co_name in "[a-z]{0,12}",
+            age in any::<u32>(),
+            b1 in any::<u32>(),
+            b2 in any::<u32>(),
+        ) {
             let lens = company_ceo_lens().then(person_age_lens());
-            let c = Company {
-                name: co_name,
-                ceo: Person { name, age },
-            };
+            let c = Company { name: co_name, ceo: Person { name, age } };
             let left = lens.set(lens.set(c.clone(), b1), b2);
             let right = lens.set(c, b2);
             prop_assert_eq!(left, right);
@@ -701,5 +789,284 @@ mod tests {
         let via_profunctor = transform_fn(c.clone());
         let via_composed = composed.over(c, |age| age + 1);
         assert_eq!(via_profunctor, via_composed);
+    }
+
+    // --- Exhaustive corner enumeration for a lens over the full `u8` domain ---
+
+    #[derive(Debug, Clone, PartialEq)]
+    struct BytePair {
+        first: u8,
+        second: u8,
+    }
+
+    fn first_byte_lens() -> SimpleLens<BytePair, u8> {
+        Lens::new(|p: &BytePair| p.first, |p, first| BytePair { first, ..p })
+    }
+
+    /// GetPut over all 65 536 sources; PutGet over all 65 536 sources × all 256
+    /// replacements (16.7M); PutPut over 256 sources × all 256 first writes ×
+    /// all 256 second writes (16.7M).
+    #[test]
+    fn exhaustive_u8_lens_laws() {
+        let lens = first_byte_lens();
+
+        for first in 0..=255u8 {
+            for second in 0..=255u8 {
+                let s = BytePair { first, second };
+                assert_eq!(lens.set(s.clone(), lens.get(&s)), s, "getput at {s:?}");
+            }
+        }
+
+        for first in 0..=255u8 {
+            for second in 0..=255u8 {
+                let s = BytePair { first, second };
+                for b in 0..=255u8 {
+                    assert_eq!(
+                        lens.get(&lens.set(s.clone(), b)),
+                        b,
+                        "putget at {s:?} with {b}"
+                    );
+                }
+            }
+        }
+
+        for first in 0..=255u8 {
+            let s = BytePair { first, second: 0 };
+            for b1 in 0..=255u8 {
+                for b2 in 0..=255u8 {
+                    assert_eq!(
+                        lens.set(lens.set(s.clone(), b1), b2),
+                        lens.set(s.clone(), b2),
+                        "putput at {s:?} with {b1} then {b2}"
+                    );
+                }
+            }
+        }
+    }
+
+    // --- Teeth: one violator per lens law ---
+
+    mod law_teeth {
+        use super::*;
+
+        #[derive(Debug, Clone, PartialEq)]
+        struct Hidden {
+            a: i32,
+            hidden: i32,
+        }
+
+        /// GetPut-only: the setter zeroes a field the getter does not read.
+        fn get_put_only_violator() -> SimpleLens<Hidden, i32> {
+            Lens::new(|h: &Hidden| h.a, |_h, a| Hidden { a, hidden: 0 })
+        }
+
+        #[test]
+        fn get_put_violator_is_caught() {
+            let lens = get_put_only_violator();
+            let s = Hidden { a: 1, hidden: 7 };
+            // Law 1 fails ...
+            assert_ne!(lens.set(s.clone(), lens.get(&s)), s);
+            // ... while laws 2 and 3 hold.
+            assert_eq!(lens.get(&lens.set(s.clone(), 5)), 5);
+            assert_eq!(lens.set(lens.set(s.clone(), 5), 9), lens.set(s, 9));
+        }
+
+        /// PutGet-only: a clamping setter. GetPut holds inside the clamp and
+        /// PutPut holds because clamping is idempotent.
+        fn put_get_only_violator() -> SimpleLens<Hidden, i32> {
+            Lens::new(
+                |h: &Hidden| h.a,
+                |h: Hidden, a: i32| Hidden {
+                    a: a.clamp(-100, 100),
+                    ..h
+                },
+            )
+        }
+
+        #[test]
+        fn put_get_violator_is_caught() {
+            let lens = put_get_only_violator();
+            let s = Hidden { a: 1, hidden: 7 };
+            // Law 2 fails at the boundary ...
+            assert_ne!(lens.get(&lens.set(s.clone(), 101)), 101);
+            // ... while law 1 holds ...
+            assert_eq!(lens.set(s.clone(), lens.get(&s)), s);
+            // ... and law 3 holds:
+            for b1 in [-101, -100, 0, 100, 101] {
+                for b2 in [-101, -100, 0, 100, 101] {
+                    let p = Hidden { a: 3, hidden: 4 };
+                    assert_eq!(lens.set(lens.set(p.clone(), b1), b2), lens.set(p, b2));
+                }
+            }
+        }
+
+        #[derive(Debug, Clone, PartialEq)]
+        struct Counted {
+            a: i32,
+            changes: u32,
+        }
+
+        /// PutPut-only: the setter counts *changes* to the focus. GetPut holds
+        /// (an unchanged focus leaves the counter alone) and PutGet holds, but
+        /// two writes do not collapse into one.
+        fn put_put_only_violator() -> SimpleLens<Counted, i32> {
+            Lens::new(
+                |c: &Counted| c.a,
+                |c, a| Counted {
+                    a,
+                    changes: if a == c.a { c.changes } else { c.changes + 1 },
+                },
+            )
+        }
+
+        #[test]
+        fn put_put_violator_is_caught() {
+            let lens = put_put_only_violator();
+            let s = Counted { a: 0, changes: 0 };
+            // Law 3 fails: two writes leave the counter at 2, one write at 1.
+            assert_ne!(lens.set(lens.set(s.clone(), 1), 2), lens.set(s.clone(), 2));
+            assert_eq!(
+                lens.set(lens.set(s.clone(), 1), 2),
+                Counted { a: 2, changes: 2 }
+            );
+            assert_eq!(lens.set(s.clone(), 2), Counted { a: 2, changes: 1 });
+            // Laws 1 and 2 hold.
+            assert_eq!(lens.set(s.clone(), lens.get(&s)), s);
+            for x in [-1, 0, 1] {
+                assert_eq!(lens.get(&lens.set(s.clone(), x)), x);
+            }
+        }
+    }
+
+    // --- Assertion-rate probe (F12) ---
+
+    /// Measurement probe, not a gate. Every rate must be ≥ 99%.
+    #[test]
+    #[ignore = "measurement probe; run with --ignored --nocapture"]
+    fn law_assertion_rate_report() {
+        use proptest::test_runner::{Config, TestRunner};
+        use std::cell::Cell;
+
+        fn probe<S: Strategy, F>(name: &'static str, strategy: S, law: F)
+        where
+            F: Fn(S::Value) -> bool,
+        {
+            let cases = Cell::new(0u32);
+            let asserted = Cell::new(0u32);
+            let mut runner = TestRunner::new(Config {
+                cases: 4096,
+                ..Config::default()
+            });
+            let _ = runner.run(&strategy, |v| {
+                cases.set(cases.get() + 1);
+                let _held = law(v);
+                asserted.set(asserted.get() + 1);
+                Ok(())
+            });
+            let rate = 100.0 * f64::from(asserted.get()) / f64::from(cases.get());
+            println!(
+                "{name}: {}/{} asserted = {rate:.1}%",
+                asserted.get(),
+                cases.get()
+            );
+        }
+
+        probe(
+            "law_get_put_name",
+            ("[a-z]{0,12}", any::<u32>()),
+            |(name, age): (String, u32)| {
+                let lens = person_name_lens();
+                let p = Person { name, age };
+                lens.set(p.clone(), lens.get(&p)) == p
+            },
+        );
+        probe(
+            "law_put_get_age",
+            ("[a-z]{0,12}", any::<u32>(), any::<u32>()),
+            |(name, age, b): (String, u32, u32)| {
+                let lens = person_age_lens();
+                lens.get(&lens.set(Person { name, age }, b)) == b
+            },
+        );
+        probe(
+            "law_put_put_age",
+            ("[a-z]{0,12}", any::<u32>(), any::<u32>(), any::<u32>()),
+            |(name, age, b1, b2): (String, u32, u32, u32)| {
+                let lens = person_age_lens();
+                let p = Person { name, age };
+                lens.set(lens.set(p.clone(), b1), b2) == lens.set(p, b2)
+            },
+        );
+        probe(
+            "capturing_lens_satisfies_the_laws",
+            (any::<bool>(), any::<i32>(), any::<i32>(), any::<i32>()),
+            |(first, a, b, x): (bool, i32, i32, i32)| {
+                let lens = chosen_field_lens(first);
+                let s = Pair { a, b };
+                lens.set(s.clone(), lens.get(&s)) == s && lens.get(&lens.set(s, x)) == x
+            },
+        );
+        probe(
+            "law_put_get_name",
+            ("[a-z]{0,12}", any::<u32>(), "[a-z]{0,12}"),
+            |(name, age, b): (String, u32, String)| {
+                let lens = person_name_lens();
+                lens.get(&lens.set(Person { name, age }, b.clone())) == b
+            },
+        );
+        probe(
+            "law_put_put_name",
+            ("[a-z]{0,12}", any::<u32>(), "[a-z]{0,12}", "[a-z]{0,12}"),
+            |(name, age, b1, b2): (String, u32, String, String)| {
+                let lens = person_name_lens();
+                let p = Person { name, age };
+                lens.set(lens.set(p.clone(), b1), b2.clone()) == lens.set(p, b2)
+            },
+        );
+        probe(
+            "law_get_put_age",
+            ("[a-z]{0,12}", any::<u32>()),
+            |(name, age): (String, u32)| {
+                let lens = person_age_lens();
+                let p = Person { name, age };
+                lens.set(p.clone(), lens.get(&p)) == p
+            },
+        );
+        probe(
+            "composed_law_get_put",
+            ("[a-z]{0,12}", any::<u32>()),
+            |(name, age): (String, u32)| {
+                let lens = company_ceo_lens().then(person_age_lens());
+                let c = Company {
+                    name: "co".to_string(),
+                    ceo: Person { name, age },
+                };
+                lens.set(c.clone(), lens.get(&c)) == c
+            },
+        );
+        probe(
+            "composed_law_put_get",
+            ("[a-z]{0,12}", any::<u32>(), any::<u32>()),
+            |(name, age, b): (String, u32, u32)| {
+                let lens = company_ceo_lens().then(person_age_lens());
+                let c = Company {
+                    name: "co".to_string(),
+                    ceo: Person { name, age },
+                };
+                lens.get(&lens.set(c, b)) == b
+            },
+        );
+        probe(
+            "composed_law_put_put",
+            ("[a-z]{0,12}", any::<u32>(), any::<u32>(), any::<u32>()),
+            |(name, age, b1, b2): (String, u32, u32, u32)| {
+                let lens = company_ceo_lens().then(person_age_lens());
+                let c = Company {
+                    name: "co".to_string(),
+                    ceo: Person { name, age },
+                };
+                lens.set(lens.set(c.clone(), b1), b2) == lens.set(c, b2)
+            },
+        );
     }
 }

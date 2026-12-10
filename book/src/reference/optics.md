@@ -568,7 +568,18 @@ impl<S, A> Fold<S, A> {
 
 #### Laws
 
-`get_all` is a pure, total, ordered, finite enumeration; `fold_map` is its left monoidal fold, hence a monoid morphism in the mapped function: `fold_map(&s, |a| f(a).combine(g(a))) == fold_map(&s, f).combine(fold_map(&s, g))` for a lawful `Monoid`. `any`, `all`, `find` and `length` are derived from `get_all`.
+`get_all` is a pure, total, ordered, finite enumeration, and `fold_map` folds exactly that enumeration, from the left. Two facts say so, for every lawful `Monoid` `R`:
+
+1. **Enumeration**: `fold_map(&s, |a| vec![a]) == get_all(&s)`, in the `Vec<A>` monoid. `Vec<A>` is the free monoid on the foci and its concatenation is not commutative, so this one equation pins which foci are folded and in which order.
+2. **Homomorphism**: `fold_map` respects every monoid homomorphism `h: R → Q` (a function with `h(R::empty()) == Q::empty()` and `h(x.combine(y)) == h(x).combine(h(y))`): `h(fold_map(&s, f)) == fold_map(&s, |a| h(f(a)))`.
+
+Together they fix `fold_map` on every `f`: "fold `f` over a list" is a monoid homomorphism `Vec<A> → R`, so apply 2 to it and then 1 — `fold_map(&s, f)` is the left fold of `f` over `get_all(&s)`.
+
+If `R` is *commutative*, the fold also splits pointwise:
+
+`fold_map(&s, |a| f(a).combine(g(a))) == fold_map(&s, f).combine(fold_map(&s, g))`.
+
+Without commutativity that equation is false: for `String` with foci `[1, 2]`, `f(a) = "<a>"` and `g(a) = "[a]"`, the left side is `"<1>[1]<2>[2]"` and the right side is `"<1><2>[1][2]"`. `any`, `all`, `find` and `length` are derived from `get_all`.
 
 
 #### Example

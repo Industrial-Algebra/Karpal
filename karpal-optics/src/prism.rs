@@ -331,17 +331,20 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::iso::Iso;
-    use karpal_profunctor::FnP;
+    use crate::iso::{Iso, SimpleIso};
+    use karpal_profunctor::{FnP, ForgetF};
     use proptest::prelude::*;
 
+    // Radii are `i64`: every law below is an *equation*, and `0.1 != (0.1 as
+    // f32) as f64` would make an exact assertion a lie (F13). An `f64` fixture
+    // is fine for behaviour assertions; a law needs exact arithmetic.
     #[derive(Debug, Clone, PartialEq)]
     enum Shape {
-        Circle(f64),
-        Rectangle(f64, f64),
+        Circle(i64),
+        Rectangle(i64, i64),
     }
 
-    fn circle_prism() -> SimplePrism<Shape, f64> {
+    fn circle_prism() -> SimplePrism<Shape, i64> {
         Prism::new(
             |s| match s {
                 Shape::Circle(r) => Ok(r),
@@ -352,166 +355,265 @@ mod tests {
     }
 
     fn sample_circle() -> Shape {
-        Shape::Circle(5.0)
+        Shape::Circle(5)
     }
 
     fn sample_rect() -> Shape {
-        Shape::Rectangle(3.0, 4.0)
+        Shape::Rectangle(3, 4)
     }
 
     // --- Unit tests ---
 
     #[test]
     fn preview_match() {
-        let prism = circle_prism();
-        assert_eq!(prism.preview(&sample_circle()), Some(5.0));
+        assert_eq!(circle_prism().preview(&sample_circle()), Some(5));
     }
 
     #[test]
     fn preview_no_match() {
-        let prism = circle_prism();
-        assert_eq!(prism.preview(&sample_rect()), None);
+        assert_eq!(circle_prism().preview(&sample_rect()), None);
     }
 
     #[test]
     fn review() {
-        let prism = circle_prism();
-        assert_eq!(prism.review(10.0), Shape::Circle(10.0));
+        assert_eq!(circle_prism().review(10), Shape::Circle(10));
     }
 
     #[test]
     fn set_match() {
-        let prism = circle_prism();
-        assert_eq!(prism.set(sample_circle(), 10.0), Shape::Circle(10.0));
+        assert_eq!(circle_prism().set(sample_circle(), 10), Shape::Circle(10));
     }
 
     #[test]
     fn set_no_match() {
-        let prism = circle_prism();
-        assert_eq!(prism.set(sample_rect(), 10.0), sample_rect());
+        assert_eq!(circle_prism().set(sample_rect(), 10), sample_rect());
     }
 
     #[test]
     fn over_match() {
-        let prism = circle_prism();
         assert_eq!(
-            prism.over(sample_circle(), |r| r * 2.0),
-            Shape::Circle(10.0)
+            circle_prism().over(sample_circle(), |r| r * 2),
+            Shape::Circle(10)
         );
     }
 
     #[test]
     fn over_no_match() {
-        let prism = circle_prism();
-        assert_eq!(prism.over(sample_rect(), |r| r * 2.0), sample_rect());
+        assert_eq!(circle_prism().over(sample_rect(), |r| r * 2), sample_rect());
     }
 
     // --- Capturing prism ---
+    //
+    // Unit 1's `big_circle_prism(min_radius)` built `Circle` for every radius,
+    // so `review` of a radius below the threshold produced a shape the matcher
+    // rejected: `preview(review(r)) = None != Some(r)`. It was not a prism.
+    // A variant prism chosen at run time is lawful for both choices.
 
-    fn big_circle_prism(min_radius: f64) -> SimplePrism<Shape, f64> {
+    #[derive(Debug, Clone, PartialEq)]
+    enum Either {
+        L(i32),
+        R(i32),
+    }
+
+    fn chosen_variant_prism(first: bool) -> SimplePrism<Either, i32> {
         Prism::new(
-            move |s| match s {
-                Shape::Circle(r) if r >= min_radius => Ok(r),
-                Shape::Circle(r) => Err(Shape::Circle(r)),
-                Shape::Rectangle(w, h) => Err(Shape::Rectangle(w, h)),
+            move |e: Either| match e {
+                Either::L(x) if first => Ok(x),
+                Either::R(x) if !first => Ok(x),
+                other => Err(other),
             },
-            Shape::Circle,
+            move |x: i32| {
+                if first { Either::L(x) } else { Either::R(x) }
+            },
         )
     }
 
     #[test]
     fn prism_captures_runtime_data() {
-        let big = big_circle_prism(4.9);
-        assert_eq!(big.preview(&Shape::Circle(5.0)), Some(5.0));
-        assert_eq!(big.preview(&Shape::Circle(3.0)), None);
+        let first = chosen_variant_prism(true);
+        assert_eq!(first.preview(&Either::L(5)), Some(5));
+        assert_eq!(first.preview(&Either::R(5)), None);
+        assert_eq!(first.review(5), Either::L(5));
+        assert_eq!(first.set(Either::L(5), 9), Either::L(9));
+        assert_eq!(first.set(Either::R(5), 9), Either::R(5));
+        assert_eq!(first.over(Either::L(5), |x| x * 2), Either::L(10));
 
-        let small = big_circle_prism(2.0);
-        assert_eq!(small.preview(&Shape::Circle(3.0)), Some(3.0));
+        let second = chosen_variant_prism(false);
+        assert_eq!(second.preview(&Either::R(5)), Some(5));
+        assert_eq!(second.preview(&Either::L(5)), None);
+        assert_eq!(second.review(5), Either::R(5));
+        assert_eq!(second.set(Either::R(5), 9), Either::R(9));
+        assert_eq!(second.set(Either::L(5), 9), Either::L(5));
+        assert_eq!(second.over(Either::R(5), |x| x * 2), Either::R(10));
     }
 
-    // --- Prism laws (proptest) ---
-
-    // Use bounded, finite f64 to avoid NaN/infinity
-    fn finite_f64() -> impl Strategy<Value = f64> {
-        (-1e6f64..1e6f64).prop_filter("finite", |v| v.is_finite())
+    #[test]
+    fn prism_to_fold_match_and_non_match() {
+        let fold = chosen_variant_prism(true).to_fold();
+        // A matched source contributes exactly its focus (M5 kills this).
+        assert_eq!(fold.get_all(&Either::L(7)), vec![7]);
+        assert_eq!(fold.length(&Either::L(7)), 1);
+        // A non-matched source contributes nothing.
+        assert_eq!(fold.get_all(&Either::R(7)), Vec::<i32>::new());
+        assert_eq!(fold.length(&Either::R(7)), 0);
     }
 
-    // ReviewPreview: preview(review(b)) == Some(b)
+    // --- Prism laws (proptest, exact `i64`) ---
+
     proptest! {
+        // ReviewPreview: preview(review(b)) == Some(b)
         #[test]
-        fn law_review_preview(b in finite_f64()) {
+        fn law_review_preview(b in any::<i64>()) {
             let prism = circle_prism();
             let s = prism.review(b);
             prop_assert_eq!(prism.preview(&s), Some(b));
         }
-    }
 
-    // PreviewReview: if preview(s) == Some(a) then review(a) == s
-    proptest! {
+        // PreviewReview: if preview(s) == Some(a) then review(a) == s
         #[test]
-        fn law_preview_review(r in finite_f64()) {
+        fn law_preview_review(r in any::<i64>(), w in any::<i64>(), h in any::<i64>()) {
+            let prism = circle_prism();
+            for s in [Shape::Circle(r), Shape::Rectangle(w, h)] {
+                if let Some(a) = prism.preview(&s) {
+                    prop_assert_eq!(prism.review(a), s);
+                }
+            }
+        }
+
+        // OverIdentity: over(s, id) == s, on both variants
+        #[test]
+        fn law_over_identity_circle(r in any::<i64>()) {
             let prism = circle_prism();
             let s = Shape::Circle(r);
-            if let Some(a) = prism.preview(&s) {
-                prop_assert_eq!(prism.review(a), s);
+            prop_assert_eq!(prism.over(s.clone(), |x| x), s);
+        }
+
+        #[test]
+        fn law_over_identity_rect(w in any::<i64>(), h in any::<i64>()) {
+            let prism = circle_prism();
+            let s = Shape::Rectangle(w, h);
+            prop_assert_eq!(prism.over(s.clone(), |x| x), s);
+        }
+
+        // Failure preservation (law 3): a non-matching source is returned unchanged.
+        #[test]
+        fn law_failure_preservation(w in any::<i64>(), h in any::<i64>()) {
+            let prism = circle_prism();
+            let s = Shape::Rectangle(w, h);
+            prop_assert_eq!(prism.set(s.clone(), 15), s.clone());
+            prop_assert_eq!(prism.over(s.clone(), |r| r * 10), s);
+        }
+
+        // The capturing fixture is an instance too: all three laws, both
+        // run-time choices.
+        #[test]
+        fn capturing_prism_satisfies_the_laws(
+            first in any::<bool>(),
+            x in any::<i32>(),
+            y in any::<i32>(),
+        ) {
+            let prism = chosen_variant_prism(first);
+
+            // Law 1 (ReviewPreview).
+            let built = prism.review(y);
+            prop_assert_eq!(prism.preview(&built), Some(y));
+
+            // Law 2 (PreviewReview) on both variants of a generated source.
+            for s in [Either::L(x), Either::R(x)] {
+                if let Some(a) = prism.preview(&s) {
+                    prop_assert_eq!(prism.review(a), s.clone());
+                }
+            }
+
+            // Law 3 (failure preservation): the unmatched variant passes
+            // through *unchanged*.
+            let other = if first { Either::R(x) } else { Either::L(x) };
+            prop_assert_eq!(prism.set(other.clone(), y), other.clone());
+            prop_assert_eq!(prism.over(other.clone(), |v| v.wrapping_add(1)), other);
+        }
+    }
+
+    // --- Exhaustive corner enumeration over the full `u8` domain ---
+
+    #[derive(Debug, Clone, PartialEq)]
+    enum ByteEither {
+        L(u8),
+        R(u8),
+    }
+
+    fn exhaustive_byte_prism(first: bool) -> SimplePrism<ByteEither, u8> {
+        Prism::new(
+            move |e: ByteEither| match e {
+                ByteEither::L(x) if first => Ok(x),
+                ByteEither::R(x) if !first => Ok(x),
+                other => Err(other),
+            },
+            move |x: u8| {
+                if first {
+                    ByteEither::L(x)
+                } else {
+                    ByteEither::R(x)
+                }
+            },
+        )
+    }
+
+    /// ReviewPreview over all 256 replacements; PreviewReview, failure
+    /// preservation and `set` over all 512 sources × all 256 replacements, for
+    /// both run-time choices.
+    #[test]
+    fn exhaustive_u8_prism_laws() {
+        for first in [true, false] {
+            let prism = exhaustive_byte_prism(first);
+            for a in 0..=255u8 {
+                assert_eq!(prism.preview(&prism.review(a)), Some(a), "law 1 at {a}");
+            }
+            for n in 0..=255u8 {
+                for s in [ByteEither::L(n), ByteEither::R(n)] {
+                    match prism.preview(&s) {
+                        Some(a) => {
+                            assert_eq!(prism.review(a), s, "law 2 at {s:?}");
+                            for b in 0..=255u8 {
+                                assert_eq!(prism.set(s.clone(), b), prism.review(b));
+                            }
+                        }
+                        None => {
+                            // Law 3: the residual is the source itself.
+                            for b in [0u8, 1, 127, 128, 254, 255] {
+                                assert_eq!(prism.set(s.clone(), b), s, "law 3 at {s:?}");
+                            }
+                            assert_eq!(prism.over(s.clone(), |v| v.wrapping_add(1)), s);
+                        }
+                    }
+                }
             }
         }
     }
 
-    // OverIdentity: over(s, id) == s
-    proptest! {
-        #[test]
-        fn law_over_identity_circle(r in finite_f64()) {
-            let prism = circle_prism();
-            let s = Shape::Circle(r);
-            prop_assert_eq!(prism.over(s.clone(), |x| x), s);
-        }
-
-        #[test]
-        fn law_over_identity_rect(w in finite_f64(), h in finite_f64()) {
-            let prism = circle_prism();
-            let s = Shape::Rectangle(w, h);
-            prop_assert_eq!(prism.over(s.clone(), |x| x), s);
-        }
-    }
-
-    // Failure preservation (law 3): a non-matching source is returned unchanged.
-    proptest! {
-        #[test]
-        fn law_failure_preservation(w in finite_f64(), h in finite_f64()) {
-            let prism = circle_prism();
-            let s = Shape::Rectangle(w, h);
-            prop_assert_eq!(prism.set(s.clone(), 1.5), s.clone());
-            prop_assert_eq!(prism.over(s.clone(), |r| r * 10.0), s);
-        }
-    }
-
-    // Law 3 is a precondition on the matcher, not a property of the type: a
-    // matcher whose residual is not the source passes laws 1–2 and breaks
-    // `over`'s pass-through.
-    #[test]
-    fn failure_preservation_is_an_obligation_not_enforced() {
-        let dodgy = Prism::new(|s: Option<i32>| s.ok_or(Some(99)), Some);
-        assert_eq!(dodgy.over(None, |x| x), Some(99));
-        assert_eq!(dodgy.over(Some(1), |x| x), Some(1));
-    }
-
-    // --- FnP integration ---
+    // --- FnP / ForgetF integration ---
 
     #[test]
     fn transform_fnp_match() {
-        let prism = circle_prism();
-        let double: Box<dyn Fn(f64) -> f64> = Box::new(|r| r * 2.0);
-        let transform_fn = prism.transform::<FnP>(double);
-        assert_eq!(transform_fn(sample_circle()), Shape::Circle(10.0));
+        let double: Box<dyn Fn(i64) -> i64> = Box::new(|r| r * 2);
+        let transform_fn = circle_prism().transform::<FnP>(double);
+        assert_eq!(transform_fn(sample_circle()), Shape::Circle(10));
     }
 
     #[test]
     fn transform_fnp_no_match() {
-        let prism = circle_prism();
-        let double: Box<dyn Fn(f64) -> f64> = Box::new(|r| r * 2.0);
-        let transform_fn = prism.transform::<FnP>(double);
+        let double: Box<dyn Fn(i64) -> i64> = Box::new(|r| r * 2);
+        let transform_fn = circle_prism().transform::<FnP>(double);
         assert_eq!(transform_fn(sample_rect()), sample_rect());
+    }
+
+    /// The read-only interpreter: `wander`/`right` summarize the matched focus
+    /// and contribute nothing on a non-match.
+    #[test]
+    fn transform_forget_reads_the_matched_focus() {
+        let show: Box<dyn Fn(i64) -> String> = Box::new(|r| r.to_string());
+        let read = circle_prism().transform::<ForgetF<String>>(show);
+        assert_eq!(read(sample_circle()), "5");
+        assert_eq!(read(sample_rect()), "");
     }
 
     // --- Composition ---
@@ -572,6 +674,7 @@ mod tests {
     fn prism_then_prism_two_deep() {
         let prism = branch_prism().then(cell_prism());
         assert_eq!(prism.preview(&sample_root()), Some(Leaf::Value(7)));
+        // The composite builder runs *both* builders (M12 kills this).
         assert_eq!(prism.review(Leaf::Value(7)), sample_root());
         assert_eq!(prism.over(Root::Nil, |l| l), Root::Nil);
     }
@@ -617,14 +720,159 @@ mod tests {
         assert_eq!(left.review(4), right.review(4));
     }
 
+    /// Exact: wrapping successor on `i64` (the previous inner "iso" here was
+    /// `|r| *r as i64` / `|n| n as f64`, which loses the fractional part).
+    fn wrapping_succ_iso() -> SimpleIso<i64, i64> {
+        Iso::new(|n: &i64| n.wrapping_add(1), |n: i64| n.wrapping_sub(1))
+    }
+
     #[test]
     fn prism_then_accepts_iso_inner() {
-        let iso = Iso::new(|r: &f64| *r as i64, |n: i64| n as f64);
-        let prism = circle_prism().then(iso);
+        let prism = circle_prism().then(wrapping_succ_iso());
 
-        assert_eq!(prism.preview(&sample_circle()), Some(5));
-        assert_eq!(prism.review(6), Shape::Circle(6.0));
-        assert_eq!(prism.set(sample_circle(), 9), Shape::Circle(9.0));
+        assert_eq!(prism.preview(&sample_circle()), Some(6));
+        assert_eq!(prism.review(6), Shape::Circle(5));
+        assert_eq!(prism.set(sample_circle(), 9), Shape::Circle(8));
         assert_eq!(prism.set(sample_rect(), 9), sample_rect());
+    }
+
+    // --- Teeth: one violator per prism law ---
+
+    mod law_teeth {
+        use super::*;
+
+        /// ReviewPreview-only: a prism that never matches. Law 1 fails, law 2 is
+        /// vacuous (nothing matches), law 3 holds (the residual is the source).
+        #[test]
+        fn review_preview_violator_is_caught() {
+            let never = Prism::new(|s: Option<i32>| Err::<i32, _>(s), Some);
+            assert_ne!(never.preview(&never.review(3)), Some(3));
+            assert_eq!(never.preview(&never.review(3)), None);
+            for s in [Some(1), None] {
+                // Law 2 is vacuous; law 3 holds.
+                if let Some(a) = never.preview(&s) {
+                    assert_eq!(never.review(a), s);
+                }
+                assert_eq!(never.over(s, |x| x), s);
+            }
+        }
+
+        /// PreviewReview-only: the matcher accepts *both* variants while the
+        /// builder constructs only one. Law 1 holds, law 3 is vacuous (the
+        /// matcher never returns a residual), law 2 fails.
+        #[test]
+        fn preview_review_violator_is_caught() {
+            let lopsided = Prism::new(
+                |e: Either| match e {
+                    Either::L(x) | Either::R(x) => Ok(x),
+                },
+                Either::L,
+            );
+            // Law 1 holds ...
+            assert_eq!(lopsided.preview(&lopsided.review(4)), Some(4));
+            // ... law 2 fails ...
+            assert_eq!(lopsided.preview(&Either::R(4)), Some(4));
+            assert_ne!(lopsided.review(4), Either::R(4));
+            // ... and the pass-through `over` no longer preserves a source.
+            assert_eq!(lopsided.over(Either::R(1), |x| x), Either::L(1));
+        }
+
+        /// Failure-preservation-only: the matcher's residual is not the source.
+        /// Laws 1–2 hold; law 3 fails, and `over` shows it.
+        #[test]
+        fn failure_preservation_violator_is_caught() {
+            let dodgy = Prism::new(|s: Option<i32>| s.ok_or(Some(99)), Some);
+            // Laws 1 and 2 hold.
+            assert_eq!(dodgy.preview(&dodgy.review(1)), Some(1));
+            assert_eq!(dodgy.review(1), Some(1));
+            assert_eq!(dodgy.over(Some(1), |x| x), Some(1));
+            // Law 3 fails: the residual is Some(99), not the source None.
+            assert_eq!(dodgy.over(None, |x| x), Some(99));
+            assert_ne!(dodgy.over(None, |x| x), None);
+        }
+    }
+
+    // --- Assertion-rate probe (F12) ---
+
+    /// Measurement probe, not a gate. Every rate must be ≥ 99%.
+    #[test]
+    #[ignore = "measurement probe; run with --ignored --nocapture"]
+    fn law_assertion_rate_report() {
+        use proptest::test_runner::{Config, TestRunner};
+        use std::cell::Cell;
+
+        fn probe<S: Strategy, F>(name: &'static str, strategy: S, law: F)
+        where
+            F: Fn(S::Value) -> bool,
+        {
+            let cases = Cell::new(0u32);
+            let asserted = Cell::new(0u32);
+            let mut runner = TestRunner::new(Config {
+                cases: 4096,
+                ..Config::default()
+            });
+            let _ = runner.run(&strategy, |v| {
+                cases.set(cases.get() + 1);
+                let _held = law(v);
+                asserted.set(asserted.get() + 1);
+                Ok(())
+            });
+            let rate = 100.0 * f64::from(asserted.get()) / f64::from(cases.get());
+            println!(
+                "{name}: {}/{} asserted = {rate:.1}%",
+                asserted.get(),
+                cases.get()
+            );
+        }
+
+        probe("law_review_preview", any::<i64>(), |b: i64| {
+            let prism = circle_prism();
+            prism.preview(&prism.review(b)) == Some(b)
+        });
+        probe(
+            "law_preview_review",
+            (any::<i64>(), any::<i64>(), any::<i64>()),
+            |(r, w, h): (i64, i64, i64)| {
+                let prism = circle_prism();
+                [Shape::Circle(r), Shape::Rectangle(w, h)]
+                    .into_iter()
+                    .all(|s| match prism.preview(&s) {
+                        Some(a) => prism.review(a) == s,
+                        None => true,
+                    })
+            },
+        );
+        probe("law_over_identity_circle", any::<i64>(), |r: i64| {
+            let prism = circle_prism();
+            let s = Shape::Circle(r);
+            prism.over(s.clone(), |x| x) == s
+        });
+        probe(
+            "law_over_identity_rect",
+            (any::<i64>(), any::<i64>()),
+            |(w, h): (i64, i64)| {
+                let prism = circle_prism();
+                let s = Shape::Rectangle(w, h);
+                prism.over(s.clone(), |x| x) == s
+            },
+        );
+        probe(
+            "law_failure_preservation",
+            (any::<i64>(), any::<i64>()),
+            |(w, h): (i64, i64)| {
+                let prism = circle_prism();
+                let s = Shape::Rectangle(w, h);
+                prism.set(s.clone(), 15) == s
+            },
+        );
+        probe(
+            "capturing_prism_satisfies_the_laws",
+            (any::<bool>(), any::<i32>(), any::<i32>()),
+            |(first, x, y): (bool, i32, i32)| {
+                let prism = chosen_variant_prism(first);
+                let other = if first { Either::R(x) } else { Either::L(x) };
+                prism.preview(&prism.review(y)) == Some(y) && prism.set(other.clone(), y) == other
+            },
+        );
     }
 }

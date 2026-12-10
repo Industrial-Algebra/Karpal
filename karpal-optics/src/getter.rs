@@ -204,9 +204,11 @@ mod tests {
     #[test]
     fn getter_from_iso() {
         use crate::iso::Iso;
-        let iso = Iso::new(|n: &i32| *n as f64, |f: f64| f as i32);
+        // Exact: `u8` wrapping successor. (The previous fixture here was
+        // `i32 → f64` via `as`, which is not an isomorphism.)
+        let iso = Iso::new(|b: &u8| b.wrapping_add(1), |b: u8| b.wrapping_sub(1));
         let getter = iso.to_getter();
-        assert!((getter.get(&42) - 42.0).abs() < f64::EPSILON);
+        assert_eq!(getter.get(&41), 42);
     }
 
     #[test]
@@ -227,5 +229,65 @@ mod tests {
         let fold = point_x().to_fold();
         assert_eq!(fold.get_all(&sample_point()), vec![1.0]);
         assert_eq!(fold.length(&sample_point()), 1);
+    }
+
+    /// `then` is ordinary function composition: the outer projection runs
+    /// first, and dropping it is observable.
+    #[test]
+    fn getter_then_composes_in_order() {
+        let page_line = Getter::new(|p: &Page| p.line.clone());
+        let line_start = Getter::new(|l: &Line| l.start.clone());
+        let composed = page_line.then(line_start.clone()).then(point_x());
+
+        let page = Page {
+            line: Line {
+                start: Point { x: 3.0, y: 7.0 },
+            },
+        };
+        assert!((composed.get(&page) - 3.0).abs() < f64::EPSILON);
+
+        // A constant outer getter loses the source's value entirely.
+        let dropped_outer = Getter::new(|_p: &Page| Line {
+            start: Point { x: 0.0, y: 0.0 },
+        })
+        .then(line_start)
+        .then(point_x());
+        assert!((dropped_outer.get(&page) - 0.0).abs() < f64::EPSILON);
+        assert!((composed.get(&page) - dropped_outer.get(&page)).abs() > 1.0);
+    }
+
+    /// Composition's identity: the identity getter is neutral.
+    #[test]
+    fn getter_then_identity_is_neutral() {
+        let p = sample_point();
+        let via_identity = Getter::new(|p: &Point| p.clone()).then(point_x());
+        assert!((via_identity.get(&p) - point_x().get(&p)).abs() < f64::EPSILON);
+    }
+
+    mod law_teeth {
+        use super::*;
+
+        /// The `then` law is ordinary function composition; this instance drops
+        /// the outer getter (replacing it with a constant) and is caught.
+        #[test]
+        fn then_dropping_the_outer_getter_is_caught() {
+            let page = Page {
+                line: Line {
+                    start: Point { x: 3.0, y: 7.0 },
+                },
+            };
+            let page_line = Getter::new(|p: &Page| p.line.clone());
+            let line_start = Getter::new(|l: &Line| l.start.clone());
+            let true_composition = page_line.then(line_start.clone()).then(point_x());
+            let dropped_outer = Getter::new(|_p: &Page| Line {
+                start: Point { x: 0.0, y: 0.0 },
+            })
+            .then(line_start)
+            .then(point_x());
+
+            assert!((true_composition.get(&page) - 3.0).abs() < f64::EPSILON);
+            assert!((dropped_outer.get(&page) - 0.0).abs() < f64::EPSILON);
+            assert_ne!(true_composition.get(&page), dropped_outer.get(&page));
+        }
     }
 }

@@ -142,9 +142,14 @@ mod tests {
     #[test]
     fn review_from_iso() {
         use crate::iso::Iso;
-        let iso = Iso::new(|n: &i32| *n as f64, |f: f64| f as i32);
+        // Exact: `String ↔ Vec<char>`. (The previous fixture here was
+        // `i32 → f64` via `as`, which is not an isomorphism.)
+        let iso = Iso::new(
+            |s: &String| s.chars().collect::<Vec<char>>(),
+            |v: Vec<char>| v.into_iter().collect::<String>(),
+        );
         let review = iso.to_review();
-        assert_eq!(review.review(7.0), 7);
+        assert_eq!(review.review(vec!['a', 'b']), "ab");
     }
 
     // --- Composition ---

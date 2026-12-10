@@ -215,7 +215,12 @@ impl<S, T, A, B> From<Traversal<S, T, A, B>> for crate::fold::Fold<S, A> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::iso::Iso;
+    use crate::lens::Lens;
+    use crate::prism::Prism;
     use karpal_profunctor::{FnP, ForgetF};
+    use proptest::prelude::*;
+    use std::cell::RefCell;
 
     fn vec_each_traversal() -> SimpleTraversal<Vec<i32>, i32> {
         Traversal::new(
@@ -241,6 +246,41 @@ mod tests {
             },
         )
     }
+
+    #[derive(Debug, Clone, PartialEq)]
+    struct Point {
+        x: i32,
+        y: i32,
+    }
+
+    fn point_x_lens() -> crate::lens::SimpleLens<Point, i32> {
+        Lens::new(|p: &Point| p.x, |p: Point, x| Point { x, ..p })
+    }
+
+    #[derive(Debug, Clone, PartialEq)]
+    enum Val {
+        Int(i32),
+        Str(String),
+    }
+
+    fn int_prism() -> crate::prism::SimplePrism<Val, i32> {
+        Prism::new(
+            |v: Val| match v {
+                Val::Int(n) => Ok(n),
+                Val::Str(s) => Err(Val::Str(s)),
+            },
+            Val::Int,
+        )
+    }
+
+    /// Exact: wrapping successor on `u8`.
+    fn succ_iso() -> crate::iso::SimpleIso<u8, u8> {
+        Iso::new(|b: &u8| b.wrapping_add(1), |b: u8| b.wrapping_sub(1))
+    }
+
+    // ---------------------------------------------------------------------
+    // Basic behaviour
+    // ---------------------------------------------------------------------
 
     #[test]
     fn traversal_get_all() {
@@ -284,10 +324,10 @@ mod tests {
         assert_eq!(trav.over(v.clone(), |x| x), v);
     }
 
-    // Composition: traverse into nested vecs
     #[test]
     fn traversal_composition() {
         let composed = nested_vecs().then(vec_each_traversal());
+        // Order is outer enumeration, then inner: 1, 2, 3 (M15 kills this).
         assert_eq!(composed.get_all(&vec![vec![1, 2], vec![3]]), vec![1, 2, 3]);
         assert_eq!(
             composed.over(vec![vec![1, 2], vec![3]], |x| x * 10),
@@ -326,16 +366,7 @@ mod tests {
 
     #[test]
     fn traversal_from_lens() {
-        use crate::lens::Lens;
-
-        #[derive(Debug, Clone, PartialEq)]
-        struct Point {
-            x: i32,
-            y: i32,
-        }
-
-        let lens = Lens::new(|p: &Point| p.x, |p: Point, x| Point { x, ..p });
-        let trav = lens.to_traversal();
+        let trav = point_x_lens().to_traversal();
         let p = Point { x: 1, y: 2 };
         assert_eq!(trav.get_all(&p), vec![1]);
         assert_eq!(trav.over(p, |x| x + 10), Point { x: 11, y: 2 });
@@ -343,21 +374,7 @@ mod tests {
 
     #[test]
     fn traversal_from_prism() {
-        use crate::prism::Prism;
-
-        #[derive(Debug, Clone, PartialEq)]
-        enum Val {
-            Int(i32),
-            Str(String),
-        }
-        let prism = Prism::new(
-            |v: Val| match v {
-                Val::Int(n) => Ok(n),
-                Val::Str(s) => Err(Val::Str(s)),
-            },
-            Val::Int,
-        );
-        let trav = prism.to_traversal();
+        let trav = int_prism().to_traversal();
         assert_eq!(trav.get_all(&Val::Int(5)), vec![5]);
         assert_eq!(trav.get_all(&Val::Str("hi".into())), Vec::<i32>::new());
         assert_eq!(trav.over(Val::Int(5), |x| x * 2), Val::Int(10));
@@ -368,21 +385,19 @@ mod tests {
     }
 
     #[test]
+    fn traversal_from_iso() {
+        let trav = succ_iso().to_traversal();
+        assert_eq!(trav.get_all(&7), vec![8]);
+        assert_eq!(trav.over(7, |b| b.wrapping_mul(2)), 15);
+    }
+
+    #[test]
     fn traversal_then_accepts_lens_inner() {
-        use crate::lens::Lens;
-
-        #[derive(Debug, Clone, PartialEq)]
-        struct Point {
-            x: i32,
-            y: i32,
-        }
-
         let points: SimpleTraversal<Vec<Point>, Point> = Traversal::new(
             |v: &Vec<Point>| v.clone(),
             |v: Vec<Point>, f: &dyn Fn(Point) -> Point| v.into_iter().map(f).collect(),
         );
-        let x_lens = Lens::new(|p: &Point| p.x, |p: Point, x| Point { x, ..p });
-        let composed = points.then(x_lens);
+        let composed = points.then(point_x_lens());
 
         let data = vec![Point { x: 1, y: 2 }, Point { x: 3, y: 4 }];
         assert_eq!(composed.get_all(&data), vec![1, 3]);
@@ -394,8 +409,6 @@ mod tests {
 
     #[test]
     fn traversal_then_accepts_prism_inner() {
-        use crate::prism::Prism;
-
         let maybes: SimpleTraversal<Vec<Option<i32>>, Option<i32>> = Traversal::new(
             |v: &Vec<Option<i32>>| v.clone(),
             |v: Vec<Option<i32>>, f: &dyn Fn(Option<i32>) -> Option<i32>| {
@@ -429,5 +442,460 @@ mod tests {
         let left = trav.over(trav.over(v.clone(), |x| x + 1), |x| x * 2);
         let right = trav.over(v, |x| (x + 1) * 2);
         assert_eq!(left, right);
+    }
+
+    /// `set` on a *composed* traversal — the constant reaches every focus, in
+    /// order, at every depth (M6 kills this).
+    #[test]
+    fn traversal_set_on_composed_traversal() {
+        let composed = nested_vecs().then(vec_each_traversal());
+        let data = vec![vec![1, 2], vec![3]];
+        assert_eq!(composed.set(data.clone(), 0), vec![vec![0, 0], vec![0]]);
+        assert_eq!(composed.set(data, 7), vec![vec![7, 7], vec![7]]);
+
+        let three = triply_nested_vecs()
+            .then(nested_vecs())
+            .then(vec_each_traversal());
+        let deep = vec![vec![vec![1, 2], vec![3]], vec![]];
+        assert_eq!(three.set(deep, 0), vec![vec![vec![0, 0], vec![0]], vec![]]);
+    }
+
+    // ---------------------------------------------------------------------
+    // The coherence harness (law 3, both halves)
+    // ---------------------------------------------------------------------
+
+    /// Law 3, first half: `get_all(&s)` enumerates exactly the foci `over(s, k)`
+    /// visits, in order, with multiplicity.
+    ///
+    /// Written for `SimpleTraversal<S, A>`, where the replacement type is the
+    /// focus type; the polymorphic generalisation replaces the identity `k` with
+    /// any `A -> B` and compares against `get_all` on the same `s`.
+    fn assert_get_all_matches_modify_all<S, A>(trav: &SimpleTraversal<S, A>, s: &S)
+    where
+        S: Clone,
+        A: Clone + PartialEq + std::fmt::Debug,
+    {
+        let visited: RefCell<Vec<A>> = RefCell::new(Vec::new());
+        let k = |a: A| {
+            visited.borrow_mut().push(a.clone());
+            a
+        };
+        let _ = trav.over(s.clone(), k);
+        assert_eq!(visited.into_inner(), trav.get_all(s));
+    }
+
+    /// Law 3, second half: the result of `over(s, k)` depends on `s` only
+    /// through the values `k` returns for the foci of `s`.
+    fn assert_result_depends_only_on_foci<S, A>(trav: &SimpleTraversal<S, A>, s: &S, a0: A)
+    where
+        S: Clone + PartialEq + std::fmt::Debug,
+        A: Clone + PartialEq,
+    {
+        let foci = trav.get_all(s);
+        let k1 = |_a: A| a0.clone();
+        let k2 = |a: A| {
+            if foci.contains(&a) { a0.clone() } else { a }
+        };
+        assert_eq!(trav.over(s.clone(), k1), trav.over(s.clone(), k2));
+    }
+
+    fn chunk3(flat: &[i32]) -> Vec<Vec<i32>> {
+        flat.chunks(3).map(<[i32]>::to_vec).collect()
+    }
+
+    fn chunk9(flat: &[i32]) -> Vec<Vec<Vec<i32>>> {
+        chunk3(flat).chunks(3).map(<[Vec<i32>]>::to_vec).collect()
+    }
+
+    proptest! {
+        /// Every flat traversal fixture: the two-halves harness, plus `set`'s
+        /// constant reaching each focus.
+        #[test]
+        fn coherence_flat_traversal(v in prop::collection::vec(any::<i32>(), 0..12), a0 in any::<i32>()) {
+            let trav = vec_each_traversal();
+            assert_get_all_matches_modify_all(&trav, &v);
+            assert_result_depends_only_on_foci(&trav, &v, a0);
+        }
+
+        #[test]
+        fn coherence_nested_traversals(v in prop::collection::vec(any::<i32>(), 0..12), a0 in any::<i32>()) {
+            let two_deep = nested_vecs().then(vec_each_traversal());
+            let data = chunk3(&v);
+            assert_get_all_matches_modify_all(&two_deep, &data);
+            assert_result_depends_only_on_foci(&two_deep, &data, a0);
+
+            let three_deep = triply_nested_vecs().then(nested_vecs()).then(vec_each_traversal());
+            let deep = chunk9(&v);
+            assert_get_all_matches_modify_all(&three_deep, &deep);
+            assert_result_depends_only_on_foci(&three_deep, &deep, a0);
+        }
+
+        #[test]
+        fn coherence_lens_traversal(x in any::<i32>(), y in any::<i32>(), a0 in any::<i32>()) {
+            let trav = point_x_lens().to_traversal();
+            let p = Point { x, y };
+            assert_get_all_matches_modify_all(&trav, &p);
+            assert_result_depends_only_on_foci(&trav, &p, a0);
+        }
+
+        /// Both branches: a matching variant and a non-matching one.
+        #[test]
+        fn coherence_prism_traversal(n in any::<i32>(), s in "[a-z]{0,8}", a0 in any::<i32>()) {
+            let trav = int_prism().to_traversal();
+            assert_get_all_matches_modify_all(&trav, &Val::Int(n));
+            assert_result_depends_only_on_foci(&trav, &Val::Int(n), a0);
+            assert_get_all_matches_modify_all(&trav, &Val::Str(s.clone()));
+            assert_result_depends_only_on_foci(&trav, &Val::Str(s), a0);
+        }
+
+        #[test]
+        fn coherence_iso_traversal(b in any::<u8>(), a0 in any::<u8>()) {
+            let trav = succ_iso().to_traversal();
+            assert_get_all_matches_modify_all(&trav, &b);
+            assert_result_depends_only_on_foci(&trav, &b, a0);
+        }
+    }
+
+    #[derive(Debug, Clone, PartialEq)]
+    enum Contact {
+        Email(i32),
+        Phone(i32),
+    }
+
+    #[derive(Debug, Clone, PartialEq)]
+    struct User {
+        name: String,
+        contact: Contact,
+    }
+
+    fn contact_lens() -> crate::lens::SimpleLens<User, Contact> {
+        Lens::new(
+            |u: &User| u.contact.clone(),
+            |u: User, contact| User { contact, ..u },
+        )
+    }
+
+    fn email_prism() -> crate::prism::SimplePrism<Contact, i32> {
+        Prism::new(
+            |c: Contact| match c {
+                Contact::Email(e) => Ok(e),
+                other => Err(other),
+            },
+            Contact::Email,
+        )
+    }
+
+    proptest! {
+        /// The *affine* composites — `Lens ∘ Prism` (2-deep, the deliberate
+        /// weakening) and `Traversal ∘ Lens ∘ Prism` (3-deep) — are coherent
+        /// too, on both the matching and the non-matching branch.
+        #[test]
+        fn coherence_affine_composites(
+            name in "[a-z]{0,8}",
+            n in any::<i32>(),
+            a0 in any::<i32>(),
+        ) {
+            let affine = contact_lens().to_traversal().then(email_prism());
+            for u in [
+                User { name: name.clone(), contact: Contact::Email(n) },
+                User { name: name.clone(), contact: Contact::Phone(n) },
+            ] {
+                assert_get_all_matches_modify_all(&affine, &u);
+                assert_result_depends_only_on_foci(&affine, &u, a0);
+            }
+
+            let users: SimpleTraversal<Vec<User>, User> = Traversal::new(
+                |v: &Vec<User>| v.clone(),
+                |v: Vec<User>, f: &dyn Fn(User) -> User| v.into_iter().map(f).collect(),
+            );
+            let three_deep = users.then(contact_lens()).then(email_prism());
+            let data = vec![
+                User { name: "a".to_string(), contact: Contact::Email(n) },
+                User { name: "b".to_string(), contact: Contact::Phone(n) },
+            ];
+            assert_get_all_matches_modify_all(&three_deep, &data);
+            assert_result_depends_only_on_foci(&three_deep, &data, a0);
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // Laws through both interpreters (r1: one profunctor is not a proof)
+    // ---------------------------------------------------------------------
+
+    fn vec_i32() -> impl Strategy<Value = Vec<i32>> {
+        prop::collection::vec(any::<i32>(), 0..12)
+    }
+
+    fn concat_strings(v: &[i32]) -> String {
+        v.iter().map(ToString::to_string).collect()
+    }
+
+    proptest! {
+        /// Law 1 (identity) seen through the read-write interpreter (an
+        /// identity update) and the read-only one (the `get_all` summary).
+        #[test]
+        fn law_identity_through_both_interpreters(v in vec_i32()) {
+            let trav = vec_each_traversal();
+
+            let update = trav.transform::<FnP>(Box::new(|x: i32| x));
+            prop_assert_eq!(update(v.clone()), v.clone());
+
+            let summary = trav.transform::<ForgetF<String>>(Box::new(|x: i32| x.to_string()));
+            prop_assert_eq!(summary(v.clone()), concat_strings(&v));
+        }
+
+        /// Law 2 (composition) seen through both interpreters.
+        #[test]
+        fn law_composition_through_both_interpreters(
+            v in vec_i32(),
+            add in any::<i32>(),
+            mul in any::<i32>(),
+        ) {
+            let trav = vec_each_traversal();
+            let f = move |x: i32| x.wrapping_add(add);
+            let g = move |x: i32| x.wrapping_mul(mul);
+
+            // The equation as written on `Traversal`.
+            prop_assert_eq!(
+                trav.over(trav.over(v.clone(), f), g),
+                trav.over(v.clone(), move |x| g(f(x)))
+            );
+
+            // Read-write: stepwise transform == transform of the composite.
+            let stepwise = trav.transform::<FnP>(Box::new(g))(
+                trav.transform::<FnP>(Box::new(f))(v.clone()),
+            );
+            let composite = trav.transform::<FnP>(Box::new(move |x| g(f(x))))(v.clone());
+            prop_assert_eq!(stepwise, composite);
+
+            // Read-only: reading `g` off the structure updated by `f` summarizes
+            // `g(f(x))` over the foci — the same equation, one interpreter over.
+            let read_g = trav.transform::<ForgetF<String>>(Box::new(move |x: i32| g(x).to_string()));
+            prop_assert_eq!(
+                read_g(trav.over(v.clone(), f)),
+                v.iter().map(|x| g(f(*x)).to_string()).collect::<String>()
+            );
+        }
+
+        /// Law 3's read half through the other interpreter: the summary is the
+        /// `get_all` fold, not some independent view of `s`.
+        #[test]
+        fn coherence_through_the_forget_interpreter(v in vec_i32()) {
+            let trav = vec_each_traversal();
+            let summary = trav.transform::<ForgetF<String>>(Box::new(|x: i32| x.to_string()));
+            prop_assert_eq!(summary(v.clone()), concat_strings(&trav.get_all(&v)));
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // The harness has teeth (law 3): an incoherent pair is rejected by it
+    // while passing laws 1–2.
+    // ---------------------------------------------------------------------
+
+    /// `get_all` is empty, `modify_all` maps every element: laws 1–2 hold
+    /// (they constrain `modify_all` alone), the coherence harness does not.
+    fn incoherent_traversal() -> SimpleTraversal<Vec<i32>, i32> {
+        Traversal::new(
+            |_v: &Vec<i32>| Vec::new(),
+            |v: Vec<i32>, f: &dyn Fn(i32) -> i32| v.into_iter().map(f).collect(),
+        )
+    }
+
+    #[test]
+    fn incoherent_traversal_satisfies_laws_1_and_2() {
+        let trav = incoherent_traversal();
+        let v = vec![1, 2, 3];
+        // Law 1:
+        assert_eq!(trav.over(v.clone(), |x| x), v);
+        // Law 2:
+        assert_eq!(
+            trav.over(trav.over(v.clone(), |x| x + 1), |x| x * 2),
+            trav.over(v, |x| (x + 1) * 2)
+        );
+
+        // The two interpreters disagree, which is what a coherence failure
+        // looks like from outside:
+        let update = trav.transform::<FnP>(Box::new(|x: i32| x * 2));
+        assert_eq!(update(vec![1, 2, 3]), vec![2, 4, 6]);
+        let summary = trav.transform::<ForgetF<String>>(Box::new(|x: i32| x.to_string()));
+        assert_eq!(summary(vec![1, 2, 3]), "");
+        assert_ne!(
+            format!("{:?}", summary(vec![1, 2, 3])),
+            format!("{:?}", [2, 4, 6])
+        );
+        // get_all says nothing is there, modify_all says everything is.
+        assert_eq!(trav.get_all(&vec![1, 2, 3]), Vec::<i32>::new());
+    }
+
+    #[test]
+    #[should_panic(expected = "right: []")]
+    fn incoherent_traversal_is_rejected_by_the_harness() {
+        let trav = incoherent_traversal();
+        assert_get_all_matches_modify_all(&trav, &vec![1, 2, 3]);
+    }
+
+    // ---------------------------------------------------------------------
+    // Teeth: one violator per traversal law
+    // ---------------------------------------------------------------------
+
+    mod law_teeth {
+        use super::*;
+
+        /// Identity-only: a normalization (sort + dedup) that is idempotent and
+        /// depends only on the support, so composition still holds, while
+        /// `over(s, id) != s` for an unsorted or duplicated `s`.
+        #[test]
+        fn identity_violator_is_caught() {
+            let sorting = Traversal::new(
+                |v: &Vec<i32>| v.clone(),
+                |v: Vec<i32>, f: &dyn Fn(i32) -> i32| {
+                    let mut out: Vec<i32> = v.into_iter().map(f).collect();
+                    out.sort_unstable();
+                    out.dedup();
+                    out
+                },
+            );
+            let s = vec![2, 1];
+            // Law 1 fails ...
+            assert_ne!(sorting.over(s.clone(), |x| x), s);
+            // ... law 2 holds for the sampled maps:
+            for (add, mul) in [(1i32, 10i32), (0, 3), (-5, 0)] {
+                let f = move |x: i32| x.wrapping_add(add);
+                let g = move |x: i32| x.wrapping_mul(mul);
+                assert_eq!(
+                    sorting.over(sorting.over(s.clone(), f), g),
+                    sorting.over(s.clone(), move |x| g(f(x)))
+                );
+            }
+        }
+
+        /// Composition-only: applying the callback twice is the identity
+        /// update, so law 1 holds, while law 2 fails for non-idempotent `f`.
+        #[test]
+        fn composition_violator_is_caught() {
+            let twice = Traversal::new(
+                |v: &Vec<i32>| v.clone(),
+                |v: Vec<i32>, f: &dyn Fn(i32) -> i32| v.into_iter().map(|x| f(f(x))).collect(),
+            );
+            let s = vec![1, 2, 3];
+            // Law 1 holds ...
+            assert_eq!(twice.over(s.clone(), |x| x), s);
+            // ... law 2 fails.
+            assert_ne!(
+                twice.over(twice.over(s.clone(), |x| x + 1), |x| x * 2),
+                twice.over(s, |x| (x + 1) * 2)
+            );
+        }
+
+        /// Coherence-only: the harness from §3 rejects it (the incoherent pair
+        /// above), while laws 1–2 hold — asserted in
+        /// `incoherent_traversal_satisfies_laws_1_and_2`.
+        #[test]
+        fn coherence_violator_is_caught_by_the_harness() {
+            let trav = incoherent_traversal();
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                assert_get_all_matches_modify_all(&trav, &vec![1, 2, 3]);
+            }));
+            assert!(
+                result.is_err(),
+                "the harness must reject an incoherent pair"
+            );
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // Exhaustive corner enumeration for a traversal over the full `u8` domain
+    // ---------------------------------------------------------------------
+
+    fn byte_slice_traversal() -> SimpleTraversal<Vec<u8>, u8> {
+        Traversal::new(
+            |v: &Vec<u8>| v.clone(),
+            |v: Vec<u8>, f: &dyn Fn(u8) -> u8| v.into_iter().map(f).collect(),
+        )
+    }
+
+    /// All 256 single-element sources × all 256 replacements, for each of the
+    /// three laws (identity and composition included).
+    #[test]
+    fn exhaustive_u8_traversal_laws() {
+        let trav = byte_slice_traversal();
+        for first in 0..=255u8 {
+            let s = vec![first];
+            // Law 1.
+            assert_eq!(trav.over(s.clone(), |x| x), s, "identity at {s:?}");
+            for b in 0..=255u8 {
+                // Coherence: one focus, enumerated and visited.
+                assert_eq!(trav.get_all(&s), vec![first]);
+                assert_eq!(trav.over(s.clone(), move |_| b), vec![b]);
+                assert_eq!(trav.set(s.clone(), b), vec![b]);
+                // Law 2 with a second constant map.
+                assert_eq!(
+                    trav.over(trav.over(s.clone(), move |x| x.wrapping_add(b)), |x| {
+                        x.wrapping_mul(3)
+                    }),
+                    trav.over(s.clone(), move |x| x.wrapping_add(b).wrapping_mul(3))
+                );
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // Assertion-rate probe (F12)
+    // ---------------------------------------------------------------------
+
+    /// Measurement probe, not a gate. Every rate must be ≥ 99%.
+    #[test]
+    #[ignore = "measurement probe; run with --ignored --nocapture"]
+    fn law_assertion_rate_report() {
+        use proptest::test_runner::{Config, TestRunner};
+        use std::cell::Cell;
+
+        fn probe<S: Strategy, F>(name: &'static str, strategy: S, law: F)
+        where
+            F: Fn(S::Value) -> bool,
+        {
+            let cases = Cell::new(0u32);
+            let asserted = Cell::new(0u32);
+            let mut runner = TestRunner::new(Config {
+                cases: 4096,
+                ..Config::default()
+            });
+            let _ = runner.run(&strategy, |v| {
+                cases.set(cases.get() + 1);
+                let _held = law(v);
+                asserted.set(asserted.get() + 1);
+                Ok(())
+            });
+            let rate = 100.0 * f64::from(asserted.get()) / f64::from(cases.get());
+            println!(
+                "{name}: {}/{} asserted = {rate:.1}%",
+                asserted.get(),
+                cases.get()
+            );
+        }
+
+        probe("law_identity", vec_i32(), |v: Vec<i32>| {
+            vec_each_traversal().over(v.clone(), |x| x) == v
+        });
+        probe(
+            "law_composition",
+            (vec_i32(), any::<i32>(), any::<i32>()),
+            |(v, a, b): (Vec<i32>, i32, i32)| {
+                let trav = vec_each_traversal();
+                let f = move |x: i32| x.wrapping_add(a);
+                let g = move |x: i32| x.wrapping_mul(b);
+                trav.over(trav.over(v.clone(), f), g) == trav.over(v, move |x| g(f(x)))
+            },
+        );
+        probe("coherence_flat", vec_i32(), |v: Vec<i32>| {
+            let trav = vec_each_traversal();
+            let visited: RefCell<Vec<i32>> = RefCell::new(Vec::new());
+            let k = |a: i32| {
+                visited.borrow_mut().push(a);
+                a
+            };
+            let _ = trav.over(v.clone(), k);
+            visited.into_inner() == trav.get_all(&v)
+        });
     }
 }

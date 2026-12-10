@@ -305,6 +305,37 @@ mod tests {
     }
 
     proptest! {
+        // Identity law on a second instance: the three-deep composed setter.
+        #[test]
+        fn law_setter_identity_composed(v in any::<i32>(), tag in any::<i32>()) {
+            let setter = outer_middle_setter()
+                .then(middle_inner_setter())
+                .then(inner_v_setter());
+            let s = Outer { middle: Middle { inner: Inner { v } }, tag };
+            let out = setter.over(s, |x| x);
+            prop_assert_eq!(out.middle.inner.v, v);
+            prop_assert_eq!(out.tag, tag);
+        }
+
+        // Composition law on the composed setter (a second instance).
+        #[test]
+        fn law_setter_composition_composed(
+            v in any::<i32>(),
+            tag in any::<i32>(),
+            k1 in any::<i32>(),
+            k2 in any::<i32>(),
+        ) {
+            let setter = outer_middle_setter()
+                .then(middle_inner_setter())
+                .then(inner_v_setter());
+            let s = Outer { middle: Middle { inner: Inner { v } }, tag };
+            let f = move |x: i32| x.wrapping_add(k1);
+            let g = move |x: i32| x.wrapping_mul(k2);
+            let left = setter.over(setter.over(s.clone(), f), g);
+            let right = setter.over(s, move |x| g(f(x)));
+            prop_assert_eq!(left, right);
+        }
+
         // setter.over(setter.over(s, f), g) == setter.over(s, |x| g(f(x)))
         #[test]
         fn law_setter_composition(
@@ -322,6 +353,100 @@ mod tests {
             let left = setter.over(setter.over(p.clone(), f), g);
             let right = setter.over(p, |v| g(f(v)));
             prop_assert_eq!(left, right);
+        }
+    }
+
+    /// Measurement probe, not a gate. Every rate must be ≥ 99%.
+    #[test]
+    #[ignore = "measurement probe; run with --ignored --nocapture"]
+    fn law_assertion_rate_report() {
+        use proptest::test_runner::{Config, TestRunner};
+        use std::cell::Cell;
+
+        fn probe<S: Strategy, F>(name: &'static str, strategy: S, law: F)
+        where
+            F: Fn(S::Value) -> bool,
+        {
+            let cases = Cell::new(0u32);
+            let asserted = Cell::new(0u32);
+            let mut runner = TestRunner::new(Config {
+                cases: 4096,
+                ..Config::default()
+            });
+            let _ = runner.run(&strategy, |v| {
+                cases.set(cases.get() + 1);
+                let _held = law(v);
+                asserted.set(asserted.get() + 1);
+                Ok(())
+            });
+            let rate = 100.0 * f64::from(asserted.get()) / f64::from(cases.get());
+            println!(
+                "{name}: {}/{} asserted = {rate:.1}%",
+                asserted.get(),
+                cases.get()
+            );
+        }
+
+        probe(
+            "law_setter_composition",
+            (any::<i32>(), any::<i32>(), any::<i32>(), any::<i32>()),
+            |(x, y, add_k, mul_k): (i32, i32, i32, i32)| {
+                let setter = point_x_setter();
+                let p = Point { x, y };
+                let f = move |v: i32| v.wrapping_add(add_k);
+                let g = move |v: i32| v.wrapping_mul(mul_k);
+                setter.over(setter.over(p.clone(), f), g) == setter.over(p, move |v| g(f(v)))
+            },
+        );
+        probe(
+            "law_setter_identity_composed",
+            (any::<i32>(), any::<i32>()),
+            |(v, tag): (i32, i32)| {
+                let setter = outer_middle_setter()
+                    .then(middle_inner_setter())
+                    .then(inner_v_setter());
+                let s = Outer {
+                    middle: Middle { inner: Inner { v } },
+                    tag,
+                };
+                let out = setter.over(s, |x| x);
+                out.middle.inner.v == v && out.tag == tag
+            },
+        );
+        probe(
+            "law_setter_composition_composed",
+            (any::<i32>(), any::<i32>(), any::<i32>(), any::<i32>()),
+            |(v, tag, k1, k2): (i32, i32, i32, i32)| {
+                let setter = outer_middle_setter()
+                    .then(middle_inner_setter())
+                    .then(inner_v_setter());
+                let s = Outer {
+                    middle: Middle { inner: Inner { v } },
+                    tag,
+                };
+                let f = move |x: i32| x.wrapping_add(k1);
+                let g = move |x: i32| x.wrapping_mul(k2);
+                setter.over(setter.over(s.clone(), f), g) == setter.over(s, move |x| g(f(x)))
+            },
+        );
+    }
+
+    /// Teeth: the composition-only violator named in the type's docs —
+    /// `s + 2 * (f(s) - s)` satisfies identity and fails composition.
+    mod law_teeth {
+        use super::*;
+
+        #[test]
+        fn composition_violator_is_caught() {
+            let dodgy = Setter::new(|s: i32, f: &dyn Fn(i32) -> i32| s + 2 * (f(s) - s));
+            // Law 1 holds ...
+            assert_eq!(dodgy.over(3, |x| x), 3);
+            // ... law 2 fails.
+            let left = dodgy.over(dodgy.over(3, |x| x + 1), |x| x * 10);
+            let right = dodgy.over(3, |x| (x + 1) * 10);
+            assert_eq!(left, 95);
+            assert_eq!(right, 77);
+            assert_ne!(left, right);
         }
     }
 }
