@@ -1,7 +1,10 @@
 // Copyright (C) 2026 Industrial Algebra
 // SPDX-License-Identifier: Apache-2.0
 
-use std::rc::Rc;
+//! Lenses: read/write access to a single field of a product.
+
+use std::fmt;
+use std::sync::Arc;
 
 use crate::fold::Fold;
 use crate::getter::Getter;
@@ -10,103 +13,135 @@ use crate::setter::Setter;
 use crate::traversal::Traversal;
 use karpal_profunctor::strong::Strong;
 
-/// A composed lens built from two lenses chained together.
-///
-/// Unlike [`Lens`], which stores `fn` pointers, a composed lens stores
-/// boxed closures because closure composition cannot produce `fn` pointers.
-///
-/// For profunctor-level composition, use nested [`Lens::transform`] calls
-/// instead: `outer.transform::<P>(inner.transform::<P>(pab))`. This avoids
-/// the need for `Rc`/`Arc` to share closures.
-pub struct ComposedLens<S, T, X, Y> {
-    getter: Box<dyn Fn(&S) -> X>,
-    setter: Box<dyn Fn(S, Y) -> T>,
-}
-
-/// A simple (monomorphic) composed lens where `S == T` and `X == Y`.
-pub type SimpleComposedLens<S, X> = ComposedLens<S, S, X, X>;
-
-impl<S, T, X, Y> Optic for ComposedLens<S, T, X, Y> {}
-
-impl<S, T, X, Y> ComposedLens<S, T, X, Y> {
-    /// Create a composed lens directly from boxed closures.
-    pub fn from_fns(getter: Box<dyn Fn(&S) -> X>, setter: Box<dyn Fn(S, Y) -> T>) -> Self {
-        Self { getter, setter }
-    }
-
-    pub fn get(&self, s: &S) -> X {
-        (self.getter)(s)
-    }
-
-    pub fn set(&self, s: S, y: Y) -> T {
-        (self.setter)(s, y)
-    }
-}
-
-impl<S: Clone, T, X, Y> ComposedLens<S, T, X, Y> {
-    pub fn over(&self, s: S, f: impl FnOnce(X) -> Y) -> T {
-        let x = (self.getter)(&s);
-        (self.setter)(s, f(x))
-    }
-
-    /// Chain another lens to focus deeper.
-    pub fn then<U, V>(self, inner: Lens<X, Y, U, V>) -> ComposedLens<S, T, U, V>
-    where
-        S: 'static,
-        T: 'static,
-        X: 'static,
-        Y: 'static,
-        U: 'static,
-        V: 'static,
-    {
-        let outer_getter: Rc<dyn Fn(&S) -> X> = self.getter.into();
-        let outer_setter = self.setter;
-        let inner_getter = inner.getter;
-        let inner_setter = inner.setter;
-        let og = Rc::clone(&outer_getter);
-        ComposedLens {
-            getter: Box::new(move |s: &S| inner_getter(&outer_getter(s))),
-            setter: Box::new(move |s: S, v: V| {
-                let x = og(&s);
-                let y = inner_setter(x, v);
-                (outer_setter)(s, y)
-            }),
-        }
-    }
-}
-
-/// A van Laarhoven–style lens encoded with getter/setter function pointers.
+/// A van Laarhoven–style lens: a getter paired with a setter.
 ///
 /// `S` — source type, `T` — modified source type,
 /// `A` — focus type, `B` — replacement type.
 ///
 /// For simple (non-polymorphic) lenses, use [`SimpleLens`].
+///
+/// A lens may capture run-time data: `Lens::new(|v: &Vec<i32>| v[i], …)` with a
+/// captured `i` is a lawful lens over the `i`-th element, which a `fn`-pointer
+/// representation cannot express.
+///
+/// # Laws
+///
+/// For a simple lens (`SimpleLens<S, A>`), with `s: S`, `a, b: A`:
+///
+/// 1. GetPut:  `lens.set(s.clone(), lens.get(&s)) == s`
+/// 2. PutGet:  `lens.get(&lens.set(s, a)) == a`
+/// 3. PutPut:  `lens.set(lens.set(s, a), b) == lens.set(s, b)`
+///
+/// `over(s, f)` is `set(s, f(get(&s)))` by definition. A polymorphic lens must restrict to a
+/// simple lens satisfying the three laws. None of the three is enforced.
+///
+/// # Composition
+///
+/// [`Lens::then`] composes with another lens (or anything that converts into
+/// one) and returns a `Lens`, so composition is closed in the family and a
+/// composite still supports [`Lens::transform`].
+///
+/// Cross-family composition weakens the *outer* optic to the result family and
+/// then composes same-family: `Lens ∘ Getter = Getter`
+/// (`lens.to_getter().then(getter)`), `Lens ∘ Fold = Fold`,
+/// `Lens ∘ Setter = Setter`, and `Lens ∘ Iso` is a `Lens` (an [`Iso`](crate::Iso)
+/// converts into every family, so `lens.then(iso)` works). `Lens ∘ Prism` is
+/// *not* a `Lens`: the exact join is an affine traversal (at most one focus,
+/// `Strong + Choice`), a family this crate does not name, so compose through
+/// [`Traversal`] — a deliberate weakening: `lens.to_traversal().then(prism)`.
+/// `Traversal` is not "the join" of `Lens` and `Prism`; it is the family that can
+/// express the composite. The crate docs carry the full table.
 pub struct Lens<S, T, A, B> {
-    getter: fn(&S) -> A,
-    setter: fn(S, B) -> T,
+    getter: Arc<dyn Fn(&S) -> A + Send + Sync>,
+    setter: Arc<dyn Fn(S, B) -> T + Send + Sync>,
 }
 
 /// A simple (monomorphic) lens where `S == T` and `A == B`.
 pub type SimpleLens<S, A> = Lens<S, S, A, A>;
 
+// Cloning shares the `Arc`s and must not demand `S: Clone` (or any other bound
+// on the type parameters), which is why this is hand-written rather than derived.
+impl<S, T, A, B> Clone for Lens<S, T, A, B> {
+    fn clone(&self) -> Self {
+        Self {
+            getter: Arc::clone(&self.getter),
+            setter: Arc::clone(&self.setter),
+        }
+    }
+}
+
+impl<S, T, A, B> fmt::Debug for Lens<S, T, A, B> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Lens").finish()
+    }
+}
+
 impl<S, T, A, B> Optic for Lens<S, T, A, B> {}
 
 impl<S, T, A, B> Lens<S, T, A, B> {
-    pub fn new(getter: fn(&S) -> A, setter: fn(S, B) -> T) -> Self {
+    /// Create a lens from a getter and a setter.
+    ///
+    /// Both callbacks may capture run-time data. No bound is placed on `S`, `T`,
+    /// `A` or `B`.
+    pub fn new(
+        getter: impl Fn(&S) -> A + Send + Sync + 'static,
+        setter: impl Fn(S, B) -> T + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            getter: Arc::new(getter),
+            setter: Arc::new(setter),
+        }
+    }
+
+    /// Assemble a lens from already-shared callbacks (crate-internal).
+    pub(crate) fn from_parts(
+        getter: Arc<dyn Fn(&S) -> A + Send + Sync>,
+        setter: Arc<dyn Fn(S, B) -> T + Send + Sync>,
+    ) -> Self {
         Self { getter, setter }
     }
 
+    /// Extract the focus from a source.
     pub fn get(&self, s: &S) -> A {
         (self.getter)(s)
     }
 
+    /// Replace the focus, returning the modified source.
     pub fn set(&self, s: S, b: B) -> T {
         (self.setter)(s, b)
     }
 
-    /// Chain another lens to focus deeper, producing a [`ComposedLens`].
-    pub fn then<X, Y>(self, inner: Lens<A, B, X, Y>) -> ComposedLens<S, T, X, Y>
+    /// Modify the focus: `over(s, f)` is `set(s, f(get(&s)))`.
+    pub fn over(&self, s: S, f: impl FnOnce(A) -> B) -> T {
+        let a = (self.getter)(&s);
+        (self.setter)(s, f(a))
+    }
+
+    /// Compose with an inner optic for a deeper focus, yielding a `Lens`.
+    ///
+    /// The argument is anything that converts into a `Lens<A, B, X, Y>`: a
+    /// `Lens` itself, or an [`Iso`](crate::Iso) (which is a lens with a
+    /// source-ignoring setter).
+    ///
+    /// Cross-family composition follows the doctrine of the crate docs: weaken
+    /// the *outer* optic to the result family, then compose same-family.
+    /// `Lens ∘ Getter = Getter` (`lens.to_getter().then(getter)`),
+    /// `Lens ∘ Fold = Fold`, `Lens ∘ Setter = Setter`, `Lens ∘ Iso = Lens`.
+    /// `Lens ∘ Prism` is an affine traversal — a family this crate does not
+    /// name — so it weakens deliberately to `Traversal`:
+    /// `lens.to_traversal().then(prism)`.
+    ///
+    /// # Law
+    ///
+    /// Associativity: `(a.then(b)).then(c)` and `a.then(b.then(c))` agree
+    /// observationally (same `get`/`set`/`preview`/`get_all`/`over` on every
+    /// input) whenever the components satisfy their laws.
+    pub fn then<X, Y, I>(self, inner: I) -> Lens<S, T, X, Y>
     where
+        I: Into<Lens<A, B, X, Y>>,
+        // A closure stored behind `Arc<dyn Fn … + 'static>` that captures a
+        // callback whose signature mentions one of these types needs that type
+        // to be `'static`.
         S: 'static,
         T: 'static,
         A: 'static,
@@ -114,77 +149,20 @@ impl<S, T, A, B> Lens<S, T, A, B> {
         X: 'static,
         Y: 'static,
     {
-        let outer_getter = self.getter;
+        let inner = inner.into();
+        let outer_getter = Arc::clone(&self.getter);
+        let setter_outer_getter = self.getter;
         let outer_setter = self.setter;
         let inner_getter = inner.getter;
         let inner_setter = inner.setter;
-        ComposedLens {
-            getter: Box::new(move |s: &S| inner_getter(&outer_getter(s))),
-            setter: Box::new(move |s: S, y: Y| {
-                let a = outer_getter(&s);
-                let b = inner_setter(a, y);
-                outer_setter(s, b)
+        Lens {
+            getter: Arc::new(move |s: &S| (inner_getter)(&(outer_getter)(s))),
+            setter: Arc::new(move |s: S, y: Y| {
+                let a = (setter_outer_getter)(&s);
+                let b = (inner_setter)(a, y);
+                (outer_setter)(s, b)
             }),
         }
-    }
-}
-
-impl<S, T, A, B> Lens<S, T, A, B> {
-    /// Convert to a `Getter` (read-only, discards setter).
-    pub fn to_getter(&self) -> Getter<S, A> {
-        Getter::new(self.getter)
-    }
-
-    /// Convert to a `Setter` (modify-only).
-    pub fn to_setter(&self) -> Setter<S, T, A, B>
-    where
-        S: 'static,
-        T: 'static,
-        A: 'static,
-        B: 'static,
-    {
-        let getter = self.getter;
-        let setter = self.setter;
-        Setter::new(move |s: S, f: &dyn Fn(A) -> B| {
-            let a = getter(&s);
-            setter(s, f(a))
-        })
-    }
-
-    /// Convert to a `Traversal` (single-element focus).
-    pub fn to_traversal(&self) -> Traversal<S, T, A, B>
-    where
-        S: 'static,
-        T: 'static,
-        A: 'static,
-        B: 'static,
-    {
-        let getter = self.getter;
-        let setter = self.setter;
-        Traversal::new(
-            move |s| vec![getter(s)],
-            move |s, f| {
-                let a = getter(&s);
-                setter(s, f(a))
-            },
-        )
-    }
-
-    /// Convert to a `Fold` (single-element, read-only).
-    pub fn to_fold(&self) -> Fold<S, A>
-    where
-        S: 'static,
-        A: 'static,
-    {
-        let getter = self.getter;
-        Fold::new(move |s| vec![getter(s)])
-    }
-}
-
-impl<S: Clone, T, A, B> Lens<S, T, A, B> {
-    pub fn over(&self, s: S, f: impl FnOnce(A) -> B) -> T {
-        let a = (self.getter)(&s);
-        (self.setter)(s, f(a))
     }
 
     /// Profunctor encoding: transform a `P<A, B>` into a `P<S, T>` via this lens.
@@ -195,30 +173,136 @@ impl<S: Clone, T, A, B> Lens<S, T, A, B> {
     ///
     /// 1. `first(pab)` lifts to `P<(A, S), (B, S)>`
     /// 2. `dimap` pre-composes with `s -> (get(s), s)` and post-composes with `(b, s) -> set(s, b)`
+    ///
+    /// A composed lens supports `transform` like any other lens.
     pub fn transform<P: Strong>(&self, pab: P::P<A, B>) -> P::P<S, T>
     where
+        // Required by `Strong::first`'s own bounds.
+        A: 'static,
+        B: 'static,
+        S: 'static,
+        // Required by `Profunctor::dimap`'s own bounds on the modified source.
+        T: 'static,
+    {
+        let getter = Arc::clone(&self.getter);
+        let setter = Arc::clone(&self.setter);
+        let first_pab = P::first::<A, B, S>(pab);
+        P::dimap(
+            move |s: S| {
+                let a = (getter)(&s);
+                (a, s)
+            },
+            move |(b, s): (B, S)| (setter)(s, b),
+            first_pab,
+        )
+    }
+
+    /// Convert to a [`Getter`] (read-only, discards the setter).
+    pub fn to_getter(&self) -> Getter<S, A> {
+        Getter::from_parts(Arc::clone(&self.getter))
+    }
+
+    /// Convert to a [`Setter`] (modify-only).
+    pub fn to_setter(&self) -> Setter<S, T, A, B>
+    where
+        // Required by the `From` edge this delegates to.
         S: 'static,
         T: 'static,
         A: 'static,
         B: 'static,
     {
-        let getter = self.getter;
-        let setter = self.setter;
-        let first_pab = P::first::<A, B, S>(pab);
-        P::dimap(
-            move |s: S| {
-                let a = getter(&s);
-                (a, s)
-            },
-            move |(b, s)| setter(s, b),
-            first_pab,
+        Setter::from(self.clone())
+    }
+
+    /// Convert to a [`Traversal`] (single-element focus).
+    pub fn to_traversal(&self) -> Traversal<S, T, A, B>
+    where
+        // Required by the `From` edge this delegates to.
+        S: 'static,
+        T: 'static,
+        A: 'static,
+        B: 'static,
+    {
+        Traversal::from(self.clone())
+    }
+
+    /// Convert to a [`Fold`] (single-element, read-only).
+    pub fn to_fold(&self) -> Fold<S, A>
+    where
+        // Required by the `From` edge this delegates to.
+        S: 'static,
+        A: 'static,
+    {
+        Fold::from(self.clone())
+    }
+}
+
+impl<S, T, A, B> From<Lens<S, T, A, B>> for Getter<S, A> {
+    fn from(lens: Lens<S, T, A, B>) -> Self {
+        Getter::from_parts(lens.getter)
+    }
+}
+
+impl<S, T, A, B> From<Lens<S, T, A, B>> for Setter<S, T, A, B>
+where
+    // The modifier this builds captures the getter (`&S -> A`) and the setter
+    // (`S, B -> T`), so all four types must be `'static`.
+    S: 'static,
+    T: 'static,
+    A: 'static,
+    B: 'static,
+{
+    fn from(lens: Lens<S, T, A, B>) -> Self {
+        let getter = lens.getter;
+        let setter = lens.setter;
+        Setter::from_parts(Arc::new(move |s: S, f: &dyn Fn(A) -> B| {
+            let a = (getter)(&s);
+            (setter)(s, f(a))
+        }))
+    }
+}
+
+impl<S, T, A, B> From<Lens<S, T, A, B>> for Traversal<S, T, A, B>
+where
+    // Both closures this builds capture the getter (`&S -> A`) or the setter
+    // (`S, B -> T`), so all four types must be `'static`.
+    S: 'static,
+    T: 'static,
+    A: 'static,
+    B: 'static,
+{
+    fn from(lens: Lens<S, T, A, B>) -> Self {
+        let vec_getter = Arc::clone(&lens.getter);
+        let modify_getter = lens.getter;
+        let setter = lens.setter;
+        Traversal::from_parts(
+            Arc::new(move |s: &S| vec![(vec_getter)(s)]),
+            Arc::new(move |s: S, f: &dyn Fn(A) -> B| {
+                let a = (modify_getter)(&s);
+                (setter)(s, f(a))
+            }),
         )
+    }
+}
+
+impl<S, T, A, B> From<Lens<S, T, A, B>> for Fold<S, A>
+where
+    // The enumerator this builds captures the getter (`&S -> A`), so `S` and `A`
+    // must be `'static`.
+    S: 'static,
+    A: 'static,
+{
+    fn from(lens: Lens<S, T, A, B>) -> Self {
+        let getter = lens.getter;
+        Fold::from_parts(Arc::new(move |s: &S| vec![(getter)(s)]))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::iso::Iso;
+    use crate::prism::Prism;
     use karpal_profunctor::FnP;
     use proptest::prelude::*;
 
@@ -315,6 +399,26 @@ mod tests {
         let result = transform_fn(sample_person());
         assert_eq!(result.name, "ALICE");
         assert_eq!(result.age, 30);
+    }
+
+    // --- Capturing lens ---
+
+    fn index_lens(index: usize) -> SimpleLens<Vec<i32>, i32> {
+        Lens::new(
+            move |v: &Vec<i32>| v[index],
+            move |mut v: Vec<i32>, b: i32| {
+                v[index] = b;
+                v
+            },
+        )
+    }
+
+    #[test]
+    fn lens_captures_runtime_data() {
+        let second = index_lens(1);
+        assert_eq!(second.get(&vec![1, 2, 3]), 2);
+        assert_eq!(second.set(vec![1, 2, 3], 9), vec![1, 9, 3]);
+        assert_eq!(second.over(vec![1, 2, 3], |x| x * 10), vec![1, 20, 3]);
     }
 
     // --- Composition tests ---
@@ -444,6 +548,92 @@ mod tests {
             .then(address_street_lens());
         let updated = lens.over(sample_org(), |s| s.to_uppercase());
         assert_eq!(updated.lead.addr.street, "123 MAIN ST");
+    }
+
+    #[test]
+    fn lens_then_is_associative() {
+        let a = org_lead_lens();
+        let b = pwa_addr_lens();
+        let c = address_city_lens();
+        let left = a.clone().then(b.clone()).then(c.clone());
+        let right = a.then(b.then(c));
+
+        let org = sample_org();
+        assert_eq!(left.get(&org), right.get(&org));
+
+        let updated_left = left.set(org.clone(), "Shelbyville".to_string());
+        let updated_right = right.set(org, "Shelbyville".to_string());
+        assert_eq!(updated_left, updated_right);
+    }
+
+    #[test]
+    fn lens_then_accepts_iso_inner() {
+        fn string_bytes_iso() -> crate::iso::SimpleIso<String, Vec<u8>> {
+            Iso::new(
+                |s: &String| s.clone().into_bytes(),
+                |b: Vec<u8>| String::from_utf8(b).unwrap(),
+            )
+        }
+
+        let lens = person_name_lens().then(string_bytes_iso());
+        assert_eq!(lens.get(&sample_person()), b"Alice".to_vec());
+        assert_eq!(
+            lens.set(sample_person(), b"Bob".to_vec()),
+            Person {
+                name: "Bob".to_string(),
+                age: 30,
+            }
+        );
+    }
+
+    #[test]
+    fn cross_family_lens_to_traversal_then_prism() {
+        #[derive(Debug, Clone, PartialEq)]
+        enum Contact {
+            Email(String),
+            Phone(u32),
+        }
+
+        #[derive(Debug, Clone, PartialEq)]
+        struct User {
+            name: String,
+            contact: Contact,
+        }
+
+        let contact_lens = Lens::new(
+            |u: &User| u.contact.clone(),
+            |u: User, contact| User { contact, ..u },
+        );
+        let email_prism = Prism::new(
+            |c: Contact| match c {
+                Contact::Email(e) => Ok(e),
+                other => Err(other),
+            },
+            Contact::Email,
+        );
+
+        // `Lens ∘ Prism` is an affine traversal: weaken, then compose.
+        let trav = contact_lens.to_traversal().then(email_prism);
+
+        let matched = User {
+            name: "a".to_string(),
+            contact: Contact::Email("a@b".to_string()),
+        };
+        assert_eq!(trav.get_all(&matched), vec!["a@b".to_string()]);
+        assert_eq!(
+            trav.over(matched, |s| s.to_uppercase()).contact,
+            Contact::Email("A@B".to_string())
+        );
+
+        let unmatched = User {
+            name: "a".to_string(),
+            contact: Contact::Phone(4),
+        };
+        assert_eq!(trav.get_all(&unmatched), Vec::<String>::new());
+        assert_eq!(
+            trav.over(unmatched.clone(), |s| s.to_uppercase()),
+            unmatched
+        );
     }
 
     // Composed lens law tests (proptest)

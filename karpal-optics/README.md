@@ -3,6 +3,12 @@
 Profunctor optics for Rust: composable, type-safe accessors for nested data
 structures.
 
+Every optic stores its callbacks as `Arc<dyn Fn … + Send + Sync>`, so every
+optic is `Clone + Send + Sync`, and a callback may capture run-time data
+(an index, a threshold, a calibration constant) instead of being restricted to
+a `fn` pointer. Constructors take `impl Fn … + Send + Sync + 'static`, and
+composition returns the same family — a composed `Lens` is a `Lens`.
+
 ## What's inside
 
 ### Lens
@@ -31,6 +37,29 @@ assert_eq!(reading.get(&raw), 98.6);
 // over — apply a transformation (e.g. unit conversion)
 let celsius = reading.over(raw, |f| (f - 32.0) * 5.0 / 9.0);
 assert!((celsius.reading - 37.0).abs() < 0.01);
+```
+
+### Capturing run-time data
+
+Because a callback is a boxed closure rather than a function pointer, a lens can
+close over data known only at run time — here, which element to focus:
+
+```rust
+use karpal_optics::{Lens, SimpleLens};
+
+fn nth(index: usize) -> SimpleLens<Vec<i32>, i32> {
+    Lens::new(
+        move |v: &Vec<i32>| v[index],
+        move |mut v: Vec<i32>, value| {
+            v[index] = value;
+            v
+        },
+    )
+}
+
+let second = nth(1);
+assert_eq!(second.get(&vec![10, 20, 30]), 20);
+assert_eq!(second.set(vec![10, 20, 30], 99), vec![10, 99, 30]);
 ```
 
 ### Profunctor transform — first-class field modifiers
@@ -87,12 +116,15 @@ for a single struct, that's fine. Lenses pay off when:
 ### Lens composition
 
 Chain lenses with `.then()` to focus multiple levels deep. The result is a
-`ComposedLens` that provides the same `get`, `set`, and `over` interface:
+`Lens` — the same family, with the same `get`, `set`, and `over` interface, and
+`transform` still available:
 
 ```rust
 use karpal_optics::Lens;
 
+#[derive(Clone)]
 struct Company { name: String, ceo: Person }
+#[derive(Clone)]
 struct Person  { name: String, age: u32 }
 
 let ceo = Lens::new(
@@ -115,8 +147,9 @@ let updated = ceo_name.set(co, "Bob".into());
 assert_eq!(updated.ceo.name, "Bob");
 ```
 
-For profunctor-level composition, use nested `transform` calls instead:
-`outer.transform::<FnP>(inner.transform::<FnP>(pab))`.
+Composition no longer loses the profunctor encoding: `ceo_name` is an ordinary
+`Lens`, so `ceo_name.transform::<FnP>(f)` works exactly like it does on a
+hand-written lens.
 
 ### Prism
 
@@ -173,13 +206,20 @@ assert_eq!(double_circle(Shape::Circle(5.0)), Shape::Circle(10.0));
 | `Iso` | Single, invertible | `Profunctor` | Isomorphism between two representations |
 | `Lens` | Single field | `Strong` | Read/write access to a product field |
 | `Prism` | Single variant | `Choice` | Read/write access to a sum variant |
-| `Getter` | Single, read-only | — | Extract a value without modification |
-| `Review` | Single, write-only | — | Construct a value |
-| `Setter` | Single, write-only | — | Modify without reading |
+| `Getter` | Exactly one, read-only | — | Extract a value without modification |
+| `Review` | Construction only | — | Construct a value |
+| `Setter` | Zero, one, or many, modify-only | — | Modify foci without reading them |
 | `Traversal` | Multi-focus | `Traversing` | Read/write access to multiple targets |
 | `Fold` | Multi-focus, read-only | — | Read multiple targets with `Monoid` |
 
-All optics support composition and implement the `Optic` marker trait.
+Every optic implements the `Optic` marker trait, is `Clone + Send + Sync`, and
+composes within its own family. Cross-family composition **weakens the outer
+optic to the result family, then composes same-family**: `lens.to_getter().then(g)`
+is a `Getter`, `prism.to_review().then(r)` is a `Review`, `lens.to_fold().then(f)`
+is a `Fold`, and an `Iso` converts into every family, so it composes anywhere.
+`Lens ∘ Prism` has no name in this crate — the exact join is an affine traversal
+— so it weakens deliberately: `lens.to_traversal().then(prism)`. The crate docs
+carry the full composition table.
 
 ## License
 
