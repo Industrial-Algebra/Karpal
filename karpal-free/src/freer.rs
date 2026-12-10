@@ -172,12 +172,23 @@ impl<F: HKT + 'static, A: 'static> Freer<F, A> {
 
 /// HKT marker for `Freer<F, _>`.
 ///
-/// Note: `FreerF` does not implement `HKT` or `Functor` — a design choice.
-/// An `HKT` marker compiles with `T: 'static` on its `Of` (a GAT *may* add a
-/// bound the trait lacks); the representation stores `Box<dyn Fn(..)>` with
-/// no lifetime bound, so `'static` reaches `A`. A `Functor` impl is what
-/// cannot be written: `Functor::fmap`'s `impl Fn(A) -> B` carries no
-/// `'static`. Use `Freer::fmap` directly.
+/// Note: `FreerF` does not implement `HKT` or `Functor`, and an `HKT` marker
+/// **cannot be written**, with or without `T: 'static` on its `Of`:
+///
+/// - `type Of<T> = Freer<F, T>` — E0310, *the parameter type `T` may not live
+///   long enough*.
+/// - `type Of<T: 'static> = Freer<F, T>` — E0276, *impl has stricter
+///   requirements than trait*: `HKT::Of<T>` is unbounded, and an impl may not
+///   strengthen a GAT's bounds (E0276 is what a *user* of this crate sees;
+///   from inside the crate the same line reports E0310).
+///
+/// The `'static` originates in the representation's unbounded `Box<dyn Fn(..)>`,
+/// which forces `A: 'static`. This is not a GAT limitation: the five markers
+/// whose structs do not require `'static` (`LanF`, `DayF`, `CoyonedaF`, `FreeF`,
+/// `CofreeF`) compile plainly.
+///
+/// A `Functor` impl is blocked for the same reason: `Functor::fmap`'s
+/// `impl Fn(A) -> B` carries no `'static`. Use `Freer::fmap` directly.
 pub struct FreerF<F: HKT + 'static>(PhantomData<F>);
 
 #[cfg(test)]

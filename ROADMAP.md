@@ -138,7 +138,7 @@ Category
 | Construction | Description |
 |-------------|-------------|
 | Coyoneda | Free functor — makes any type constructor a Functor |
-| Yoneda | `forall B. (A -> B) -> F<B>` — optimization via fusion |
+| Yoneda | `Yoneda<F, A, B>` — fusion representation `(F<B>, B -> A)`; one `F::fmap` at `lower` |
 | Free Monad | `Pure(A) \| Roll(F<Free<F, A>>)` — interpreter pattern |
 | Freer Monad | No Functor constraint; uses Kan extension internally |
 | Free Applicative | Static analysis of effects |
@@ -146,7 +146,7 @@ Category
 | Cofree Comonad | `(A, F<Cofree<F, A>>)` — annotated trees, streams |
 | Right Kan Extension | `Ran g h a = forall b. (a -> g b) -> h b` |
 | Left Kan Extension | `Lan g h a = exists b. (g b -> a, h b)` |
-| Codensity | `Ran m m` — performance optimization for free monads |
+| Codensity | CPS monad over `F` — `pure`/`fmap`/`chain` with no `F` bounds; the pure-and-bind fragment, not `Ran F F` |
 | Density | `Lan f f` — comonad from any functor |
 | Day Convolution | Combines two functors; gives Applicative |
 
@@ -472,7 +472,7 @@ infrastructure that Phase 14 and structured emptiness ultimately rest on.
 **Connections to existing phases**:
 - **Phase 8 (Abstract Algebra)**: `BoundedLattice` → `HeytingAlgebra` is a direct extension; the structured emptiness lattice `Ω = { Denied, Granted(0), Granted(n), Granted(∞) }` becomes a concrete subobject classifier
 - **Phase 9 (Adjunctions)**: Sheafification is a left adjoint to the inclusion of sheaves into presheaves; this is a new `Adjunction` instance with deep computational content
-- **Phase 5 (Free Constructions)**: Presheaves *are* the free cocompletion; the Yoneda lemma (karpal-free's `Yoneda<F, A>`) is the embedding theorem for presheaf topoi
+- **Phase 5 (Free Constructions)**: Presheaves *are* the free cocompletion; the Yoneda lemma (karpal-free's `Yoneda<F, A, B>` fusion type) is the embedding theorem for presheaf topoi
 - **Phase 15 (Enriched Categories)**: Enriched topoi generalize to categories enriched over the subobject classifier — connecting directly to Phase 14's LR-enriched categories
 - **Phase 14 (Schubert Types)**: `IntersectionKind` is literally a subobject classifier; Schubert intersection is pullback; structured emptiness is the internal logic of a non-Boolean topos
 

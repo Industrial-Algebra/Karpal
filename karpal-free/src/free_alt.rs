@@ -172,14 +172,39 @@ impl<F: HKT + 'static, B: Clone + 'static, A: 'static> AltNodeDyn<F, A> for Prod
 ///
 /// # `ap`, and why the representation is a tree
 ///
-/// `ap` distributes one alternative over the other:
-/// `ap(alt_i f_i, alt_j a_j) = alt_{i,j} ap(f_i, a_j)`. Materializing that
-/// cartesian product would copy every branch `n` times, but `FreeAp` holds
-/// its effect by value and cannot be cloned, so the product is kept as one
-/// lazy node (`ProductNode`) and interpreted at `retract` time as
-/// `F::ap(ff.retract(), fa.retract())`. For cartesian targets (`VecF`) that
-/// is exactly the distributive product; for `OptionF` it is the target's
-/// own `ap` over the two folded alternatives.
+/// `ap` is the target's own `ap` over the two **folded** sides:
+///
+/// ```text
+/// retract(ap(ff, fa)) == F::ap(ff.retract(), fa.retract())
+/// ```
+///
+/// Materializing a per-branch expansion would copy every branch `n` times, but
+/// `FreeAp` holds its effect by value and cannot be cloned, so the product is
+/// kept as one lazy node (`ProductNode`) and interpreted at `retract` time.
+///
+/// Writing the folded form out per branch, `ap(alt_i f_i, alt_j a_j)` equals
+/// `alt_{i,j} ap(f_i, a_j)` **only when every branch yields at most one
+/// element** — `OptionF`, or `VecF` branches of length ≤ 1 — where the two
+/// sides agree. With `VecF` branches of length > 1 they do not: `F::ap` runs
+/// one nested loop over the two already-folded vectors, while the per-branch
+/// expansion runs a separate loop per branch pair, and the interleaving
+/// differs. Concretely, with the function branch `[[10, 100]]`
+/// (`f10(x) = x + 10`, `f100(x) = x + 100`) and the argument branches
+/// `[[1], [2]]`:
+///
+/// ```text
+/// retract(ap(..))         = [11, 12, 101, 102]   // Vec::ap over [f10, f100] × [1, 2]
+/// alt_{i,j} ap(f_i, a_j)  = [11, 101, 12, 102]   // ap over [1], then ap over [2]
+/// ```
+///
+/// So the honest statement is: `ap` is the target's `ap` over the folded
+/// alternatives, and it coincides with the branch-distributive product exactly
+/// when each branch yields at most one element. The `OptionF` corner is in that
+/// class and does **not** fail:
+/// `ap(lift_f(Some(f)), alt(lift_f(None), lift_f(Some(a))))` is `Some(f(a))`.
+///
+/// `count_alternatives` and `count_effects` count the **expanded tree**
+/// (`|ff| · |fa|` branch pairs), not effects actually evaluated.
 pub struct FreeAlt<F: HKT + 'static, A: 'static> {
     inner: Box<dyn AltNodeDyn<F, A>>,
 }
@@ -236,13 +261,16 @@ impl<F: HKT + 'static, A: 'static> FreeAlt<F, A> {
         }
     }
 
-    /// Apply: `self` supplies functions, `other` supplies arguments across
-    /// every alternative pair (the free Alternative's distributive `ap`).
+    /// Apply: `self` supplies functions, `other` supplies arguments, and the
+    /// result interprets as the target's own `ap` over the two folded
+    /// alternatives:
     ///
-    /// Interpreting the result gives the target's `ap` over the two folded
-    /// alternatives, i.e. the Alternative law `ap` distributes over `alt`
-    /// for cartesian targets, and `ap(zero(), x) == zero()` always (the
-    /// annihilation law, which holds in every `Alternative` instance).
+    /// `retract(ap(ff, fa)) == F::ap(ff.retract(), fa.retract())`
+    ///
+    /// That is the branch-distributive product when every branch yields at
+    /// most one element (`OptionF`, singleton `VecF` branches) and differs from
+    /// it otherwise — see the note on the type for the `VecF` counterexample.
+    /// `ap(zero(), x)` retracts to `F::zero()` (the annihilation law).
     pub fn ap<B: Clone + 'static, C: 'static>(self, other: FreeAlt<F, B>) -> FreeAlt<F, C>
     where
         A: Fn(B) -> C + 'static,
@@ -277,12 +305,24 @@ impl<F: HKT + 'static, A: 'static> FreeAlt<F, A> {
 
 /// Marker type for `FreeAlt<F, _>`.
 ///
-/// Note: `FreeAltF` does not implement `HKT`, `Functor`, `Alt`, or `Plus` —
-/// a design choice. An `HKT` marker compiles with `T: 'static` on its `Of`
-/// (a GAT *may* add a bound the trait lacks); the representation stores
-/// `Box<dyn Fn(..)>` with no lifetime bound, so `'static` reaches `A`. The
-/// class impls are what cannot be written: their closures carry no
-/// `'static`. Use `FreeAlt` methods directly.
+/// Note: `FreeAltF` implements none of `HKT`, `Functor`, `Alt`, or `Plus`, and
+/// an `HKT` marker **cannot be written**, with or without `T: 'static` on its
+/// `Of`:
+///
+/// - `type Of<T> = FreeAlt<F, T>` — E0310, *the parameter type `T` may not
+///   live long enough*.
+/// - `type Of<T: 'static> = FreeAlt<F, T>` — E0276, *impl has stricter
+///   requirements than trait*: `HKT::Of<T>` is unbounded, and an impl may not
+///   strengthen a GAT's bounds (E0276 is what a *user* of this crate sees;
+///   from inside the crate the same line reports E0310).
+///
+/// The `'static` originates in the representation's unbounded `Box<dyn
+/// Fn(..)>` / `Box<dyn AltNodeDyn<F, A>>`, which forces `A: 'static`. This is
+/// not a GAT limitation: the five markers whose structs do not require
+/// `'static` (`LanF`, `DayF`, `CoyonedaF`, `FreeF`, `CofreeF`) compile plainly.
+/// Since `Self: HKT` is unavailable, no class impl is reachable at all — and a
+/// `Functor::fmap` would in any case need `'static` on its closure. Use
+/// `FreeAlt` methods directly.
 pub struct FreeAltF<F: HKT + 'static>(PhantomData<F>);
 
 #[cfg(test)]
@@ -589,6 +629,68 @@ mod law_tests {
                 .retract();
             let expect = VecF::alt(fa, fb);
             prop_assert_eq!(got, expect);
+        }
+    }
+
+    // ---- `ap`'s definition, on three instances ----------------------------
+    //
+    // `retract(ap(ff, fa)) == F::ap(ff.retract(), fa.retract())` — the target's
+    // own `ap` over the two *folded* alternatives, which is what `ProductNode`
+    // computes. It is the one equation that holds in general: the per-branch
+    // form `alt_{i,j} ap(f_i, a_j)` agrees only when every branch yields at
+    // most one element (see the type doc's `[11, 12, 101, 102]` vs
+    // `[11, 101, 12, 102]`).
+    //
+    // Three instances: `OptionF` (two branches per side), `VecF` with singleton
+    // branches, and `VecF` with multi-element branches — the last is where the
+    // folded `ap` and the per-branch product interleave differently.
+    proptest! {
+        #[test]
+        fn ap_retracts_to_target_ap_over_folded_alternatives(
+            a in any::<i32>(),
+            b in any::<i32>(),
+            xs in prop::collection::vec(any::<i32>(), 0..4),
+            ys in prop::collection::vec(any::<i32>(), 0..4),
+        ) {
+            let f: fn(i32) -> i32 = |x| x.wrapping_add(1);
+            let g: fn(i32) -> i32 = |x| x.wrapping_mul(2);
+
+            // (1) `OptionF`: two function branches, two argument branches.
+            let mk_ff = || {
+                FreeAlt::<OptionF, fn(i32) -> i32>::lift_f(Some(f))
+                    .alt(FreeAlt::lift_f(Some(g)))
+            };
+            let mk_fa = || {
+                FreeAlt::<OptionF, i32>::lift_f(Some(a))
+                    .alt(FreeAlt::lift_f(if b % 2 == 0 { None } else { Some(b) }))
+            };
+            prop_assert_eq!(
+                mk_ff().ap(mk_fa()).retract(),
+                OptionF::ap(mk_ff().retract(), mk_fa().retract())
+            );
+
+            // (2) `VecF` with singleton branches.
+            let mk_ff_single = || {
+                FreeAlt::<VecF, fn(i32) -> i32>::lift_f(vec![f])
+                    .alt(FreeAlt::lift_f(vec![g]))
+            };
+            let mk_fa_single = || {
+                FreeAlt::<VecF, i32>::lift_f(vec![a]).alt(FreeAlt::lift_f(vec![b]))
+            };
+            prop_assert_eq!(
+                mk_ff_single().ap(mk_fa_single()).retract(),
+                VecF::ap(mk_ff_single().retract(), mk_fa_single().retract())
+            );
+
+            // (3) `VecF` with multi-element branches on both sides.
+            let mk_ff_multi = || FreeAlt::<VecF, fn(i32) -> i32>::lift_f(vec![f, g]);
+            let mk_fa_multi = || {
+                FreeAlt::<VecF, i32>::lift_f(xs.clone()).alt(FreeAlt::lift_f(ys.clone()))
+            };
+            prop_assert_eq!(
+                mk_ff_multi().ap(mk_fa_multi()).retract(),
+                VecF::ap(mk_ff_multi().retract(), mk_fa_multi().retract())
+            );
         }
     }
 }

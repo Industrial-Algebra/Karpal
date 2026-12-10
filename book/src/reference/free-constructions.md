@@ -7,12 +7,12 @@ Free constructions generate algebraic structure "for free" from a type construct
 | Type                 | What it gives you       | Key idea                                                                 |
 |----------------------|-------------------------|--------------------------------------------------------------------------|
 | `Coyoneda<F, A, B>`  | Free Functor            | `fmap` without `F: Functor`, deferred until `lower()`                    |
-| `Yoneda<F, A>`       | Map fusion              | O(1) map composition via CPS; `lift` requires `F: Functor`               |
+| `Yoneda<F, A, B>`   | Map fusion              | Fusion representation `(F<B>, B → A)`; one `F::fmap` at `lower`         |
 | `Free<F, A>`         | Free Monad              | Build monadic programs as data, interpret with `fold_map`                |
 | `Cofree<F, A>`       | Cofree Comonad          | Annotated trees/streams; `F` determines branching shape                  |
 | `Freer<F, A>`        | Free Monad (no Functor) | Like `Free` but no `F: Functor` until `fold_map`                         |
 | `Lan<G, H, A, B>`    | Left Kan Extension      | Generalises Coyoneda; `fmap` composes extract functions                  |
-| `Ran` (trait)        | Right Kan Extension     | CPS form `∀R. (A → G R) → H R`; generalises Codensity                    |
+| `Ran` (trait)        | Right Kan Extension     | CPS form `∀R. (A → G R) → H R`; the full-eliminator form of Codensity   |
 | `Codensity<F, A>`    | CPS Monad               | `pure`/`chain` without bounds; `to_monad` needs `F: Applicative + Chain` |
 | `Density<W, A>`      | CPS Comonad             | `extract`/`fmap` without bounds on `W`                                   |
 | `Day<F, G, A, B, C>` | Day Convolution         | Pairs two functors with a combining function; interprets via two NTs     |
@@ -77,57 +77,71 @@ assert_eq!(result, Some(25)); // (1+1)*10+5
 ```
 
 
-### Yoneda\<F, A\>
+### Yoneda\<F, A, B\>
 
-The Yoneda lemma as a data type -- O(1) map composition via CPS.
+The Yoneda lemma as a data type -- the **fusion representation** `(F<B>, B → A)`.
 
 
 #### Definition
 
 ``` rust
-pub struct Yoneda<F: HKT + Functor + 'static, A: 'static> {
-    inner: Box<dyn YonedaLower<F, A>>,
+pub struct Yoneda<F: HKT + Functor + 'static, A: 'static, B: 'static> {
+    f: Box<dyn Fn(B) -> A>,
+    fb: F::Of<B>,
+    _marker: PhantomData<F>,
 }
 
 pub struct YonedaF<F: HKT + Functor + 'static>(PhantomData<F>);
 ```
 
-`Yoneda<F, A>` is similar to Coyoneda, but `lift` requires `F: Functor`. The benefit is **map fusion**: chaining N `fmap` calls composes the functions before applying them to `F`, so `lower()` makes only one pass through the structure.
+The lemma, in this direction, is `Nat(Hom(A, -), F) ≅ F(A)`: a natural
+transformation from the hom-functor into `F` is one element of `F(A)`.
+`Yoneda<F, A, B>` is **not** that bijection — it stores a value `F<B>` and a
+function `B → A`, the same pair `Coyoneda` stores, and `lower` fuses the
+accumulated functions into a single `F::fmap`. `B` is the original ("base") type
+from `lift`; `fmap` changes only `A`.
+
+`lift` does not use `F`'s functor structure: it stores the identity and never
+calls `F::fmap`. The `F: Functor` bound sits on the `impl` block because the
+block's other method, `lower`, is where `F::fmap` is invoked. It is a
+**capability restriction**, not an additional guarantee: `Yoneda` and `Coyoneda`
+store the same `(F<B>, B → A)`, fuse identically, and lower with one `F::fmap`;
+the bound buys only that `lower` needs no bound at the call site.
 
 #### Key Methods
 
 ``` rust
-impl<F: HKT + Functor + 'static, A: Clone + 'static> Yoneda<F, A> {
-    /// Lift F<A> into Yoneda. Requires F: Functor (unlike Coyoneda).
+impl<F: HKT + Functor + 'static, A: 'static> Yoneda<F, A, A> {
+    /// Lift F<A> into Yoneda<F, A, A>. Stores the identity; no F::fmap call.
     pub fn lift(fa: F::Of<A>) -> Self;
 }
 
-impl<F: HKT + Functor + 'static, A: 'static> Yoneda<F, A> {
-    /// Lower back to F<A> by applying accumulated transformations.
+impl<F: HKT + Functor + 'static, A: 'static, B: 'static> Yoneda<F, A, B> {
+    /// Lower back to F<A>: one F::fmap with the composed function.
     pub fn lower(self) -> F::Of<A>;
 
-    /// Map a function -- composed into the CPS, deferred until lower().
-    pub fn fmap<B: 'static>(self, f: impl Fn(A) -> B + 'static) -> Yoneda<F, B>;
+    /// Map a function -- composed onto the stored transform, deferred to lower().
+    pub fn fmap<C: 'static>(self, g: impl Fn(A) -> C + 'static) -> Yoneda<F, C, B>;
 }
 ```
 
 #### Coyoneda vs Yoneda
 
-|                           | Coyoneda                        | Yoneda                              |
-|---------------------------|---------------------------------|-------------------------------------|
-| `lift` requires Functor?  | No                              | Yes                                 |
-| `fmap` requires Functor?  | No                              | No                                  |
-| `lower` requires Functor? | Yes                             | No (already lifted)                 |
-| Use case                  | Make non-Functor types mappable | Fuse chains of maps for performance |
+|                           | Coyoneda                        | Yoneda                                       |
+|---------------------------|---------------------------------|----------------------------------------------|
+| `lift` requires Functor?  | No                              | Yes, on the impl block -- but `lift` never calls `F::fmap` |
+| `fmap` requires Functor?  | No                              | No                                           |
+| `lower` requires Functor? | Yes, at the call site           | No -- discharged when the value was built    |
+| Use case                  | Make non-Functor types mappable | Fuse chains of maps with `F: Functor` in hand |
 
 #### Example
 
 ``` rust
-use karpal_free::{Yoneda, YonedaF};
+use karpal_free::Yoneda;
 use karpal_core::hkt::OptionF;
 
 // Yoneda fuses multiple fmaps into a single pass
-let result = Yoneda::<OptionF, i32>::lift(Some(42))
+let result = Yoneda::<OptionF, i32, i32>::lift(Some(42))
     .fmap(|x| x * 2)
     .fmap(|x| format!("val={}", x))
     .lower();
@@ -257,7 +271,8 @@ The Cofree Comonad -- annotated trees/streams where `F` determines the branching
 /// The choice of F determines the shape:
 ///   OptionF  -> a non-empty list (finite stream)
 ///   VecF     -> a rose tree
-///   IdentityF -> an infinite stream
+///   IdentityF -> uninhabited: tail must already be a Cofree<IdentityF, A>,
+///                so no value of the type can be constructed at all
 pub struct Cofree<F: HKT, A> {
     pub head: A,
     pub tail: Box<F::Of<Cofree<F, A>>>,
@@ -268,6 +283,15 @@ pub struct CofreeF<F: HKT>(PhantomData<F>);
 ```
 
 `Cofree<F, A>` is the dual of the Free Monad. Where Free builds up effects layer by layer, Cofree builds up **context** -- every node in the tree carries a value and can see its entire subtree.
+
+`Cofree` is strict in its tail: `tail` is an eagerly built
+`Box<F::Of<Cofree<F, A>>>` and `unfold` builds every descendant before it
+returns, so finiteness is a property of `F`. For `OptionF`/`VecF` (whose
+`Of<T>` is strict in `T`) values are finite and `unfold` needs a terminating
+seed. For a thunk-shaped `F` they are not: with
+`struct ThunkF; impl HKT for ThunkF { type Of<T> = fn() -> T; }`,
+`Cofree<ThunkF, A>` holds an infinite branch, because boxing a function pointer
+does not call it.
 
 #### Key Methods
 
@@ -400,7 +424,7 @@ impl<F: HKT + 'static, A: 'static> Freer<F, A> {
 |------------------------------------|------------------------------------------|----------------------|
 | `lift_f`/`chain` require Functor?  | Yes                                      | No                   |
 | `fold_map` requires Functor?       | Yes                                      | Yes                  |
-| Implements `HKT`/`Functor` traits? | Yes (`FreeF`)                            | No (GAT limitation)  |
+| Implements `HKT`/`Functor` traits? | Yes (`FreeF`)                            | No (`Freer` requires `A: 'static`) |
 | Use case                           | `F: Functor` available, want trait impls | `F` is not a Functor |
 
 #### Laws
@@ -525,7 +549,7 @@ pub trait Ran<G: HKT, H: HKT> {
 pub fn ran_fmap<G, H, A, B, T, F>(ran: T, f: F) -> RanMapped<G, H, A, B, T, F>;
 ```
 
-`Ran` is the dual of [Lan](#lan). Where Lan uses an existential (hidden type), Ran uses a universal (works for all types). In Rust, this means Ran must be a **trait** rather than a concrete type, since trait objects cannot have generic methods. When `G = H = F`, Ran specialises to [Codensity](#codensity).
+`Ran` is the dual of [Lan](#lan). Where Lan uses an existential (hidden type), Ran uses a universal (works for all types). In Rust, this means Ran must be a **trait** rather than a concrete type, since trait objects cannot have generic methods. Its eliminator is `∀R. (A → G R) → H R`; at `G = H = F` that is `∀R. (A → F R) → F R`. [Codensity](#codensity) is **not** that type — it has no constructor that introduces an `F` effect, so it is the pure-and-bind fragment (see its section).
 
 #### Example
 
@@ -561,7 +585,8 @@ The Codensity Monad -- CPS transform of a type constructor. `pure`, `fmap`, `cha
 #### Definition
 
 ``` rust
-/// Codensity<F, A> = forall R. (A -> F R) -> F R
+/// Codensity<F, A> -- a tree of pure / fmap / chain nodes, lowered into F.
+/// It is the pure-and-bind fragment, NOT `forall R. (A -> F R) -> F R`.
 /// Implemented as a dyn-safe computation tree (Pure/Map/Bind layers).
 pub struct Codensity<F: HKT + 'static, A: 'static> {
     inner: Box<dyn CodensityInner<F, A>>,
@@ -570,7 +595,7 @@ pub struct Codensity<F: HKT + 'static, A: 'static> {
 pub struct CodensityF<F: HKT + 'static>(PhantomData<F>);
 ```
 
-`Codensity<F, A>` is the right Kan extension of `F` along itself (`Ran F F A`), specialised into a concrete type. The key property: `pure`, `fmap`, and `chain` require **no bounds on `F`**. Only `to_monad` needs `F: Applicative + Chain`. Wrapping a free monad in Codensity can improve asymptotic performance of left-associated binds.
+`Codensity<F, A>` is a CPS-shaped computation over `F` -- the **pure-and-bind fragment** of the Codensity monad, not `Ran F F`. The right Kan extension's eliminator is `∀R. (A → F R) → F R`: answering it means handing the caller's continuation an `F` value, so the value would have to store an `F`-effect of its own — and this fragment has no constructor that introduces one. Every value therefore lowers to `F::pure(a)`, so `Codensity<OptionF, A>` cannot stand for `None`. The key property: `pure`, `fmap`, and `chain` require **no bounds on `F`**. Only `to_monad` needs `F: Applicative + Chain`. Wrapping a free monad in Codensity can improve asymptotic performance of left-associated binds.
 
 #### Key Methods
 
@@ -913,13 +938,13 @@ The Free Alternative -- choice among zero or more applicative computations.
 /// FreeAlt f a ≅ [FreeAp f a]
 /// An empty list is zero (failure), multiple elements represent choice.
 pub struct FreeAlt<F: HKT + 'static, A: 'static> {
-    alternatives: Vec<FreeAp<F, A>>,
+    inner: Box<dyn AltNodeDyn<F, A>>,   // private: branch lists, choices, maps, products
 }
 
 pub struct FreeAltF<F: HKT + 'static>(PhantomData<F>);
 ```
 
-`FreeAlt<F, A>` wraps a list of `FreeAp<F, A>` branches. An empty list represents `zero` (failure/no alternatives). `alt` combines two alternatives by concatenating their branches. `retract` collapses into `F`'s own Alternative by folding branches with `F::alt`.
+`FreeAlt<F, A>` is semantically a list of `FreeAp<F, A>` branches: an empty list is `zero` (failure/no alternatives), and `alt` introduces a choice. The private representation is a node tree rather than a `Vec`, so `ap` can keep the product lazy — a `FreeAp` branch owns its effect by value and cannot be cloned `n` times. `retract` collapses into `F`'s own Alternative by folding branches with `F::alt`.
 
 #### Key Methods
 
@@ -940,6 +965,10 @@ impl<F: HKT + 'static, A: 'static> FreeAlt<F, A> {
     /// Map a function over all branches.
     pub fn fmap<B: 'static>(self, f: impl Fn(A) -> B + 'static) -> FreeAlt<F, B>;
 
+    /// Apply: interpret as F::ap(ff.retract(), fa.retract()).
+    pub fn ap<B: Clone + 'static, C: 'static>(self, other: FreeAlt<F, B>) -> FreeAlt<F, C>
+    where A: Fn(B) -> C + 'static;
+
     /// Collapse into F's own Alternative.
     pub fn retract(self) -> F::Of<A> where F: Alternative;
 
@@ -952,6 +981,19 @@ impl<F: HKT + 'static, A: 'static> FreeAlt<F, A> {
 ```
 
 #### Laws
+
+`ap`'s definition (the only equation that holds in general):
+
+``` rust
+ff.ap(fa).retract() == F::ap(ff.retract(), fa.retract())
+```
+
+The per-branch form `ap(alt_i f_i, alt_j a_j) == alt_{i,j} ap(f_i, a_j)` agrees
+with it only when every branch yields at most one element (`OptionF`, singleton
+`VecF` branches). With `VecF` branches of length > 1 the interleaving differs:
+function branches `[[10, 100]]`, argument branches `[[1], [2]]` give
+`[11, 12, 101, 102]` from `retract(ap(..))` and `[11, 101, 12, 102]` from the
+per-branch expansion.
 
 
 Alt Associativity
@@ -1006,11 +1048,11 @@ assert_eq!(z.retract(), None);
 
 **Exposed type parameters** (Coyoneda, Lan, Day): These types keep type parameters visible (e.g. `B` in `Coyoneda<F, A, B>`, or `B, C` in `Day<F, G, A, B, C>`) representing the original values inside the functors. This is the simplest encoding and avoids trait objects for the core structure, though `fmap` closures still require `Box<dyn Fn>`.
 
-**Trait objects with dyn-safe traits** (Yoneda, Codensity, Density, Freer, FreeAp): These types erase an internal type parameter via `Box<dyn Trait>`. This requires `F: 'static` and `A: 'static` bounds everywhere. Due to a Rust GAT limitation (you cannot add `T: 'static` to `type Of<T>` in a trait impl when the trait definition doesn't have it), marker types like `CodensityF`, `FreerF`, `FreeApF`, and `FreeAltF` **cannot implement** the `HKT` or `Functor` traits. Use the inherent methods instead.
+**Trait objects with dyn-safe traits** (Yoneda, Codensity, Density, Freer, FreeAp, FreeAlt): These types erase an internal type parameter behind `Box<dyn Trait>` or `Box<dyn Fn>`. The trait objects carry no lifetime bound, which forces `F: 'static` and `A: 'static` throughout. Because the structs require `A: 'static`, **no `HKT` marker can be written at all** — `type Of<T> = …<F, T>` fails with E0310 (*the parameter type `T` may not live long enough*), and adding the bound (`type Of<T: 'static>`) fails with E0276 (*impl has stricter requirements than trait*), since `HKT::Of<T>` is unbounded and an impl may not strengthen a GAT's bounds. So `YonedaF`, `CodensityF`, `DensityF`, `FreerF`, `FreeApF` and `FreeAltF` implement neither `HKT` nor `Functor`. This is not a GAT limitation: the markers whose structs do not require `'static` (`LanF`, `DayF`, `CoyonedaF`, `FreeF`, `CofreeF`) compile plainly. Use the inherent methods instead.
 
 **Recursive enums/structs** (Free, Cofree): These use direct recursion (not trait objects), so they avoid the `'static` limitation entirely. `FreeF` implements `HKT + Functor`; `CofreeF` implements the full `HKT + Functor + Extend + Comonad` chain.
 
-**Composite wrappers** (FreeAlt): Built on top of other free constructions. `FreeAlt<F, A>` is simply `Vec<FreeAp<F, A>>`, providing Alternative structure by combining applicative branches.
+**Composite wrappers** (FreeAlt): Built on top of other free constructions. `FreeAlt<F, A>` is semantically `[FreeAp<F, A>]` — zero or more applicative branches combined with `F::alt` — but its private representation is a lazy node tree, so `ap` never has to clone a branch. Its `ap` interprets as `F::ap(ff.retract(), fa.retract())`; the per-branch distributive form agrees only when every branch yields at most one element (see the `[11, 12, 101, 102]` vs `[11, 101, 12, 102]` counterexample in `FreeAlt`'s crate docs).
 
 ### Kan extension relationships
 
@@ -1020,7 +1062,7 @@ Several of these types are specialisations of Kan extensions:
 |---------------------------|----------------|---------------------|
 | `Lan<IdentityF, F, A, B>` | G = Identity   | Coyoneda\<F, A, B\> |
 | `Lan<W, W, A, S>`         | G = H = W      | Density\<W, A\>     |
-| `Ran<F, F>`               | G = H = F      | Codensity\<F, A\>   |
+| `Ran<F, F>`               | G = H = F      | the CPS monad Codensity approximates (it keeps only `pure`/`chain`) |
 
 ### Why Free doesn't implement the Monad trait
 
@@ -1066,7 +1108,7 @@ let result: M::Of<A> = free_m.retract();
 
 ### Why Ran is a trait, not a struct
 
-Ran encodes a universally quantified function: `∀R. (A → G R) → H R`. In Rust, this requires a generic method `run_ran<R>`, which cannot be made object-safe. Unlike Codensity (which restricts to a single eliminator `to_monad`), Ran preserves the full generality of `∀R`, so it must remain a trait. Use `ran_fmap` for functor-like mapping over Ran implementations.
+Ran encodes a universally quantified function: `∀R. (A → G R) → H R`. In Rust, this requires a generic method `run_ran<R>`, which cannot be made object-safe. `Codensity` keeps only a single eliminator, `to_monad`, and only the pure-and-bind fragment behind it; Ran keeps the whole `∀R` quantifier, so it must remain a trait. Use `ran_fmap` for functor-like mapping over Ran implementations.
 
 ## See Also
 

@@ -26,9 +26,12 @@
 //! - **[`Codensity`] is the pure-and-bind fragment, not `Ran F F`.** No
 //!   constructor introduces an `F` effect, so every lowering is
 //!   `F::pure(a)`; `Codensity<OptionF, A>` cannot represent `None`.
-//! - **[`Cofree`] is strict and finite.** `tail` is an eagerly built
-//!   `Box<F::Of<Cofree<F, A>>>`, so `unfold` needs a terminating seed; it
-//!   cannot produce an infinite stream.
+//! - **[`Cofree`] is strict in its tail, and finiteness is a property of
+//!   `F`.** `tail` is an eagerly built `Box<F::Of<Cofree<F, A>>>`, so `unfold`
+//!   needs a terminating seed. That rules out infinite structures for a
+//!   `F::Of` that is itself strict in `T` (`Option`, `Vec`) — and
+//!   `Cofree<IdentityF, _>` is uninhabited outright — but a thunk-shaped `F`
+//!   (`type Of<T> = fn() -> T`) holds an infinite branch.
 //!
 //! Both are design boundaries, not documentation gaps: each type's own doc
 //! says what the stronger thing would require and why it is not there.
@@ -87,7 +90,8 @@ extern crate alloc;
 #[cfg(any(feature = "std", feature = "alloc"))]
 pub mod codensity;
 /// [`Cofree`]: the dual of the free monad — a value at every node of an
-/// `F`-branching structure. Strict, and therefore finite.
+/// `F`-branching structure. Strict in the tail; whether values are finite is a
+/// property of `F`.
 #[cfg(any(feature = "std", feature = "alloc"))]
 pub mod cofree;
 /// [`Coyoneda`]: the free functor — `fmap` with no `Functor` bound on `F`,

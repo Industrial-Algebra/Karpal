@@ -20,21 +20,46 @@ use karpal_core::hkt::HKT;
 /// determined by `F`. The choice of `F` determines the shape:
 /// - `OptionF` → a non-empty list (finite stream)
 /// - `VecF` → a finitely-branching rose tree
-/// - `IdentityF` → a **finite** single branch (see *Strictness*)
+/// - `IdentityF` → **uninhabited** — no value of `Cofree<IdentityF, _>` can be
+///   constructed at all (see *Strictness*)
 ///
 /// Each node carries a value (`head`) and subtrees (`tail`).
 ///
 /// # Strictness
 ///
-/// `Cofree` is **strict**: `tail` is an eagerly constructed
-/// `Box<F::Of<Cofree<F, A>>>`, and `unfold` builds every descendant before
-/// returning the root. Every `Cofree` value is therefore finite, and
-/// `unfold` must be given a **terminating** seed function — a seed that
-/// recurses forever (`Cofree::<IdentityF, _>::unfold(0, |s| (*s, s + 1))`)
-/// overflows the stack. An infinite stream would need a lazy tail, which
+/// `Cofree` stores its subtrees as an eager `Box<F::Of<Cofree<F, A>>>` —
+/// *strict in the tail* — and `unfold` builds every descendant before it
+/// returns the root. Whether the resulting values are finite is a property of
+/// **`F`**:
+///
+/// - `OptionF` / `VecF`: finite — a non-empty list / rose tree. `unfold` needs
+///   a terminating seed function.
+/// - `IdentityF`: **uninhabited**. `IdentityF::Of<T> = T`, so `tail` must
+///   already be a `Cofree<IdentityF, A>`; no finite expression closes that
+///   loop, so the type has no value:
+///
+///   ```compile_fail
+///   use karpal_core::hkt::IdentityF;
+///   use karpal_free::Cofree;
+///
+///   // E0308: `tail` must be a `Cofree<IdentityF, i32>`, which would need
+///   // another `Cofree<IdentityF, i32>` — the type has no finite inhabitant.
+///   let _ = Cofree::<IdentityF, i32>::new(1, 2);
+///   ```
+///
+/// - Arbitrary `F`: a strict tail makes infinite structures impossible
+///   **only when `F::Of<T>` is itself strict in `T`**. `Option` and `Vec` are;
+///   a thunk-shaped `F` is not. With `struct ThunkF; impl HKT for ThunkF {
+///   type Of<T> = fn() -> T; }`, `Cofree<ThunkF, A>` holds an infinite branch:
+///   boxing a function pointer does not call it, so `Cofree::new(1, two)`
+///   builds immediately and each `(node.tail)()` yields the next node — no
+///   overflow, and no laziness beyond the function pointer. (Tested: the
+///   `cofree_over_a_thunk_functor_holds_an_infinite_branch` regression test.)
+///
+/// An infinite stream over a *strict* `F` would need a lazy tail, which
 /// `F::Of` — a pure GAT — cannot express without a thunk type; that is a
-/// change to the public `tail` field, not a doc fix. For productive
-/// infinite structures, use an explicit `Vec`/iterator-based stream type.
+/// change to the public `tail` field, not a doc fix. For productive infinite
+/// structures over `OptionF`/`VecF`, use a thunked or iterator-based type.
 pub struct Cofree<F: HKT, A> {
     /// The value at this node.
     pub head: A,
@@ -101,7 +126,9 @@ impl<F: HKT + Functor, A> Cofree<F, A> {
     /// The function takes a seed and returns `(head, F<Seed>)` — the value
     /// at this node and seeds for the subtrees.
     ///
-    /// **Terminating seeds only** — see *Strictness* on the type.
+    /// **Terminating seeds only** — `unfold` builds every descendant before it
+    /// returns, so a seed function that recurses forever never returns. See
+    /// *Strictness* on the type.
     pub fn unfold<Seed>(seed: Seed, f: impl Fn(&Seed) -> (A, F::Of<Seed>)) -> Self {
         Self::unfold_inner(seed, &f)
     }
@@ -224,6 +251,34 @@ mod tests {
     fn unfold_of_a_nonterminating_seed_is_not_supported() {
         use karpal_core::hkt::IdentityF;
         let _infinite = Cofree::<IdentityF, u64>::unfold(0, |s| (*s, s + 1));
+    }
+
+    // A strict tail does not make infinite structures impossible for *every*
+    // `F`: `fn() -> T` is not strict in `T`, so `Cofree<ThunkF, A>` holds an
+    // infinite branch. Boxing the function pointer does not call it, so the
+    // value is built immediately and no stack is consumed — `head` is readable
+    // at the root and at each child, forever.
+    #[test]
+    fn cofree_over_a_thunk_functor_holds_an_infinite_branch() {
+        struct ThunkF;
+
+        impl HKT for ThunkF {
+            type Of<T> = fn() -> T;
+        }
+
+        fn two() -> Cofree<ThunkF, i32> {
+            Cofree::new(2, two as fn() -> Cofree<ThunkF, i32>)
+        }
+
+        let root: Cofree<ThunkF, i32> = Cofree::new(1, two as fn() -> Cofree<ThunkF, i32>);
+        assert_eq!(root.head, 1);
+
+        let child = (root.tail)();
+        assert_eq!(child.head, 2);
+
+        // ... and the branch never ends: the child's tail is the same seed.
+        let grandchild = (child.tail)();
+        assert_eq!(grandchild.head, 2);
     }
 
     #[test]

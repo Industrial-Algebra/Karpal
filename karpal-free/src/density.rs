@@ -153,19 +153,30 @@ impl<W: HKT + 'static, A: 'static, B: 'static> DensityDyn<W, B> for ExtendNode<W
 ///
 /// # What the comonad laws pin here
 ///
-/// `Density`'s public surface yields an `A` only through its one stored
-/// `extract` function, so every type-correct `extend` is *observationally
-/// equivalent* — the counit and associativity laws cannot be falsified by
-/// mutating the internals (the 0.10 audit's mutation probe found the space
-/// empty). What the laws **do** pin is that `duplicate`/`extend` rebuild at
-/// the **same existential source**; `duplicate_over_vector_source` tests
-/// exactly that, and is the one with teeth.
+/// `extract` is the **only** public observation: it applies the one stored
+/// function to the one stored source. `fmap`, `duplicate` and `extend` all
+/// return another `Density` whose `extract` bottoms out in that same
+/// application, and no public method returns a `W::Of<S>` — the source is
+/// reachable only through the caller's own extraction function. A mutant that
+/// preserves `extract` is therefore invisible through the public API:
+/// `Density::<VecF, i32>::lift(vec![2, 2, 2], |v| v.iter().product())` and
+/// `Density::<VecF, i32>::lift(vec![8], |v| v.iter().product())` both extract
+/// `8`, and nothing distinguishes them.
+///
+/// What the laws **do** pin, and what is publicly observable, is that
+/// `extend` calls its function exactly once per observation —
+/// `extend_calls_k_exactly_once_per_extract` fails for an `extend` that calls
+/// it twice, which no value-level property can catch. The "rebuild at the same
+/// source" invariant is a design property, not separately observable:
+/// `duplicate_then_extract_twice_yields_the_extracted_value` is a regression
+/// check for it, not a witness (its single observation is the product, which
+/// cannot tell `[2, 2, 2]` from `[8]`). The internals are pinned only as far
+/// as `extract` can see; the laws themselves are checked by the `law_tests`
+/// properties.
 ///
 /// Note: `DensityF` does not implement `HKT` or `Comonad` — a design choice.
-/// An `HKT` marker cannot be written even with `T: 'static` on its `Of`: the
-/// stored `dyn DensityDyn<W, A>` mentions `A` in its own methods, and the
-/// outlives obligation cannot be discharged at the marker (see
-/// [`DensityF`]). Use inherent methods instead.
+/// An `HKT` marker cannot be written, with or without `T: 'static` on its `Of`
+/// (see [`DensityF`]). Use inherent methods instead.
 pub struct Density<W: HKT + 'static, A: 'static> {
     inner: Box<dyn DensityDyn<W, A>>,
 }
@@ -234,13 +245,23 @@ impl<W: HKT + 'static, A: 'static> Density<W, A> {
 /// Marker type for `Density<W, _>`.
 ///
 /// Note: `DensityF` does not implement `HKT` or `Comonad` — a design choice.
-/// Unlike the other markers here, an `HKT` marker for `Density` cannot be
-/// written even *with* `T: 'static` on its `Of` (the compiler asks for the
-/// impossible `'static + 'static`): `Density` stores a `dyn DensityDyn<W, A>`
-/// whose methods mention `A`, and that outlives obligation cannot be
-/// discharged at the marker. This is not a GAT limitation either — it is the
-/// trait object. Use `Density::extract`, `Density::fmap`, `Density::duplicate`
-/// and `Density::extend` directly.
+/// An `HKT` marker cannot be written, with or without `T: 'static` on its
+/// `Of`:
+///
+/// - `type Of<T> = Density<W, T>` — E0310, *the parameter type `T` may not
+///   live long enough*.
+/// - `type Of<T: 'static> = Density<W, T>` — E0276, *impl has stricter
+///   requirements than trait*: `HKT::Of<T>` is unbounded, and an impl may not
+///   strengthen a GAT's bounds (E0276 is what a *user* of this crate sees;
+///   from inside the crate the same line reports E0310).
+///
+/// `Density` requires `A: 'static` because it stores a `dyn DensityDyn<W, A>`
+/// whose methods mention `A`. That is a detail of *which* unbounded trait
+/// object forces the bound — not a different kind of failure: the same
+/// mechanism blocks the other five bounded markers in this crate, and the
+/// five markers whose structs do not require `'static` (`LanF`, `DayF`,
+/// `CoyonedaF`, `FreeF`, `CofreeF`) compile plainly. Use `Density::extract`,
+/// `Density::fmap`, `Density::duplicate` and `Density::extend` directly.
 pub struct DensityF<W: HKT + 'static>(PhantomData<W>);
 
 #[cfg(test)]
@@ -357,7 +378,11 @@ mod tests {
     }
 
     #[test]
-    fn duplicate_over_vector_source() {
+    fn duplicate_then_extract_twice_yields_the_extracted_value() {
+        // Regression check, not a teeth-bearing test: this test's one
+        // observation is the product, and `[2, 2, 2]` and `[8]` extract to the
+        // same `8`, so it cannot distinguish one source from another (see the
+        // type doc on what the public surface can observe).
         let d = Density::<VecF, i32>::lift(vec![2, 2, 2], |v: &Vec<i32>| v.iter().product());
         assert_eq!(d.duplicate().extract().extract(), 8);
     }
@@ -523,6 +548,29 @@ mod law_tests {
                 .extract();
             prop_assert_eq!(result, expected);
             prop_assert_eq!(seen.get(), Some(expected));
+        }
+
+        // `extend` calls its function **exactly once per observation**. This is
+        // the one internal property the public surface can see: an `extend`
+        // that called `k` twice (or zero times) changes the counter, while the
+        // extracted scalar stays the same. It kills the "call `k` twice"
+        // mutant, which no purely value-level property can.
+        #[test]
+        fn extend_calls_k_exactly_once_per_extract(x in any::<i32>()) {
+            let calls = super::Rc::new(core::cell::Cell::new(0usize));
+            let calls_in = super::Rc::clone(&calls);
+            let extended = density(x).extend(move |d: &Density<OptionF, i32>| {
+                calls_in.set(calls_in.get() + 1);
+                d.extract()
+            });
+
+            prop_assert_eq!(calls.get(), 0, "extend itself must not call k");
+
+            prop_assert_eq!(extended.extract(), x);
+            prop_assert_eq!(calls.get(), 1, "one observation, one call to k");
+
+            prop_assert_eq!(extended.extract(), x);
+            prop_assert_eq!(calls.get(), 2, "the second observation calls k once more");
         }
     }
 }

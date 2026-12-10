@@ -85,12 +85,15 @@ impl<F: HKT + 'static, Src: 'static, A: 'static> CodensityInner<F, A> for Codens
 /// (tested). What it does not do: improve the asymptotics of an existing
 /// `F`-computation, because it cannot hold one.
 ///
-/// Why not the full thing: the eliminator of `Ran F F` is `∀R. (Nat(F, R) → R A)`,
-/// which is not dyn-safe in this encoding; and an effect-introducing
-/// constructor needs an `F::Of<A>` stored existentially alongside a
-/// continuation that consumes it — a different representation (see the
-/// `Free` module, which does have `lift_f`). A full `Codensity` is a design
-/// change, not a doc fix.
+/// Why not the full thing: the eliminator of `Ran F F` at `A` is
+/// `∀R. (A → F R) → F R` — the `G = H = F` instance of [`crate::Ran`]'s
+/// `run_ran`. Answering it means handing the caller's continuation an `F`
+/// value, so the value would have to **store an `F`-effect of its own** for
+/// every `R`; this fragment never has one, because its only leaves are `pure`
+/// values. An effect-introducing constructor would need an `F::Of<A>` stored
+/// existentially alongside a continuation that consumes it — a different
+/// representation (see the `Free` module, which does have `lift_f`). A full
+/// `Codensity` is a design change, not a doc fix.
 pub struct Codensity<F: HKT + 'static, A: 'static> {
     inner: Box<dyn CodensityInner<F, A>>,
 }
@@ -140,13 +143,24 @@ impl<F: HKT + 'static, A: 'static> Codensity<F, A> {
 
 /// Marker type for `Codensity<F, _>`.
 ///
-/// Note: `CodensityF` does not implement `HKT` or `Monad` — a design choice,
-/// not a GAT limitation. An `HKT` marker compiles only with `T: 'static` on
-/// its `Of` (`type Of<T: 'static> = Codensity<F, T>`): the representation
-/// stores `Box<dyn Fn(Src) -> A>` with no lifetime bound, so `'static`
-/// reaches `A`. A `Monad` impl is blocked for the same reason — the trait's
-/// closures carry no `'static`. Use `Codensity::pure`, `Codensity::fmap`,
-/// `Codensity::chain` directly.
+/// Note: `CodensityF` does not implement `HKT` or `Monad`, and an `HKT` marker
+/// **cannot be written**, with or without `T: 'static` on its `Of`:
+///
+/// - `type Of<T> = Codensity<F, T>` — E0310, *the parameter type `T` may not
+///   live long enough*.
+/// - `type Of<T: 'static> = Codensity<F, T>` — E0276, *impl has stricter
+///   requirements than trait*: `HKT::Of<T>` is unbounded, and an impl may not
+///   strengthen a GAT's bounds (E0276 is what a *user* of this crate sees;
+///   from inside the crate the same line reports E0310).
+///
+/// The `'static` originates in the representation's unbounded
+/// `Box<dyn Fn(Src) -> A>`, which forces `A: 'static`. This is not a GAT
+/// limitation: the five markers whose structs do not require `'static`
+/// (`LanF`, `DayF`, `CoyonedaF`, `FreeF`, `CofreeF`) compile plainly.
+///
+/// A `Monad` impl is blocked for the same reason — the trait's closures carry
+/// no `'static`. Use `Codensity::pure`, `Codensity::fmap`, `Codensity::chain`
+/// directly.
 pub struct CodensityF<F: HKT + 'static>(PhantomData<F>);
 
 #[cfg(test)]

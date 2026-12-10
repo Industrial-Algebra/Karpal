@@ -195,7 +195,7 @@ mod law_tests {
     use proptest::prelude::*;
 
     #[cfg(all(not(feature = "std"), feature = "alloc"))]
-    use alloc::vec::Vec;
+    use alloc::{vec, vec::Vec};
 
     struct OptionId;
     impl NaturalTransformation<OptionF, OptionF> for OptionId {
@@ -331,40 +331,37 @@ mod law_tests {
             }
             prop_assert_eq!(got, expect);
         }
+    }
 
-        // The two interpreters really are independent: putting them in the
-        // opposite roles gives a different result. (With `VecF` on both sides
-        // the roles are *observable*; with `OptionF` a side carries at most one
-        // element, so the pairing order could not distinguish them.)
-        #[test]
-        fn swapping_the_left_and_right_interpreters_changes_the_result(
-            fb in prop::collection::vec(any::<i32>(), 0..4),
-            gc in prop::collection::vec(any::<i32>(), 0..4),
-        ) {
-            let combine = |b: i32, c: i32| b.wrapping_mul(10).wrapping_add(c);
-            let as_given = Day::<VecF, VecF, i32, i32, i32>::new(fb.clone(), gc.clone(), combine)
-                .run_day::<VecF, VecReverse, VecTail>();
-            let swapped = Day::<VecF, VecF, i32, i32, i32>::new(fb.clone(), gc.clone(), combine)
-                .run_day::<VecF, VecTail, VecReverse>();
+    // The two interpreters really are independent, and the roles are
+    // observable: putting them in the opposite roles gives a different result.
+    //
+    // A deterministic witness, not a universal — value asymmetry can make two
+    // *different* interpreters agree (`combine(b, c) = b * 10 + c` over
+    // `fb = [0, 0]`, `gc = [0, 0]` gives `[0, 0]` either way), so the claim is
+    // that this pair of interpreters on this input is distinguishable:
+    //
+    //   `fb = [1, 2]`, `gc = [3, 4]`,
+    //   `VecReverse([1, 2]) = [2, 1]`, `VecTail([1, 2]) = [2]`,
+    //   `VecReverse([3, 4]) = [4, 3]`, `VecTail([3, 4]) = [4]`
+    //
+    //   as_given (`NF = VecReverse`, `NG = VecTail`):
+    //       b ∈ [2, 1], c ∈ [4]        → [2*10+4, 1*10+4] = [24, 14]
+    //   swapped  (`NF = VecTail`, `NG = VecReverse`):
+    //       b ∈ [2],    c ∈ [4, 3]     → [2*10+4, 2*10+3] = [24, 23]
+    #[test]
+    fn swapping_the_left_and_right_interpreters_changes_the_result() {
+        let fb = vec![1i32, 2];
+        let gc = vec![3i32, 4];
+        let combine = |b: i32, c: i32| b.wrapping_mul(10).wrapping_add(c);
 
-            let mut expect_given = Vec::new();
-            for b in VecReverse::transform(fb.clone()) {
-                for c in VecTail::transform(gc.clone()) {
-                    expect_given.push(combine(b, c));
-                }
-            }
-            let mut expect_swapped = Vec::new();
-            for b in VecTail::transform(fb.clone()) {
-                for c in VecReverse::transform(gc.clone()) {
-                    expect_swapped.push(combine(b, c));
-                }
-            }
-            prop_assert_eq!(&as_given, &expect_given);
-            prop_assert_eq!(&swapped, &expect_swapped);
+        let as_given = Day::<VecF, VecF, i32, i32, i32>::new(fb.clone(), gc.clone(), combine)
+            .run_day::<VecF, VecReverse, VecTail>();
+        let swapped = Day::<VecF, VecF, i32, i32, i32>::new(fb, gc, combine)
+            .run_day::<VecF, VecTail, VecReverse>();
 
-            if fb.len() >= 2 && gc.len() >= 2 {
-                prop_assert_ne!(as_given, swapped);
-            }
-        }
+        assert_eq!(as_given, vec![24, 14]);
+        assert_eq!(swapped, vec![24, 23]);
+        assert_ne!(as_given, swapped);
     }
 }

@@ -17,10 +17,26 @@ use karpal_core::hkt::HKT;
 /// touching `F`; `lower` applies `F::fmap` exactly once with the composed
 /// function. Chaining N maps is N function compositions and ONE traversal.
 ///
-/// Unlike `Coyoneda`, `lift` requires `F: Functor` (the Yoneda lemma's
-/// bijection is `Nat(F, G) ≅ Nat(Hom(A, -), G)` — it needs the functor
-/// structure); the benefit over Coyoneda is the same fusion with the
-/// stronger guarantee.
+/// # What the lemma says, and what this type is
+///
+/// The Yoneda lemma, in this direction, is `Nat(Hom(A, -), F) ≅ F(A)`: a
+/// natural transformation from the hom-functor into `F` is one element of
+/// `F(A)`.
+///
+/// This type is **not** that bijection. `Yoneda<F, A, B>` is a base-type-
+/// indexed **fusion representation** — the pair `(F<B>, B -> A)` — the same
+/// shape as [`crate::Coyoneda`]. It carries the lemma's name because lowering
+/// composes the stored functions and calls `F::fmap` exactly once, which is
+/// the fusion behaviour the lemma underwrites; it does not encode the
+/// bijection itself.
+///
+/// `lift` does not use `F`'s functor structure: it stores the identity
+/// function and never calls `F::fmap`. The `F: Functor` bound sits on the
+/// `impl` block because the block's other method, `lower`, is the one place
+/// `F::fmap` is invoked. It is a **capability restriction**, not an
+/// additional guarantee: `Yoneda` and `Coyoneda` store the same
+/// `(F<B>, B -> A)`, fuse identically, and lower with one `F::fmap`. The
+/// bound buys only that `lower` needs no extra bound at the call site.
 ///
 /// The type parameter `B` is the original ("base") type from `lift`.
 /// After `N` calls to `fmap`, `B` stays the same — only `A` changes.
@@ -32,13 +48,9 @@ use karpal_core::hkt::HKT;
 /// .lower()        → F<D>                 // one F::fmap(fb, h ∘ g)
 /// ```
 ///
-/// Note: `YonedaF` does not implement `HKT` or `Functor` — a design choice,
-/// not a GAT limitation. An `HKT` marker threading `B` through compiles
-/// with `T: 'static` on its `Of` (the stored `Box<dyn Fn(B) -> A>` is
-/// unbounded, so `'static` reaches `A`). What cannot be written at all is a
-/// `Functor` impl: `Functor::fmap` takes `impl Fn(A) -> B` with no
-/// `'static`, and the stored closure requires it. Use the inherent `fmap`
-/// method instead.
+/// Note: `YonedaF` implements neither `HKT` nor `Functor`, and an `HKT`
+/// marker **cannot be written** — with or without `T: 'static` on its `Of`.
+/// See [`YonedaF`] for the two compiler errors and the mechanism.
 pub struct Yoneda<F: HKT + Functor + 'static, A: 'static, B: 'static> {
     f: Box<dyn Fn(B) -> A>,
     fb: F::Of<B>,
@@ -46,7 +58,10 @@ pub struct Yoneda<F: HKT + Functor + 'static, A: 'static, B: 'static> {
 }
 
 impl<F: HKT + Functor + 'static, A: 'static> Yoneda<F, A, A> {
-    /// Lift a value `F<A>` into `Yoneda<F, A, A>`. Requires `F: Functor`.
+    /// Lift a value `F<A>` into `Yoneda<F, A, A>`.
+    ///
+    /// The impl block carries `F: Functor` for [`Self::lower`]'s sake, not for
+    /// this function's: `lift` stores the identity and never calls `F::fmap`.
     pub fn lift(fa: F::Of<A>) -> Self {
         Yoneda {
             f: Box::new(|a| a),
@@ -80,13 +95,27 @@ impl<F: HKT + Functor + 'static, A: 'static, B: 'static> Yoneda<F, A, B> {
 
 /// Marker type for `Yoneda<F, _, _>`.
 ///
-/// Note: `YonedaF` does not implement `HKT` or `Functor` — a design choice.
-/// An `HKT` marker for `Yoneda` **can** be written, but only as
-/// `type Of<T: 'static> = Yoneda<F, T, B>`: the representation stores a
-/// `Box<dyn Fn(B) -> A>` with no lifetime bound, so `'static` reaches `A`.
-/// A `Functor` impl is what genuinely cannot be written — `Functor::fmap`
-/// takes `impl Fn(A) -> B` with no `'static`, and the stored closure needs
-/// it (E0310 on the closure). Use `Yoneda::fmap` directly.
+/// Note: `YonedaF` does not implement `HKT` or `Functor`, and an `HKT` marker
+/// **cannot be written**, with or without `T: 'static` on its `Of`:
+///
+/// - `type Of<T> = Yoneda<F, T, B>` — E0310, *the parameter type `T` may not
+///   live long enough*.
+/// - `type Of<T: 'static> = Yoneda<F, T, B>` — E0276, *impl has stricter
+///   requirements than trait*: `HKT::Of<T>` is unbounded, and an impl may not
+///   strengthen a GAT's bounds (E0276 is what a *user* of this crate sees;
+///   from inside the crate the same line reports E0310).
+///
+/// The `'static` the struct demands originates in the representation's
+/// unbounded `Box<dyn Fn(B) -> A>`, which forces `A: 'static` — and therefore
+/// `T: 'static` on any marker that threads `T` through `A`.
+///
+/// This is not a GAT limitation: the five markers whose structs do not require
+/// `'static` (`LanF`, `DayF`, `CoyonedaF`, `FreeF`, `CofreeF`) compile plainly
+/// with an unbounded `type Of<T>`.
+///
+/// A `Functor` impl is also blocked, for a different reason:
+/// `Functor::fmap` takes `impl Fn(A) -> B` with no `'static`, and the stored
+/// closure needs it (E0310). Use `Yoneda::fmap` directly.
 pub struct YonedaF<F: HKT + Functor + 'static>(PhantomData<F>);
 
 #[cfg(test)]
