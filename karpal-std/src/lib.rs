@@ -59,16 +59,13 @@ pub mod prelude {
     // Profunctor
     pub use karpal_profunctor::{Choice, FnP, ForgetF, Profunctor, Strong, TaggedF, Traversing};
 
-    // Optics
-    pub use karpal_optics::fold::{ComposedFold, Fold};
-    pub use karpal_optics::getter::{ComposedGetter, Getter};
-    pub use karpal_optics::iso::{Iso, SimpleIso};
-    pub use karpal_optics::lens::{ComposedLens, Lens, SimpleLens};
+    // Optics — the crate root re-export, verbatim, so the prelude surface cannot
+    // drift from `karpal-optics`.
     pub use karpal_optics::optic::Optic;
-    pub use karpal_optics::review::Review;
-    pub use karpal_optics::setter::{Setter, SimpleSetter};
-    pub use karpal_optics::traversal::{ComposedTraversal, SimpleTraversal, Traversal};
-    pub use karpal_optics::{Prism, SimplePrism};
+    pub use karpal_optics::{
+        Fold, Getter, Iso, Lens, Prism, Review, Setter, SimpleIso, SimpleLens, SimplePrism,
+        SimpleSetter, SimpleTraversal, Traversal,
+    };
 
     // Arrow hierarchy
     pub use karpal_arrow::{

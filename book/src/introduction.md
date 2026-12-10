@@ -17,7 +17,7 @@
 - Schubert intersection type system
 - 2-categories, enriched categories, and bicategories
 
-All with `no_std` support and property-based law verification.
+`no_std` support where the crates allow it (see [Feature Flags](guide/feature-flags.md)) and property-based law verification throughout.
 
 ## Why Karpal?
 
@@ -29,7 +29,7 @@ Karpal gives those patterns names and laws, so you can abstract over them.
 
 **Generic traversals.** `traverse` works over any `Traversable` + `Applicative` pair. You write `validate_batch` once and it works for `Vec`→`Result`, `HashMap`→`Option`, or any other combination:
 
-```rust
+```rust,ignore
 // Works for any Traversable container and any Applicative effect
 fn validate_all<C: Traversable, F: Applicative>(items: C::Of<Raw>) -> F::Of<C::Item>
 ```
@@ -37,8 +37,30 @@ fn validate_all<C: Traversable, F: Applicative>(items: C::Of<Raw>) -> F::Of<C::I
 **Composable lenses.** Instead of hand-writing nested struct accessors, you compose lenses like functions and pass them around as first-class values:
 
 ```rust
-let street_lens = address_lens.compose(street_name_lens);
-let updated = street_lens.over(company, |s| format!("{} (HQ)", s));
+use karpal_optics::{Lens, SimpleLens};
+
+#[derive(Clone)]
+struct Address { street: String, city: String }
+#[derive(Clone)]
+struct Company { name: String, hq: Address }
+
+let hq: SimpleLens<Company, Address> = Lens::new(
+    |c: &Company| c.hq.clone(),
+    |c, hq| Company { hq, ..c },
+);
+let street: SimpleLens<Address, String> = Lens::new(
+    |a: &Address| a.street.clone(),
+    |a, street| Address { street, ..a },
+);
+
+// compose: a Company lens focusing on the street, two levels deep
+let hq_street: SimpleLens<Company, String> = hq.then(street);
+
+let co = Company { name: "Acme".into(), hq: Address { street: "1 Main St".into(), city: "Springfield".into() } };
+let updated = hq_street.over(co, |s| format!("{s} (HQ)"));
+// the lens changed the street and nothing else
+assert_eq!(updated.hq.street, "1 Main St (HQ)");
+assert_eq!(updated.hq.city, "Springfield");
 ```
 
 **Law-guaranteed abstractions.** Every `Monad` instance is property-tested for left identity, right identity, and associativity. If you implement `Monad` for your type and get it wrong, the test suite catches it — before your users do.

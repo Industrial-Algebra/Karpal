@@ -1,6 +1,6 @@
 # Feature Flags
 
-Each crate supports `std` and `alloc` feature gates for `no_std` compatibility.
+The crates marked ✅ below support `std` and `alloc` feature gates for `no_std` compatibility; the others require `std`.
 
 ## Default Features
 
@@ -43,7 +43,7 @@ karpal-core = { version = "0.7", default-features = false }
 |-------|----------------------|---------|-------|-------|
 | `karpal-core` | ✅ | ✅ | ✅ | HKT encoding, functor hierarchy, Semigroup/Monoid work without alloc |
 | `karpal-profunctor` | ✅ | ✅ | ✅ | Profunctor, Strong, Choice, FnP |
-| `karpal-optics` | ✅ | ✅ | ✅ | Lens, Prism, composition |
+| `karpal-optics` | ❌ | ❌ | ✅ | Std-only: `Arc`/`Vec` throughout, and `karpal-profunctor`'s `Traversing` (needed by `Traversal::transform`) is alloc-gated |
 | `karpal-arrow` | ✅ | ✅ | ✅ | Arrow hierarchy |
 | `karpal-free` | ✅ | ✅ | ✅ | Free constructions (alloc required for most) |
 | `karpal-recursion` | ✅ | ✅ | ✅ | Recursion schemes |
@@ -58,4 +58,4 @@ karpal-core = { version = "0.7", default-features = false }
 | `karpal-higher` | ✅ | ✅ | ✅ | 2-categories, enriched categories |
 | `karpal-std` | ❌ | ❌ | ✅ | Prelude re-exports (pulls in all crates) |
 
-CI verifies this via `cargo build --no-default-features -p karpal-core -p karpal-profunctor` on every push.
+CI builds the following crates without default features on every push (see `.github/workflows/ci.yml` — core, profunctor, arrow, free, recursion, algebra, effect, proof, verify (+`alloc`), diagram, topos (+`alloc`)).
