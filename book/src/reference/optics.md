@@ -421,9 +421,15 @@ Assume pure, total callbacks and observational equality. For a simple traversal 
 
 1. Identity: `trav.over(s, |x| x) == s`
 2. Composition: `trav.over(trav.over(s, f), g) == trav.over(s, |x| g(f(x)))`
-3. Coherence: `over(s, k)` applies `k` to exactly the foci `get_all(&s)` enumerates — same order, same multiplicity — and, for a fixed `s`, depends on `k` only through `k`'s values at those foci: if `k` and `k'` agree on every focus, `over(s, k) == over(s, k')`.
+3. Coherence — two equations tie `modify_all` to `get_all`, for every `k, k': A -> A`:
 
-Laws 1-2 constrain `modify_all` alone: a pair with an arbitrary `get_all` satisfies them. Law 3 is a precondition on `new`'s caller -- the type stores two independent closures and cannot enforce their agreement (`Traversing::wander` states the same precondition). A lawful traversal is a stable *shape*: a residual recording how many foci `s` has (`Σₙ Xₙ × Aⁿ`), the foci in order, and a rebuild from the residual and the updated foci.
+   **(a) update coherence:** `get_all(&trav.over(s, k)) == get_all(&s).into_iter().map(k).collect::<Vec<_>>()` — `over` updates every enumerated focus and enumerates nothing else.
+
+   **(b) locality:** for a fixed `s`, `over(s, k)` depends on `k` only through `k`'s values at those foci: if `k` and `k'` agree on every focus, `over(s, k) == over(s, k')`.
+
+Neither implies the other. A `modify_all` that calls `k` on every focus and returns `s` unchanged satisfies (b) — it does not depend on `k` at all — and fails (a): its `set` is a no-op. A residual that reads `k` at a value which is not a focus satisfies (a) and fails (b). Which values `k` is *called* on is not a law: under pure callbacks a lawful traversal may call `k` anywhere, and a degenerate one may call it on exactly the foci.
+
+Laws 1-2 constrain `modify_all` alone: a pair with an arbitrary `get_all` satisfies them, and so does a `modify_all` that ignores `k`. Law 3 is a precondition on `new`'s caller -- the type stores two independent closures and cannot enforce their agreement (`Traversing::wander` states the same precondition). A lawful traversal is a stable *shape*: a residual recording how many foci `s` has (`Σₙ Xₙ × Aⁿ`), the foci in order, and a rebuild from the residual and the updated foci.
 
 
 #### Example

@@ -20,12 +20,20 @@ use karpal_profunctor::Traversing;
 ///
 /// 1. Identity:     `trav.over(s, |x| x) == s`
 /// 2. Composition:  `trav.over(trav.over(s, f), g) == trav.over(s, |x| g(f(x)))`
-/// 3. Coherence:    `over(s, k)` applies `k` to exactly the foci `get_all(&s)` enumerates —
-///    same order, same multiplicity — and, for a fixed `s`, depends on `k` only through `k`'s
-///    values at those foci: if `k` and `k'` agree on every focus, `over(s, k) == over(s, k')`.
+/// 3. Coherence — two equations tie `modify_all` to `get_all`, for every `k, k': A -> A`:
+///    (a) update coherence: `get_all(&trav.over(s, k)) == get_all(&s).into_iter().map(k).collect::<Vec<_>>()`
+///    — `over` updates every enumerated focus and enumerates nothing else;
+///    (b) locality: for a fixed `s`, `over(s, k)` depends on `k` only through `k`'s values at
+///    those foci: if `k` and `k'` agree on every focus, `over(s, k) == over(s, k')`.
 ///
-/// Laws 1–2 constrain `modify_all` alone: a pair with an arbitrary `get_all` satisfies them.
-/// Law 3 is a precondition on `new`'s caller — the type stores two independent closures and
+/// Neither implies the other. A `modify_all` that calls `k` on every focus and returns `s`
+/// unchanged satisfies (b) — it does not depend on `k` at all — and fails (a). A residual
+/// that reads `k` at a value which is not a focus satisfies (a) and fails (b). Which values
+/// `k` is *called* on is not a law: under pure callbacks a lawful traversal may call `k`
+/// anywhere, and a degenerate one may call it on exactly the foci.
+///
+/// Laws 1–2 constrain `modify_all` alone: a pair with an arbitrary `get_all` satisfies them,
+/// and so does a `modify_all` that ignores `k`. Law 3 is a precondition on `new`'s caller — the type stores two independent closures and
 /// cannot enforce their agreement (`Traversing::wander` states the same precondition). A
 /// lawful traversal is a stable *shape*: a residual recording how many foci `s` has
 /// (`Σₙ Xₙ × Aⁿ`), the foci in order, and a rebuild from the residual and the updated foci.
@@ -461,11 +469,16 @@ mod tests {
     }
 
     // ---------------------------------------------------------------------
-    // The coherence harness (law 3, both halves)
+    // The coherence harness (law 3: update coherence + locality)
     // ---------------------------------------------------------------------
 
-    /// Law 3, first half: `get_all(&s)` enumerates exactly the foci `over(s, k)`
-    /// visits, in order, with multiplicity.
+    /// Stronger than the law, and only a probe of the fixtures: they hand `k`
+    /// exactly the foci of `get_all(&s)`, in order, with multiplicity.
+    ///
+    /// This is NOT law 3 — under pure callbacks a lawful traversal may call `k`
+    /// anywhere, and a degenerate `modify_all` that calls `k` on every focus and
+    /// returns `s` unchanged passes it (`do_nothing_traversal_passes_…`). The law
+    /// is that `over` *updates* exactly the enumerated foci: the next function.
     ///
     /// Written for `SimpleTraversal<S, A>`, where the replacement type is the
     /// focus type; the polymorphic generalisation replaces the identity `k` with
@@ -484,7 +497,26 @@ mod tests {
         assert_eq!(visited.into_inner(), trav.get_all(s));
     }
 
-    /// Law 3, second half: the result of `over(s, k)` depends on `s` only
+    /// Law 3(a), update coherence: `over` really updates the foci —
+    /// `get_all(&trav.over(s, k)) == get_all(&s).map(k)`. Checked with
+    /// `k = const a0`: every enumerated focus must come back as `a0`.
+    ///
+    /// A `modify_all` that calls `k` on every focus and returns `s` unchanged
+    /// passes laws 1–2, locality (3b) and even the "which values is `k` called
+    /// on" probe — it does not depend on `k` at all — and fails only this.
+    fn assert_over_updates_the_foci<S, A>(trav: &SimpleTraversal<S, A>, s: &S, a0: A)
+    where
+        S: Clone,
+        A: Clone + PartialEq + std::fmt::Debug,
+    {
+        let expected: Vec<A> = trav.get_all(s).into_iter().map(|_| a0.clone()).collect();
+        assert_eq!(
+            trav.get_all(&trav.over(s.clone(), |_: A| a0.clone())),
+            expected
+        );
+    }
+
+    /// Law 3(b), locality: for a fixed `s`, the result of `over(s, k)` depends on `k` only
     /// through the values `k` returns for the foci of `s`.
     fn assert_result_depends_only_on_foci<S, A>(trav: &SimpleTraversal<S, A>, s: &S, a0: A)
     where
@@ -508,13 +540,15 @@ mod tests {
     }
 
     proptest! {
-        /// Every flat traversal fixture: the two-halves harness, plus `set`'s
+        /// Every flat traversal fixture: the coherence harness (3a + 3b + the
+        /// call probe), plus `set`'s
         /// constant reaching each focus.
         #[test]
         fn coherence_flat_traversal(v in prop::collection::vec(any::<i32>(), 0..12), a0 in any::<i32>()) {
             let trav = vec_each_traversal();
             assert_get_all_matches_modify_all(&trav, &v);
             assert_result_depends_only_on_foci(&trav, &v, a0);
+            assert_over_updates_the_foci(&trav, &v, a0);
         }
 
         #[test]
@@ -523,11 +557,13 @@ mod tests {
             let data = chunk3(&v);
             assert_get_all_matches_modify_all(&two_deep, &data);
             assert_result_depends_only_on_foci(&two_deep, &data, a0);
+            assert_over_updates_the_foci(&two_deep, &data, a0);
 
             let three_deep = triply_nested_vecs().then(nested_vecs()).then(vec_each_traversal());
             let deep = chunk9(&v);
             assert_get_all_matches_modify_all(&three_deep, &deep);
             assert_result_depends_only_on_foci(&three_deep, &deep, a0);
+            assert_over_updates_the_foci(&three_deep, &deep, a0);
         }
 
         #[test]
@@ -536,6 +572,7 @@ mod tests {
             let p = Point { x, y };
             assert_get_all_matches_modify_all(&trav, &p);
             assert_result_depends_only_on_foci(&trav, &p, a0);
+            assert_over_updates_the_foci(&trav, &p, a0);
         }
 
         /// Both branches: a matching variant and a non-matching one.
@@ -544,8 +581,10 @@ mod tests {
             let trav = int_prism().to_traversal();
             assert_get_all_matches_modify_all(&trav, &Val::Int(n));
             assert_result_depends_only_on_foci(&trav, &Val::Int(n), a0);
+            assert_over_updates_the_foci(&trav, &Val::Int(n), a0);
             assert_get_all_matches_modify_all(&trav, &Val::Str(s.clone()));
-            assert_result_depends_only_on_foci(&trav, &Val::Str(s), a0);
+            assert_result_depends_only_on_foci(&trav, &Val::Str(s.clone()), a0);
+            assert_over_updates_the_foci(&trav, &Val::Str(s), a0);
         }
 
         #[test]
@@ -553,6 +592,7 @@ mod tests {
             let trav = succ_iso().to_traversal();
             assert_get_all_matches_modify_all(&trav, &b);
             assert_result_depends_only_on_foci(&trav, &b, a0);
+            assert_over_updates_the_foci(&trav, &b, a0);
         }
     }
 
@@ -602,6 +642,7 @@ mod tests {
             ] {
                 assert_get_all_matches_modify_all(&affine, &u);
                 assert_result_depends_only_on_foci(&affine, &u, a0);
+                assert_over_updates_the_foci(&affine, &u, a0);
             }
 
             let users: SimpleTraversal<Vec<User>, User> = Traversal::new(
@@ -615,6 +656,7 @@ mod tests {
             ];
             assert_get_all_matches_modify_all(&three_deep, &data);
             assert_result_depends_only_on_foci(&three_deep, &data, a0);
+            assert_over_updates_the_foci(&three_deep, &data, a0);
         }
     }
 
@@ -732,6 +774,49 @@ mod tests {
     fn incoherent_traversal_is_rejected_by_the_harness() {
         let trav = incoherent_traversal();
         assert_get_all_matches_modify_all(&trav, &vec![1, 2, 3]);
+    }
+
+    // ---------------------------------------------------------------------
+    // The harness has teeth (law 3a): a `modify_all` that ignores `k`
+    // passes laws 1–2, locality and the call probe, and only update
+    // coherence sees it.
+    // ---------------------------------------------------------------------
+
+    /// Calls `k` on every focus, in order, then returns the source unchanged.
+    fn do_nothing_traversal() -> SimpleTraversal<Vec<i32>, i32> {
+        Traversal::new(
+            |v: &Vec<i32>| v.clone(),
+            |v: Vec<i32>, f: &dyn Fn(i32) -> i32| {
+                v.iter().for_each(|a| {
+                    f(*a);
+                });
+                v
+            },
+        )
+    }
+
+    #[test]
+    fn do_nothing_traversal_passes_everything_but_update_coherence() {
+        let trav = do_nothing_traversal();
+        let v = vec![1, 2, 3];
+        // Laws 1–2:
+        assert_eq!(trav.over(v.clone(), |x| x), v);
+        assert_eq!(
+            trav.over(trav.over(v.clone(), |x| x + 1), |x| x * 2),
+            trav.over(v.clone(), |x| (x + 1) * 2)
+        );
+        // Locality (3b) and the call probe:
+        assert_result_depends_only_on_foci(&trav, &v, 99);
+        assert_get_all_matches_modify_all(&trav, &v);
+        // ... and `set` is a no-op:
+        assert_eq!(trav.set(v, 7), vec![1, 2, 3]);
+    }
+
+    #[test]
+    #[should_panic(expected = "left: [1, 2, 3]")]
+    fn do_nothing_traversal_is_rejected_by_update_coherence() {
+        let trav = do_nothing_traversal();
+        assert_over_updates_the_foci(&trav, &vec![1, 2, 3], 7);
     }
 
     // ---------------------------------------------------------------------

@@ -329,3 +329,23 @@ A `Fold` holds one callback, so law 1 cannot be violated by a *user-constructed*
 | `cargo test -p karpal-discovery --features lonis` | 150 |
 | mdBook EN + JA | exit 0 |
 | book law block = code law block | 32/32 equations present in each language |
+
+### 10.4 The third traversal law was still not a law — found by attacking the `c2f9d5b` rewrite
+
+After §10.2 every `Laws` block was re-derived. `Traversal` law 3's sentence ("the result of `over(s, k)` depends on `s` only through the values `k` returns for the foci") was false — it depends on `s` through the residual too — and was rewritten in `c2f9d5b` to: *applies `k` to exactly the foci `get_all(&s)` enumerates … and, for a fixed `s`, depends on `k` only through `k`'s values at those foci.* That text matches what the harness checks. **Both were insufficient**, and a five-line probe shows it:
+
+```rust
+// calls k on every focus, in order, once each — then returns the source UNCHANGED
+Traversal::new(|v: &Vec<i32>| v.clone(), |v: Vec<i32>, k: &dyn Fn(i32) -> i32| { v.iter().for_each(|a| { k(*a); }); v })
+```
+
+It passes law 1, law 2, locality (it does not depend on `k` at all) and the "which values is `k` called on" probe — **and its `set` is a no-op**: `get_all(over(s, +1))` is `[1, 2, 3]`, not `[2, 3, 4]`. So the law this audit said was missing in round 1 (F4) and then "added" admitted a traversal that never updates. The equation that rules it out was asserted **nowhere** in the crate:
+
+- **(a) update coherence:** `get_all(&trav.over(s, k)) == get_all(&s).into_iter().map(k).collect::<Vec<_>>()`.
+- **(b) locality:** for fixed `s`, `k =₍foci₎ k' ⟹ over(s, k) == over(s, k')`.
+
+They are independent. (a)-without-(b): a residual that reads `k` at a non-focus value — `over(s, k) = (k(a), if k(0) > 5 {'z'} else {c})` for `s = (i32, char)` — satisfies laws 1, 2 and (a) and fails (b). (b)-without-(a): the probe above. And **"calls `k` on exactly the foci" is not a law**: under pure callbacks a lawful traversal may call `k` anywhere; it stays in the harness as a stronger probe of the crate's own fixtures, re-labelled as such.
+
+Changes: law 3 is now the two equations (code, EN, JA) with the independence paragraph; the harness gains `assert_over_updates_the_foci` (k = `const a0`), paired with the locality check at all nine call sites; two new tests — `do_nothing_traversal_passes_everything_but_update_coherence` and `…_is_rejected_by_update_coherence` (`should_panic`). The `Traversing::wander` doc in `karpal-profunctor` already says "the foci that `modify_all(s, k)` **updates**" — correct, untouched.
+
+Gates: `karpal-optics` **225** (187 lib + 16 guard + 22 doctests), workspace **1,597**, discovery+lonis 150, clippy 0 (one `doc_overindented_list_items` in the new law text, fixed), rustdoc 0, fmt clean, mdBook EN+JA 0.
