@@ -9,7 +9,8 @@
 //!
 //! **The Markdown is parsed by the parser mdBook itself renders with.**
 //! mdBook 0.5.3 embeds `pulldown-cmark 0.13`; this guard depends on the same
-//! crate, so the extractor cannot drift from the renderer. A hand-written
+//! crate **and configures it the same way** (see [`OPTIONS`]), so the extractor
+//! cannot drift from the renderer. A hand-written
 //! line scanner was the previous approach and it was wrong twice over: it
 //! required a fence to *start* its line, so a blockquoted (`> ```rust`) or
 //! list-nested example was invisible to it while mdBook rendered it as a
@@ -42,7 +43,21 @@
 //! any other reason is a failure, not a skip — fail-open would let a guard
 //! that cannot read the book report success.
 
-use pulldown_cmark::{CodeBlockKind, Event, Parser, Tag, TagEnd};
+use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
+
+/// The parser configuration mdBook 0.5.3 renders with.
+///
+/// The guard must see what the renderer sees — the same parser crate **and the
+/// same configuration**. `Parser::new` is `Options::empty()` (no extensions),
+/// but mdBook enables these; a ` ```rust ` fence nested in a footnote
+/// definition is a runnable playground block under mdBook's set and invisible
+/// to the default one. Keep this set in step with mdBook's own.
+const OPTIONS: Options = Options::ENABLE_TABLES
+    .union(Options::ENABLE_FOOTNOTES)
+    .union(Options::ENABLE_STRIKETHROUGH)
+    .union(Options::ENABLE_TASKLISTS)
+    .union(Options::ENABLE_HEADING_ATTRIBUTES)
+    .union(Options::ENABLE_SMART_PUNCTUATION);
 
 /// Absolute path of the file rustdoc compiles; always present in the crate.
 const COPY_PATH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/book-examples.md");
@@ -82,7 +97,7 @@ fn fences(md: &str) -> Vec<Fence> {
     let mut open: Option<(usize, String)> = None;
     let mut body = String::new();
 
-    for (event, range) in Parser::new(md).into_offset_iter() {
+    for (event, range) in Parser::new_ext(md, OPTIONS).into_offset_iter() {
         match event {
             Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(info))) => {
                 let line = md[..range.start].matches('\n').count() + 1;
@@ -207,28 +222,52 @@ fn every_runnable_book_example_is_compiled() {
     }
     let inventory_bodies: Vec<&String> = inventory.iter().map(|(_, f)| &f.body).collect();
 
-    // 1. Every runnable book fence is in the copy, named if it is not.
+    // 1. Every runnable book fence is in the copy. Collect every miss before
+    //    failing, so one run names all of them instead of fix-one-see-the-next.
+    let mut uncopied: Vec<String> = Vec::new();
     for (path, md) in &present {
         let label = book_label(path);
         for f in runnable(md) {
-            assert!(
-                copy_fences.iter().any(|c| c.body == f.body),
-                "{label} {} is runnable (it carries no `ignore` attribute) but is \
-                 not copied into karpal-free/book-examples.md — copy it over so \
-                 `cargo test --doc` compiles it",
-                describe(&f)
-            );
+            if !copy_fences.iter().any(|c| c.body == f.body) {
+                uncopied.push(format!(
+                    "{}. {label} {} is runnable (it carries no `ignore` attribute) but \
+                     is not copied into karpal-free/book-examples.md — copy it over \
+                     so `cargo test --doc` compiles it",
+                    uncopied.len() + 1,
+                    describe(&f)
+                ));
+            }
         }
+    }
+    if !uncopied.is_empty() {
+        panic!(
+            "{} runnable book example(s) are missing from \
+             karpal-free/book-examples.md:\n{}",
+            uncopied.len(),
+            uncopied.join("\n")
+        );
     }
 
     // 2. The copy carries nothing the books do not: no stale copies, and no
-    //    fence a book has since marked `ignore`.
+    //    fence a book has since marked `ignore`. Also listed in full.
+    let mut stale: Vec<String> = Vec::new();
     for f in &copy_fences {
-        assert!(
-            inventory_bodies.iter().any(|b| **b == f.body),
-            "book-examples.md {} is not a runnable fence in either book — it was \
-             removed from the book or marked `ignore` there; drop it from the copy",
-            describe(f)
+        if !inventory_bodies.iter().any(|b| **b == f.body) {
+            stale.push(format!(
+                "{}. book-examples.md {} is not a runnable fence in either book — it \
+                 was removed from the book or marked `ignore` there; drop it from \
+                 the copy",
+                stale.len() + 1,
+                describe(f)
+            ));
+        }
+    }
+    if !stale.is_empty() {
+        panic!(
+            "{} fence(s) in karpal-free/book-examples.md are not runnable book \
+             examples:\n{}",
+            stale.len(),
+            stale.join("\n")
         );
     }
 
@@ -485,4 +524,22 @@ fn unreadable_book_is_an_error_not_an_absence() {
     println!("skip: file modes are not settable on this platform");
 
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// (h) A `rust` fence nested in a footnote definition **is** a runnable block:
+/// mdBook parses with `ENABLE_FOOTNOTES` and renders it as a playground block,
+/// so the guard's parser must be configured the same way or it misses it. With
+/// the default `Options::empty()` the footnote is not parsed and the event is
+/// never emitted.
+#[test]
+fn footnote_nested_rust_fence_is_selected() {
+    let md = "Here.[^f]\n\n[^f]: ```rust\n    let _ = 5 * \"ten\";\n    ```\n";
+    let selected = runnable(md);
+    assert_eq!(
+        selected.len(),
+        1,
+        "a `rust` fence nested in a footnote definition is rendered as a runnable \
+         example by mdBook and must be selected"
+    );
+    assert_eq!(selected[0].body, "let _ = 5 * \"ten\";");
 }
