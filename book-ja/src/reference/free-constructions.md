@@ -29,7 +29,7 @@
 
 #### 定義
 
-``` rust
+```rust,ignore
 pub struct Coyoneda<F: HKT, A, B> {
     f: Box<dyn Fn(B) -> A>,   // 蓄積された変換
     fb: F::Of<B>,              // 元の値
@@ -43,7 +43,7 @@ pub struct CoyonedaF<F: HKT>(PhantomData<F>);
 
 #### 主要メソッド
 
-``` rust
+```rust,ignore
 impl<F: HKT, A: 'static> Coyoneda<F, A, A> {
     /// F<A> を Coyoneda に持ち上げる。Functor 境界は不要。
     pub fn lift(fa: F::Of<A>) -> Self;
@@ -84,7 +84,7 @@ assert_eq!(result, Some(25)); // (1+1)*10+5
 
 #### 定義
 
-``` rust
+```rust,ignore
 pub struct Yoneda<F: HKT + Functor + 'static, A: 'static, B: 'static> {
     f: Box<dyn Fn(B) -> A>,
     fb: F::Of<B>,
@@ -108,7 +108,7 @@ pub struct YonedaF<F: HKT + Functor + 'static>(PhantomData<F>);
 
 #### 主なメソッド
 
-``` rust
+```rust,ignore
 impl<F: HKT + Functor + 'static, A: 'static> Yoneda<F, A, A> {
     /// F<A> を Yoneda<F, A, A> に持ち上げる。恒等関数を保存し、F::fmap は呼ばない。
     pub fn lift(fa: F::Of<A>) -> Self;

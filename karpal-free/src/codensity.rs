@@ -90,12 +90,14 @@ impl<F: HKT + 'static, Src: 'static, A: 'static> CodensityInner<F, A> for Codens
 /// `run_ran`. That continuation **consumes** an `A` and produces `F R`, which
 /// this representation can answer: any leaf holding an `A` can feed it, and
 /// `to_monad` does so through `F::chain`. What the representation cannot do is
-/// *introduce* an effect — there is no constructor taking an `F::Of<A>` — so
-/// `to_monad` always yields `F::pure(a)` and `Codensity<OptionF, A>` cannot
-/// stand for `None`. An effect-introducing constructor would need an
-/// `F::Of<A>` stored existentially alongside a continuation that consumes it:
-/// a different representation (see the `Free` module, which does have
-/// `lift_f`), and a full `Codensity` is a design change, not a doc fix.
+/// *introduce* an effect: no public constructor takes an `F::Of<A>` (the three
+/// are `pure`, `fmap`, and `chain`), so `to_monad` always yields `F::pure(a)`
+/// and `Codensity<OptionF, A>` cannot stand for `None`. Adding one is a small
+/// change to the representation — the inner trait's only obligation is
+/// `to_monad`, so a leaf holding just an `F::Of<A>` suffices — but it changes
+/// what every existing law means (`to_monad` would no longer be a pure-value
+/// computation), so it is an API decision, not a doc fix. See the `Free`
+/// module for a type that does have `lift_f`.
 ///
 /// `Codensity` does **not** implement [`crate::Ran`], and cannot as
 /// represented: `run_ran` takes `&self` while `to_monad` consumes `self`, and

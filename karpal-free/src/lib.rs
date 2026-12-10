@@ -359,78 +359,16 @@ pub(crate) mod test_support {
 
 /// The published book's runnable examples, compiled by `cargo test --doc`.
 ///
-/// `book/src/reference/free-constructions.md` ships examples its readers are
-/// expected to run; a broken one should fail CI, not the reader. Every fence in
-/// the book whose first line starts with `use karpal_` is copied verbatim into
-/// `book-examples.md`, and this item makes rustdoc collect those copies as
-/// doctests. `book_examples_sync` fails if the two drift apart, so the copies
-/// cannot go stale.
+/// Both books (`book/src/reference/free-constructions.md` and its Japanese
+/// translation) ship examples their readers are expected to run; a broken one
+/// should fail CI, not the reader. Every fence that has not explicitly opted
+/// out with ` ```rust,ignore ` is copied verbatim into `book-examples.md`, and
+/// this item makes rustdoc collect those copies as doctests.
+///
+/// The sync check that keeps the copy in step is `tests/book_examples_sync.rs`:
+/// it reads the books from the repository at **runtime**, so a published crate
+/// (which ships this file and this item, but not the book) still tests cleanly.
 #[cfg(doctest)]
 #[cfg(any(feature = "std", feature = "alloc"))]
 #[doc = include_str!("../book-examples.md")]
 pub struct BookExamples;
-
-#[cfg(all(test, any(feature = "std", feature = "alloc")))]
-mod book_examples_sync {
-    #[cfg(all(not(feature = "std"), feature = "alloc"))]
-    use alloc::{string::String, vec::Vec};
-
-    const BOOK: &str = include_str!("../../book/src/reference/free-constructions.md");
-    const EXAMPLES: &str = include_str!("../book-examples.md");
-
-    /// The bodies of every Rust fence in `md` whose first line starts with
-    /// `use karpal_` — the examples the book presents as runnable.
-    fn runnable_bodies(md: &str) -> Vec<String> {
-        let lines: Vec<&str> = md.lines().collect();
-        let mut out = Vec::new();
-        let mut i = 0;
-        while i < lines.len() {
-            let info = lines[i].trim();
-            if info.starts_with("```") && info.trim_start_matches('`').trim() == "rust" {
-                let start = i + 1;
-                let mut end = start;
-                while end < lines.len() && !lines[end].trim().starts_with("```") {
-                    end += 1;
-                }
-                if start < end && lines[start].starts_with("use karpal_") {
-                    out.push(lines[start..end].join("\n"));
-                }
-                i = end + 1;
-            } else {
-                i += 1;
-            }
-        }
-        out
-    }
-
-    /// The guard: every runnable example in the book must appear, verbatim, in
-    /// the file rustdoc compiles. A new or edited book example that is not
-    /// copied over fails here rather than silently going uncompiled.
-    #[test]
-    fn every_runnable_book_example_is_compiled() {
-        let book = runnable_bodies(BOOK);
-        let compiled = runnable_bodies(EXAMPLES);
-        assert_eq!(
-            book.len(),
-            12,
-            "the book should carry 12 runnable examples; found {}",
-            book.len()
-        );
-        assert_eq!(
-            compiled.len(),
-            book.len(),
-            "book-examples.md carries {} examples, the book carries {}",
-            compiled.len(),
-            book.len()
-        );
-        for (n, body) in book.iter().enumerate() {
-            assert!(
-                compiled.contains(body),
-                "book example {} (starting `{}`) is not copied verbatim into \
-                 karpal-free/book-examples.md — copy it over so `cargo test --doc` compiles it",
-                n + 1,
-                body.lines().next().unwrap_or("")
-            );
-        }
-    }
-}

@@ -1,13 +1,17 @@
-# Runnable examples from the published `karpal-free` book
+# Runnable examples from the published `karpal-free` books
 
-Verbatim copies of every Rust code fence in
-`book/src/reference/free-constructions.md` whose first line starts with
-`use karpal_` -- the reader-facing examples that are meant to run (as opposed
-to the schematics, which are sketched API shapes).
+Verbatim copies of every runnable Rust code fence in
+`book/src/reference/free-constructions.md` and
+`book-ja/src/reference/free-constructions.md` — that is, every fence that has
+not opted out of being run with a `rust,ignore` info string. The schematics
+(fences that cannot compile standalone) are marked `ignore` in the books
+themselves and are deliberately absent here.
 
 `karpal-free/src/lib.rs` includes this file as a doctest source under
-`cfg(doctest)`, so `cargo test --doc -p karpal-free` compiles all twelve.
-`book_examples_sync` fails if this file and the book drift apart.
+`cfg(doctest)`, so `cargo test --doc -p karpal-free` compiles every one of them.
+`karpal-free/tests/book_examples_sync.rs` derives this inventory from the books
+on every run: a runnable example added to either book without being copied here
+fails that test, naming it.
 
 Do not edit these by hand: change the book, then copy the fence here.
 
@@ -64,7 +68,7 @@ let result = program.fold_map::<OptionF, OptionId>();
 assert_eq!(result, Some(30));
 ```
 
-<!-- example 4: book line 355 -->
+<!-- example 4: book line 361 -->
 
 ```rust
 use karpal_free::{Cofree, CofreeF};
@@ -85,7 +89,7 @@ let sums = stream.extend(|w| {
 assert_eq!(sums.head, 3 + 2); // 5
 ```
 
-<!-- example 5: book line 449 -->
+<!-- example 5: book line 455 -->
 
 ```rust
 use karpal_free::Freer;
@@ -107,7 +111,7 @@ let result = program.fold_map::<OptionF, OptionId>();
 assert_eq!(result, Some(20)); // (1+1)*10
 ```
 
-<!-- example 6: book line 511 -->
+<!-- example 6: book line 517 -->
 
 ```rust
 use karpal_free::Lan;
@@ -127,7 +131,7 @@ let result = coy.lower();
 assert_eq!(result, Some("val=42".to_string()));
 ```
 
-<!-- example 7: book line 556 -->
+<!-- example 7: book line 562 -->
 
 ```rust
 use karpal_free::{Ran, ran::ran_fmap};
@@ -152,7 +156,7 @@ let result = mapped.run_ran(|x| Some(x * 2));
 assert_eq!(result, Some(30)); // (10+5)*2
 ```
 
-<!-- example 8: book line 647 -->
+<!-- example 8: book line 653 -->
 
 ```rust
 use karpal_free::Codensity;
@@ -169,7 +173,7 @@ let result = computation.to_monad();
 assert_eq!(result, Some(25)); // (1+1)*10+5
 ```
 
-<!-- example 9: book line 719 -->
+<!-- example 9: book line 725 -->
 
 ```rust
 use karpal_free::Density;
@@ -187,7 +191,7 @@ let mapped = d.fmap(|x| format!("val={x}"));
 assert_eq!(mapped.extract(), "val=42");
 ```
 
-<!-- example 10: book line 797 -->
+<!-- example 10: book line 803 -->
 
 ```rust
 use karpal_free::Day;
@@ -214,7 +218,7 @@ let result = day.run_day::<OptionF, OptionId, OptionId>();
 assert_eq!(result, Some(21)); // (2+5)*3
 ```
 
-<!-- example 11: book line 905 -->
+<!-- example 11: book line 911 -->
 
 ```rust
 use karpal_free::FreeAp;
@@ -240,7 +244,7 @@ let result = FreeAp::ap(ff, fa).retract();
 assert_eq!(result, Some(42));
 ```
 
-<!-- example 12: book line 1022 -->
+<!-- example 12: book line 1034 -->
 
 ```rust
 use karpal_free::FreeAlt;
@@ -262,4 +266,21 @@ assert_eq!(result, Some(42));
 // zero is the identity for alt
 let z = FreeAlt::<OptionF, i32>::zero();
 assert_eq!(z.retract(), None);
+```
+
+<!-- example 13: book-ja line 64 -->
+
+```rust
+use karpal_free::{Coyoneda, CoyonedaF};
+use karpal_core::hkt::OptionF;
+
+// 複数の fmap を連鎖 — まだ Functor は不要
+let co = Coyoneda::<OptionF, _, _>::lift(Some(1))
+    .fmap(|x| x + 1)
+    .fmap(|x| x * 10)
+    .fmap(|x| x + 5);
+
+// lower() だけが Functor を必要 — すべてのマップを一度に適用
+let result = co.lower();
+assert_eq!(result, Some(25)); // (1+1)*10+5
 ```

@@ -29,7 +29,7 @@ The free functor -- makes any type constructor into a Functor by deferring `fmap
 
 #### Definition
 
-``` rust
+```rust,ignore
 pub struct Coyoneda<F: HKT, A, B> {
     f: Box<dyn Fn(B) -> A>,   // accumulated transform
     fb: F::Of<B>,              // the original value
@@ -43,7 +43,7 @@ pub struct CoyonedaF<F: HKT>(PhantomData<F>);
 
 #### Key Methods
 
-``` rust
+```rust,ignore
 impl<F: HKT, A: 'static> Coyoneda<F, A, A> {
     /// Lift F<A> into Coyoneda. No Functor bound needed.
     pub fn lift(fa: F::Of<A>) -> Self;
@@ -84,7 +84,7 @@ The Yoneda lemma as a data type -- the **fusion representation** `(F<B>, B → A
 
 #### Definition
 
-``` rust
+```rust,ignore
 pub struct Yoneda<F: HKT + Functor + 'static, A: 'static, B: 'static> {
     f: Box<dyn Fn(B) -> A>,
     fb: F::Of<B>,
@@ -110,7 +110,7 @@ the bound buys only that `lower` needs no bound at the call site.
 
 #### Key Methods
 
-``` rust
+```rust,ignore
 impl<F: HKT + Functor + 'static, A: 'static> Yoneda<F, A, A> {
     /// Lift F<A> into Yoneda<F, A, A>. Stores the identity; no F::fmap call.
     pub fn lift(fa: F::Of<A>) -> Self;
@@ -156,7 +156,7 @@ The Free Monad -- build monadic computations as data structures, then interpret 
 
 #### Definition
 
-``` rust
+```rust,ignore
 /// Pure(a)             -- a finished computation returning a
 /// Roll(F<Free<F, A>>) -- one layer of effect wrapping a continuation
 pub enum Free<F: HKT, A> {
@@ -172,7 +172,7 @@ pub struct FreeF<F: HKT>(PhantomData<F>);
 
 #### Key Methods
 
-``` rust
+```rust,ignore
 impl<F: HKT, A> Free<F, A> {
     /// Wrap a pure value.
     pub fn pure(a: A) -> Self;
@@ -210,28 +210,28 @@ impl<F: HKT + Functor, A> Free<F, A> {
 
 Functor Identity
 
-``` rust
+```rust,ignore
 free.fmap(|a| a) == free
 ```
 
 
 Functor Composition
 
-``` rust
+```rust,ignore
 free.fmap(|a| g(f(a))) == free.fmap(f).fmap(g)
 ```
 
 
 Monad Left Identity
 
-``` rust
+```rust,ignore
 Free::pure(a).chain(f) == f(a)
 ```
 
 
 Monad Right Identity
 
-``` rust
+```rust,ignore
 m.chain(Free::pure) == m
 ```
 
@@ -266,7 +266,7 @@ The Cofree Comonad -- annotated trees/streams where `F` determines the branching
 
 #### Definition
 
-``` rust
+```rust,ignore
 /// Each node carries a value (head) and subtrees (tail).
 /// The choice of F determines the shape:
 ///   OptionF  -> a non-empty list (finite stream)
@@ -301,7 +301,7 @@ the seed's termination.
 
 #### Key Methods
 
-``` rust
+```rust,ignore
 impl<F: HKT, A> Cofree<F, A> {
     /// Create a node with the given head and tail.
     pub fn new(head: A, tail: F::Of<Cofree<F, A>>) -> Self;
@@ -341,7 +341,7 @@ Comonad: extract after extend
 
 `extract(extend(w, f)) == f(w)`
 
-``` rust
+```rust,ignore
 let extended = CofreeF::<OptionF>::extend(w, f);
 CofreeF::<OptionF>::extract(&extended) == f(&w)
 ```
@@ -351,7 +351,7 @@ Comonad: extend with extract
 
 `extend(w, extract) == w`
 
-``` rust
+```rust,ignore
 CofreeF::<OptionF>::extend(w, CofreeF::<OptionF>::extract).head == w.head
 ```
 
@@ -385,7 +385,7 @@ The Freer Monad -- like Free but requires no `F: Functor` until interpretation.
 
 #### Definition
 
-``` rust
+```rust,ignore
 /// Pure(a)        -- a finished computation
 /// Impure(step)   -- an effect step with erased continuation type
 pub enum Freer<F: HKT + 'static, A: 'static> {
@@ -400,7 +400,7 @@ pub struct FreerF<F: HKT + 'static>(PhantomData<F>);
 
 #### Key Methods
 
-``` rust
+```rust,ignore
 impl<F: HKT + 'static, A: 'static> Freer<F, A> {
     /// Wrap a pure value. No F: Functor required.
     pub fn pure(a: A) -> Self;
@@ -438,14 +438,14 @@ impl<F: HKT + 'static, A: 'static> Freer<F, A> {
 
 Monad Left Identity
 
-``` rust
+```rust,ignore
 Freer::pure(a).chain(f) == f(a)
 ```
 
 
 Monad Right Identity
 
-``` rust
+```rust,ignore
 m.chain(Freer::pure) == m
 ```
 
@@ -480,7 +480,7 @@ Left Kan Extension -- `∃B. (G B → A, H B)`.
 
 #### Definition
 
-``` rust
+```rust,ignore
 pub struct Lan<G: HKT, H: HKT, A, B> {
     extract_fn: Box<dyn Fn(G::Of<B>) -> A>,
     source: H::Of<B>,
@@ -494,7 +494,7 @@ pub struct LanF<G: HKT, H: HKT, B>(PhantomData<(G, H, B)>);
 
 #### Key Methods
 
-``` rust
+```rust,ignore
 impl<G: HKT + 'static, H: HKT + 'static, A: 'static, B: 'static> Lan<G, H, A, B> {
     /// Construct from a source and extract function.
     pub fn new(source: H::Of<B>, f: impl Fn(G::Of<B>) -> A + 'static) -> Self;
@@ -540,7 +540,7 @@ Right Kan Extension -- `∀R. (A → G R) → H R`.
 
 #### Definition
 
-``` rust
+```rust,ignore
 /// Ran is a trait because the universal quantifier (forall R)
 /// requires a generic method, which cannot be made object-safe.
 pub trait Ran<G: HKT, H: HKT> {
@@ -590,7 +590,7 @@ The Codensity Monad -- CPS transform of a type constructor. `pure`, `fmap`, `cha
 
 #### Definition
 
-``` rust
+```rust,ignore
 /// Codensity<F, A> -- a tree of pure / fmap / chain nodes, lowered into F.
 /// It is the pure-and-bind fragment, NOT `forall R. (A -> F R) -> F R`.
 /// Implemented as a dyn-safe computation tree (Pure/Map/Bind layers).
@@ -605,7 +605,7 @@ pub struct CodensityF<F: HKT + 'static>(PhantomData<F>);
 
 #### Key Methods
 
-``` rust
+```rust,ignore
 impl<F: HKT + 'static, A: 'static> Codensity<F, A> {
     /// Wrap a pure value. No bounds on F.
     pub fn pure(a: A) -> Self;
@@ -628,21 +628,21 @@ impl<F: HKT + 'static, A: 'static> Codensity<F, A> {
 
 Monad Left Identity
 
-``` rust
+```rust,ignore
 Codensity::pure(a).chain(f).to_monad() == f(a).to_monad()
 ```
 
 
 Monad Right Identity
 
-``` rust
+```rust,ignore
 m.chain(Codensity::pure).to_monad() == m.to_monad()
 ```
 
 
 Monad Associativity
 
-``` rust
+```rust,ignore
 (m.chain(f)).chain(g).to_monad()
   == m.chain(|x| f(x).chain(g)).to_monad()
 ```
@@ -673,7 +673,7 @@ The Density Comonad -- CPS dual of Codensity. `extract` and `fmap` need no bound
 
 #### Definition
 
-``` rust
+```rust,ignore
 /// Density<W, A> = exists S. (W S -> A, W S)
 /// The left Kan extension of W along itself (Lan W W A).
 pub struct Density<W: HKT + 'static, A: 'static> {
@@ -687,7 +687,7 @@ pub struct DensityF<W: HKT + 'static>(PhantomData<W>);
 
 #### Key Methods
 
-``` rust
+```rust,ignore
 impl<W: HKT + 'static, A: 'static> Density<W, A> {
     /// Construct from a source and extract function.
     pub fn lift<S: 'static>(
@@ -708,14 +708,14 @@ impl<W: HKT + 'static, A: 'static> Density<W, A> {
 
 Functor Identity
 
-``` rust
+```rust,ignore
 d.fmap(|a| a).extract() == d.extract()
 ```
 
 
 Functor Composition
 
-``` rust
+```rust,ignore
 d.fmap(|a| g(f(a))).extract() == d.fmap(f).fmap(g).extract()
 ```
 
@@ -746,7 +746,7 @@ Day Convolution -- pairs two functors with a combining function.
 
 #### Definition
 
-``` rust
+```rust,ignore
 /// Day f g a ≅ ∃b c. (f b, g c, b → c → a)
 /// B and C are exposed as type parameters (Rust lacks existential types).
 pub struct Day<F: HKT, G: HKT, A, B, C> {
@@ -763,7 +763,7 @@ pub struct DayF<F: HKT + 'static, G: HKT + 'static>(PhantomData<(F, G)>);
 
 #### Key Methods
 
-``` rust
+```rust,ignore
 impl<F, G, A, B: Clone, C: Clone> Day<F, G, A, B, C> {
     /// Construct from two functor values and a combining function.
     pub fn new(f_val: F::Of<B>, g_val: G::Of<C>,
@@ -786,14 +786,14 @@ impl<F, G, A, B: Clone, C: Clone> Day<F, G, A, B, C> {
 
 Functor Identity
 
-``` rust
+```rust,ignore
 day.fmap(|a| a).run_day() == day.run_day()
 ```
 
 
 Functor Composition
 
-``` rust
+```rust,ignore
 day.fmap(|a| g(f(a))).run_day() == day.fmap(f).fmap(g).run_day()
 ```
 
@@ -833,7 +833,7 @@ The Free Applicative -- build applicative computations as data for static analys
 
 #### Definition
 
-``` rust
+```rust,ignore
 /// Pure(a)   -- a finished computation
 /// Ap(node)  -- an effect step (existentially quantified)
 pub enum FreeAp<F: HKT + 'static, A: 'static> {
@@ -848,7 +848,7 @@ pub struct FreeApF<F: HKT + 'static>(PhantomData<F>);
 
 #### Key Methods
 
-``` rust
+```rust,ignore
 impl<F: HKT + 'static, A: 'static> FreeAp<F, A> {
     /// Wrap a pure value.
     pub fn pure(a: A) -> Self;
@@ -886,21 +886,21 @@ impl<F: HKT + 'static, A: 'static> FreeAp<F, A> {
 
 Functor Identity
 
-``` rust
+```rust,ignore
 fa.fmap(|a| a).retract() == fa.retract()
 ```
 
 
 Applicative Identity
 
-``` rust
+```rust,ignore
 FreeAp::ap(FreeAp::pure(Box::new(|x| x)), fa).retract() == fa.retract()
 ```
 
 
 Applicative Homomorphism
 
-``` rust
+```rust,ignore
 FreeAp::ap(FreeAp::pure(f), FreeAp::pure(x)).retract()
   == FreeAp::pure(f(x)).retract()
 ```
@@ -940,7 +940,7 @@ The Free Alternative -- choice among zero or more applicative computations.
 
 #### Definition
 
-``` rust
+```rust,ignore
 /// FreeAlt f a ≅ [FreeAp f a]
 /// An empty list is zero (failure), multiple elements represent choice.
 pub struct FreeAlt<F: HKT + 'static, A: 'static> {
@@ -954,7 +954,7 @@ pub struct FreeAltF<F: HKT + 'static>(PhantomData<F>);
 
 #### Key Methods
 
-``` rust
+```rust,ignore
 impl<F: HKT + 'static, A: 'static> FreeAlt<F, A> {
     /// Wrap a pure value (single branch).
     pub fn pure(a: A) -> Self;
@@ -990,7 +990,7 @@ impl<F: HKT + 'static, A: 'static> FreeAlt<F, A> {
 
 `ap`'s definition (the only equation that holds in general):
 
-``` rust
+```rust,ignore
 ff.ap(fa).retract() == F::ap(ff.retract(), fa.retract())
 ```
 
@@ -1010,21 +1010,21 @@ while a single function branch `[[10]]` over the two-element argument branch
 
 Alt Associativity
 
-``` rust
+```rust,ignore
 (a.alt(b)).alt(c).retract() == a.alt(b.alt(c)).retract()
 ```
 
 
 Plus Left Identity
 
-``` rust
+```rust,ignore
 FreeAlt::zero().alt(x).retract() == x.retract()
 ```
 
 
 Plus Right Identity
 
-``` rust
+```rust,ignore
 x.alt(FreeAlt::zero()).retract() == x.retract()
 ```
 
@@ -1088,7 +1088,7 @@ A generic `Clone` impl for `Cofree<F, A>` would require `F::Of<Cofree<F, A>>: Cl
 
 Recursive methods like `fmap` and `extend` on Free/Cofree pass their closure to child nodes. Naively passing `&f` causes each recursive level to add a reference layer (`&Fn`, `&&Fn`, `&&&Fn`, ...), hitting the monomorphization recursion limit. The solution: public methods accept `impl Fn`, then immediately delegate to a private `_inner` method that takes `&dyn Fn`. Since the type is erased behind `dyn`, the recursive calls all use the same concrete type.
 
-``` rust
+```rust,ignore
 // Public API: accepts impl Fn
 pub fn fmap<B>(self, f: impl Fn(A) -> B) -> Cofree<F, B> {
     self.fmap_inner(&f)  // erase to &dyn Fn
@@ -1111,7 +1111,7 @@ The issue: `FreeAp::Ap` erases an intermediate type `B` behind a trait object (`
 
 `retract` avoids this because it collapses into `F` itself -- `F` is already a type parameter of the trait. To interpret into a *different* Applicative `M`, apply your natural transformation at each `lift_f` call site, then `retract`:
 
-``` rust
+```rust,ignore
 // fold_map nt ≡ retract . hoist nt
 // In practice: apply NT when building, then retract
 let free_m: FreeAp<M, A> = FreeAp::lift_f(NT::transform(effect));
