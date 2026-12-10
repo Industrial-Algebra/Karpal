@@ -9,7 +9,7 @@ Free constructions for the [Industrial Algebra](https://github.com/Industrial-Al
 | `Coyoneda<F, A, B>` | Free functor — makes any type constructor into a Functor by deferring `fmap` |
 | `Yoneda<F, A, B>` | Yoneda lemma as a data type — the fusion representation `(F<B>, B → A)`; one `F::fmap` at `lower` |
 | `Free<F, A>` | Free monad — `Pure(A) \| Roll(F<Free<F, A>>)` |
-| `Cofree<F, A>` | Free comonad — annotated recursive structure with `head` + `tail` (strict in the tail; finiteness is a property of `F`) |
+| `Cofree<F, A>` | Free comonad — annotated recursive structure with `head` + `tail` (eager tail; finiteness is a property of how `F` uses it) |
 | `Freer<F, A>` | Freer monad — no `F: Functor` requirement (uses Coyoneda internally) |
 | `Lan<G, H, A, B>` | Left Kan extension |
 | `Ran` | Right Kan extension (trait-based) |
@@ -21,9 +21,12 @@ Free constructions for the [Industrial Algebra](https://github.com/Industrial-Al
 
 Two of these are deliberately narrower than their names suggest, and the
 crate-level docs say so at the root: `Codensity` is the pure-and-bind fragment
-(not `Ran F F`), and `Cofree` is strict in its tail, so infinite values are
-possible only for an `F` whose `Of<T>` is not strict in `T` (`Cofree<ThunkF, _>`
-with `Of<T> = fn() -> T`; `Cofree<IdentityF, _>` is uninhabited).
+(not `Ran F F`), and `Cofree` keeps its tail eagerly — every child position
+`F::Of` *contains* is built with the node. What `F` does with its `Cofree`
+argument decides the shape: `Option`/`Vec` contain it (finite, given a
+terminating seed), `PhantomData` discards it (no children), a thunk
+(`Of<T> = fn() -> T`) defers it (an infinite branch can be built), and
+`Cofree<IdentityF, _>` is uninhabited.
 
 ## Usage
 

@@ -79,8 +79,8 @@ where
 /// not a GAT limitation: `impl<G: HKT, H: HKT, B> HKT for LanMarker<G, H, B>
 /// { type Of<T> = Lan<G, H, T, B>; }` compiles. The block for `Functor` is
 /// a separate matter: the stored `Box<dyn Fn(G::Of<B>) -> A>` carries no
-/// lifetime bound, so it forces `A: 'static` — and `Functor::fmap<A, B>` is
-/// generic over unbounded `A`, `B` (E0310 on both). Use `Lan::fmap`
+/// lifetime bound and therefore requires `A: 'static` — and `Functor::fmap<A,
+/// B>` is generic over unbounded `A`, `B` (E0310 on both). Use `Lan::fmap`
 /// directly.
 pub struct LanF<G: HKT, H: HKT, B>(PhantomData<(G, H, B)>);
 

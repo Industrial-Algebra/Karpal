@@ -21,19 +21,20 @@ use karpal_core::hkt::HKT;
 /// - `OptionF` → a non-empty list (finite stream)
 /// - `VecF` → a finitely-branching rose tree
 /// - `IdentityF` → **uninhabited** — no value of `Cofree<IdentityF, _>` can be
-///   constructed at all (see *Strictness*)
+///   constructed at all (see *Shape, and what `F` does with the tail*)
 ///
 /// Each node carries a value (`head`) and subtrees (`tail`).
 ///
-/// # Strictness
+/// # Shape, and what `F` does with the tail
 ///
-/// `Cofree` stores its subtrees as an eager `Box<F::Of<Cofree<F, A>>>` —
-/// *strict in the tail* — and `unfold` builds every descendant before it
-/// returns the root. Whether the resulting values are finite is a property of
-/// **`F`**:
+/// `tail` is an **eager** `Box<F::Of<Cofree<F, A>>>`: every child position
+/// that `F::Of` *contains* is materialized when the node is built, and
+/// `unfold` builds every descendant before it returns the root. What
+/// `F::Of<Cofree<…>>` *does with* its argument is up to `F`:
 ///
-/// - `OptionF` / `VecF`: finite — a non-empty list / rose tree. `unfold` needs
-///   a terminating seed function.
+/// - `OptionF` / `VecF`: each `Some` / element **is** a child, so the values
+///   are a non-empty list / rose tree — finite, provided the seed's step
+///   function terminates.
 /// - `IdentityF`: **uninhabited**. `IdentityF::Of<T> = T`, so `tail` must
 ///   already be a `Cofree<IdentityF, A>`; no finite expression closes that
 ///   loop, so the type has no value:
@@ -47,16 +48,22 @@ use karpal_core::hkt::HKT;
 ///   let _ = Cofree::<IdentityF, i32>::new(1, 2);
 ///   ```
 ///
-/// - Arbitrary `F`: a strict tail makes infinite structures impossible
-///   **only when `F::Of<T>` is itself strict in `T`**. `Option` and `Vec` are;
-///   a thunk-shaped `F` is not. With `struct ThunkF; impl HKT for ThunkF {
-///   type Of<T> = fn() -> T; }`, `Cofree<ThunkF, A>` holds an infinite branch:
-///   boxing a function pointer does not call it, so `Cofree::new(1, two)`
-///   builds immediately and each `(node.tail)()` yields the next node — no
-///   overflow, and no laziness beyond the function pointer. (Tested: the
-///   `cofree_over_a_thunk_functor_holds_an_infinite_branch` regression test.)
+/// - `PhantomData<T>`: **no children**. The tail discards its argument, so
+///   `Cofree::<Phantom, i32>::new(1, PhantomData)` (with `type Of<T> =
+///   PhantomData<T>`) builds, `head` is readable, and nothing hangs beneath it.
+///   `F` not being strict in `T` does not by itself make an infinite structure
+///   possible.
+/// - A thunk (`type Of<T> = fn() -> T`) **defers** the argument: an infinite
+///   branch can be **built**, because boxing a function pointer does not call
+///   it, but observing it at depth `n` costs `n` productive steps. A thunk that
+///   diverges builds a node whose `head` is readable and whose `tail` never
+///   returns. (Tested: the `cofree_over_a_thunk_functor_holds_an_infinite_branch`
+///   regression test.)
 ///
-/// An infinite stream over a *strict* `F` would need a lazy tail, which
+/// So "finite" is a property of how `F` uses its argument **and** of the seed's
+/// termination — not a single condition on `F`.
+///
+/// An infinite *stream* over `OptionF`/`VecF` would need a lazy tail, which
 /// `F::Of` — a pure GAT — cannot express without a thunk type; that is a
 /// change to the public `tail` field, not a doc fix. For productive infinite
 /// structures over `OptionF`/`VecF`, use a thunked or iterator-based type.

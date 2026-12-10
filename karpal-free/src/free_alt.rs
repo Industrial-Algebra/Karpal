@@ -183,24 +183,32 @@ impl<F: HKT + 'static, B: Clone + 'static, A: 'static> AltNodeDyn<F, A> for Prod
 /// kept as one lazy node (`ProductNode`) and interpreted at `retract` time.
 ///
 /// Writing the folded form out per branch, `ap(alt_i f_i, alt_j a_j)` equals
-/// `alt_{i,j} ap(f_i, a_j)` **only when every branch yields at most one
-/// element** — `OptionF`, or `VecF` branches of length ≤ 1 — where the two
-/// sides agree. With `VecF` branches of length > 1 they do not: `F::ap` runs
-/// one nested loop over the two already-folded vectors, while the per-branch
-/// expansion runs a separate loop per branch pair, and the interleaving
-/// differs. Concretely, with the function branch `[[10, 100]]`
-/// (`f10(x) = x + 10`, `f100(x) = x + 100`) and the argument branches
-/// `[[1], [2]]`:
+/// `alt_{i,j} ap(f_i, a_j)` **whenever every branch yields at most one
+/// element** — `OptionF`, or `VecF` branches of length ≤ 1. That condition is
+/// **sufficient, not necessary**. The two orders differ only in how the
+/// concatenation is nested: `F::ap` runs function-major over the *flattened*
+/// function list and the *flattened* argument list, while the per-branch
+/// expansion runs a separate loop per `(i, j)` pair. With distinguishable
+/// outputs they agree **iff** every function branch holds at most one function
+/// **or** at most one argument branch is nonempty; argument branches may be any
+/// length. (Two-sided search over 1024 shapes: no case inside that boundary
+/// disagreed, no case outside it agreed.) Concretely, with the function branch
+/// `[[10, 100]]` (`f10(x) = x + 10`, `f100(x) = x + 100`) and the argument
+/// branches `[[1], [2]]`:
 ///
 /// ```text
 /// retract(ap(..))         = [11, 12, 101, 102]   // Vec::ap over [f10, f100] × [1, 2]
 /// alt_{i,j} ap(f_i, a_j)  = [11, 101, 12, 102]   // ap over [1], then ap over [2]
 /// ```
 ///
+/// while a single function branch of one (`[[10]]`) over a two-element argument
+/// branch (`[[1, 2]]`) agrees: both orders give `[11, 12]`.
+///
 /// So the honest statement is: `ap` is the target's `ap` over the folded
-/// alternatives, and it coincides with the branch-distributive product exactly
-/// when each branch yields at most one element. The `OptionF` corner is in that
-/// class and does **not** fail:
+/// alternatives, and it coincides with the branch-distributive product whenever
+/// each branch yields at most one element (sufficient) or, more generally, when
+/// the function branches are singletons or only one argument branch is
+/// nonempty. The `OptionF` corner is in that class and does **not** fail:
 /// `ap(lift_f(Some(f)), alt(lift_f(None), lift_f(Some(a))))` is `Some(f(a))`.
 ///
 /// `count_alternatives` and `count_effects` count the **expanded tree**
@@ -267,9 +275,11 @@ impl<F: HKT + 'static, A: 'static> FreeAlt<F, A> {
     ///
     /// `retract(ap(ff, fa)) == F::ap(ff.retract(), fa.retract())`
     ///
-    /// That is the branch-distributive product when every branch yields at
-    /// most one element (`OptionF`, singleton `VecF` branches) and differs from
-    /// it otherwise — see the note on the type for the `VecF` counterexample.
+    /// That is the branch-distributive product when every function branch holds
+    /// at most one function, or when at most one argument branch is nonempty
+    /// (`OptionF`, singleton `VecF` branches) — those conditions are sufficient;
+    /// with distinguishable outputs their disjunction is also necessary. See the
+    /// note on the type for the `VecF` counterexample.
     /// `ap(zero(), x)` retracts to `F::zero()` (the annihilation law).
     pub fn ap<B: Clone + 'static, C: 'static>(self, other: FreeAlt<F, B>) -> FreeAlt<F, C>
     where
@@ -316,10 +326,13 @@ impl<F: HKT + 'static, A: 'static> FreeAlt<F, A> {
 ///   strengthen a GAT's bounds (E0276 is what a *user* of this crate sees;
 ///   from inside the crate the same line reports E0310).
 ///
-/// The `'static` originates in the representation's unbounded `Box<dyn
-/// Fn(..)>` / `Box<dyn AltNodeDyn<F, A>>`, which forces `A: 'static`. This is
-/// not a GAT limitation: the five markers whose structs do not require
-/// `'static` (`LanF`, `DayF`, `CoyonedaF`, `FreeF`, `CofreeF`) compile plainly.
+/// `FreeAlt<F, A>` **declares** `A: 'static` (and `F: 'static`) on the type
+/// parameter itself. That is a design choice, not something the stored
+/// `Box<dyn AltNodeDyn<F, A>>` (or the `Rc<dyn Fn>` inside its map node)
+/// compels: it keeps a lifetime parameter off the type. A marker that threads
+/// `T` through `A` therefore promises more than the trait asks. This is not a
+/// GAT limitation: the five markers whose structs do not require `'static`
+/// (`LanF`, `DayF`, `CoyonedaF`, `FreeF`, `CofreeF`) compile plainly.
 /// Since `Self: HKT` is unavailable, no class impl is reachable at all — and a
 /// `Functor::fmap` would in any case need `'static` on its closure. Use
 /// `FreeAlt` methods directly.
@@ -637,13 +650,17 @@ mod law_tests {
     // `retract(ap(ff, fa)) == F::ap(ff.retract(), fa.retract())` — the target's
     // own `ap` over the two *folded* alternatives, which is what `ProductNode`
     // computes. It is the one equation that holds in general: the per-branch
-    // form `alt_{i,j} ap(f_i, a_j)` agrees only when every branch yields at
-    // most one element (see the type doc's `[11, 12, 101, 102]` vs
-    // `[11, 101, 12, 102]`).
+    // form `alt_{i,j} ap(f_i, a_j)` agrees when every branch yields at most one
+    // element (sufficient — see the type doc's `[11, 12, 101, 102]` vs
+    // `[11, 101, 12, 102]`), and it also agrees when the function branches are
+    // singletons or only one argument branch is nonempty.
     //
     // Three instances: `OptionF` (two branches per side), `VecF` with singleton
     // branches, and `VecF` with multi-element branches — the last is where the
     // folded `ap` and the per-branch product interleave differently.
+    //
+    // The last test is the witness that "≤ 1 element per branch" is not
+    // necessary: one function branch, one argument branch of length two.
     proptest! {
         #[test]
         fn ap_retracts_to_target_ap_over_folded_alternatives(
@@ -692,5 +709,27 @@ mod law_tests {
                 VecF::ap(mk_ff_multi().retract(), mk_fa_multi().retract())
             );
         }
+    }
+
+    // The witness that "every branch yields ≤ 1 element" is sufficient but not
+    // necessary: ONE function branch holding one function, ONE argument branch
+    // holding TWO elements. (R3-3: the old doc claimed "only when".)
+    #[test]
+    fn ap_singleton_function_branch_agrees_with_per_branch_expansion_over_a_long_argument_branch() {
+        fn add10(x: i32) -> i32 {
+            x + 10
+        }
+
+        let mk_ff = || FreeAlt::<VecF, fn(i32) -> i32>::lift_f(vec![add10 as fn(i32) -> i32]);
+        let mk_fa = || FreeAlt::<VecF, i32>::lift_f(vec![1, 2]);
+
+        // The folded form: `VecF::ap` over the two folded sides.
+        let folded = mk_ff().ap(mk_fa()).retract();
+
+        // The per-branch form: one `(i, j)` pair covering both arguments.
+        let per_branch: Vec<i32> = [1, 2].iter().map(|x| add10(*x)).collect();
+
+        assert_eq!(folded, vec![11, 12]);
+        assert_eq!(folded, per_branch);
     }
 }

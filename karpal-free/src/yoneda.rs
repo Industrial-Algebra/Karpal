@@ -105,9 +105,14 @@ impl<F: HKT + Functor + 'static, A: 'static, B: 'static> Yoneda<F, A, B> {
 ///   strengthen a GAT's bounds (E0276 is what a *user* of this crate sees;
 ///   from inside the crate the same line reports E0310).
 ///
-/// The `'static` the struct demands originates in the representation's
-/// unbounded `Box<dyn Fn(B) -> A>`, which forces `A: 'static` — and therefore
-/// `T: 'static` on any marker that threads `T` through `A`.
+/// `Yoneda<F, A, B>` **declares** `A: 'static` on the type parameter itself.
+/// That is a design choice, not something the trait object compels: it keeps a
+/// lifetime parameter off the type, so the stored `Box<dyn Fn(B) -> A>` and
+/// `F::Of<B>` need no lifetime argument. A marker that threads `T` through `A`
+/// therefore promises more than the trait asks — and removing the struct's own
+/// `A: 'static` is enough to let `type Of<T> = Yoneda<F, T, i32>` compile
+/// (verified by the removal probe: delete only that bound, and the unbounded
+/// marker builds).
 ///
 /// This is not a GAT limitation: the five markers whose structs do not require
 /// `'static` (`LanF`, `DayF`, `CoyonedaF`, `FreeF`, `CofreeF`) compile plainly

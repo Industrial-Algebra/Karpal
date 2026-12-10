@@ -284,14 +284,20 @@ pub struct CofreeF<F: HKT>(PhantomData<F>);
 
 `Cofree<F, A>` is the dual of the Free Monad. Where Free builds up effects layer by layer, Cofree builds up **context** -- every node in the tree carries a value and can see its entire subtree.
 
-`Cofree` is strict in its tail: `tail` is an eagerly built
-`Box<F::Of<Cofree<F, A>>>` and `unfold` builds every descendant before it
-returns, so finiteness is a property of `F`. For `OptionF`/`VecF` (whose
-`Of<T>` is strict in `T`) values are finite and `unfold` needs a terminating
-seed. For a thunk-shaped `F` they are not: with
-`struct ThunkF; impl HKT for ThunkF { type Of<T> = fn() -> T; }`,
-`Cofree<ThunkF, A>` holds an infinite branch, because boxing a function pointer
-does not call it.
+`Cofree` keeps an eager tail: `tail` is a `Box<F::Of<Cofree<F, A>>>`, so
+`unfold` builds every descendant before it returns. Every child position that
+`F::Of` **contains** is materialized at build time; what `F::Of` *does with*
+its `Cofree` argument is up to `F`. For `OptionF`/`VecF` each `Some`/element is
+a child, so values are finite provided the seed terminates. `PhantomData<T>`
+discards the argument -- the node builds with a readable `head` and no
+children, so an `F` that is *not* strict in `T` does not by itself make an
+infinite value possible. A thunk-shaped `F`
+(`struct ThunkF; impl HKT for ThunkF { type Of<T> = fn() -> T; }`) defers it:
+an infinite branch can be *built*, because boxing a function pointer does not
+call it, while observing depth `n` costs `n` productive steps -- and a thunk
+that diverges builds a node whose `head` is readable and whose `tail` never
+returns. So finiteness is a property of how `F` uses its argument **and** of
+the seed's termination.
 
 #### Key Methods
 
@@ -554,7 +560,7 @@ pub fn ran_fmap<G, H, A, B, T, F>(ran: T, f: F) -> RanMapped<G, H, A, B, T, F>;
 #### Example
 
 ``` rust
-use karpal_free::{Ran, ran_fmap};
+use karpal_free::{Ran, ran::ran_fmap};
 use karpal_core::hkt::OptionF;
 
 struct SimpleRan(i32);
@@ -595,7 +601,7 @@ pub struct Codensity<F: HKT + 'static, A: 'static> {
 pub struct CodensityF<F: HKT + 'static>(PhantomData<F>);
 ```
 
-`Codensity<F, A>` is a CPS-shaped computation over `F` -- the **pure-and-bind fragment** of the Codensity monad, not `Ran F F`. The right Kan extension's eliminator is `∀R. (A → F R) → F R`: answering it means handing the caller's continuation an `F` value, so the value would have to store an `F`-effect of its own — and this fragment has no constructor that introduces one. Every value therefore lowers to `F::pure(a)`, so `Codensity<OptionF, A>` cannot stand for `None`. The key property: `pure`, `fmap`, and `chain` require **no bounds on `F`**. Only `to_monad` needs `F: Applicative + Chain`. Wrapping a free monad in Codensity can improve asymptotic performance of left-associated binds.
+`Codensity<F, A>` is a CPS-shaped computation over `F` -- the **pure-and-bind fragment** of the Codensity monad, not `Ran F F`. The right Kan extension's eliminator is `∀R. (A → F R) → F R`: its continuation **consumes** an `A` and produces `F R`, which any leaf holding an `A` can answer (`to_monad` does so through `F::chain`). What the representation cannot do is *introduce* an effect -- there is no constructor taking an `F::Of<A>` -- so every value lowers to `F::pure(a)` and `Codensity<OptionF, A>` cannot stand for `None`. `Codensity` does not implement `Ran<F, F>`, and cannot as represented: `run_ran` takes `&self` while `to_monad` consumes it, and the node tree is not `Clone` (a scratch impl fails with E0507). The key property: `pure`, `fmap`, and `chain` require **no bounds on `F`**. Only `to_monad` needs `F: Applicative + Chain`. Wrapping a free monad in Codensity can improve asymptotic performance of left-associated binds.
 
 #### Key Methods
 
@@ -989,11 +995,17 @@ ff.ap(fa).retract() == F::ap(ff.retract(), fa.retract())
 ```
 
 The per-branch form `ap(alt_i f_i, alt_j a_j) == alt_{i,j} ap(f_i, a_j)` agrees
-with it only when every branch yields at most one element (`OptionF`, singleton
-`VecF` branches). With `VecF` branches of length > 1 the interleaving differs:
-function branches `[[10, 100]]`, argument branches `[[1], [2]]` give
-`[11, 12, 101, 102]` from `retract(ap(..))` and `[11, 101, 12, 102]` from the
-per-branch expansion.
+with it whenever every branch yields at most one element (`OptionF`, singleton
+`VecF` branches) -- a **sufficient** condition, not a necessary one. The two
+orders differ only in how the concatenation nests: `F::ap` is function-major
+over the *flattened* lists, the per-branch expansion loops per `(i, j)` pair.
+With distinguishable outputs they agree **iff** every function branch holds at
+most one function **or** at most one argument branch is nonempty; argument
+branches may be any length. With `VecF` branches function branches
+`[[10, 100]]` and argument branches `[[1], [2]]` give `[11, 12, 101, 102]` from
+`retract(ap(..))` and `[11, 101, 12, 102]` from the per-branch expansion --
+while a single function branch `[[10]]` over the two-element argument branch
+`[[1, 2]]` gives `[11, 12]` both ways.
 
 
 Alt Associativity
@@ -1048,11 +1060,11 @@ assert_eq!(z.retract(), None);
 
 **Exposed type parameters** (Coyoneda, Lan, Day): These types keep type parameters visible (e.g. `B` in `Coyoneda<F, A, B>`, or `B, C` in `Day<F, G, A, B, C>`) representing the original values inside the functors. This is the simplest encoding and avoids trait objects for the core structure, though `fmap` closures still require `Box<dyn Fn>`.
 
-**Trait objects with dyn-safe traits** (Yoneda, Codensity, Density, Freer, FreeAp, FreeAlt): These types erase an internal type parameter behind `Box<dyn Trait>` or `Box<dyn Fn>`. The trait objects carry no lifetime bound, which forces `F: 'static` and `A: 'static` throughout. Because the structs require `A: 'static`, **no `HKT` marker can be written at all** — `type Of<T> = …<F, T>` fails with E0310 (*the parameter type `T` may not live long enough*), and adding the bound (`type Of<T: 'static>`) fails with E0276 (*impl has stricter requirements than trait*), since `HKT::Of<T>` is unbounded and an impl may not strengthen a GAT's bounds. So `YonedaF`, `CodensityF`, `DensityF`, `FreerF`, `FreeApF` and `FreeAltF` implement neither `HKT` nor `Functor`. This is not a GAT limitation: the markers whose structs do not require `'static` (`LanF`, `DayF`, `CoyonedaF`, `FreeF`, `CofreeF`) compile plainly. Use the inherent methods instead.
+**Trait objects with dyn-safe traits** (Yoneda, Codensity, Density, Freer, FreeAp, FreeAlt): These types erase an internal type parameter behind `Box<dyn Trait>` or `Box<dyn Fn>`. Each one **declares** `A: 'static` on the type parameter itself -- a design choice that keeps a lifetime parameter off the type, not something the trait object compels (deleting only that bound from the struct lets the unbounded marker below compile). Because the structs declare `A: 'static`, **no `HKT` marker can be written at all** -- `type Of<T> = …<F, T>` fails with E0310 (*the parameter type `T` may not live long enough*), and adding the bound (`type Of<T: 'static>`) fails with E0276 (*impl has stricter requirements than trait*), since `HKT::Of<T>` is unbounded and an impl may not strengthen a GAT's bounds. So `YonedaF`, `CodensityF`, `DensityF`, `FreerF`, `FreeApF` and `FreeAltF` implement neither `HKT` nor `Functor`. `Density`'s stored object is a `dyn DensityDyn<W, A>`, not a boxed `Fn`. This is not a GAT limitation: the markers whose structs do not require `'static` (`LanF`, `DayF`, `CoyonedaF`, `FreeF`, `CofreeF`) compile plainly. Use the inherent methods instead.
 
 **Recursive enums/structs** (Free, Cofree): These use direct recursion (not trait objects), so they avoid the `'static` limitation entirely. `FreeF` implements `HKT + Functor`; `CofreeF` implements the full `HKT + Functor + Extend + Comonad` chain.
 
-**Composite wrappers** (FreeAlt): Built on top of other free constructions. `FreeAlt<F, A>` is semantically `[FreeAp<F, A>]` — zero or more applicative branches combined with `F::alt` — but its private representation is a lazy node tree, so `ap` never has to clone a branch. Its `ap` interprets as `F::ap(ff.retract(), fa.retract())`; the per-branch distributive form agrees only when every branch yields at most one element (see the `[11, 12, 101, 102]` vs `[11, 101, 12, 102]` counterexample in `FreeAlt`'s crate docs).
+**Composite wrappers** (FreeAlt): Built on top of other free constructions. `FreeAlt<F, A>` is semantically `[FreeAp<F, A>]` — zero or more applicative branches combined with `F::alt` — but its private representation is a lazy node tree, so `ap` never has to clone a branch. Its `ap` interprets as `F::ap(ff.retract(), fa.retract())`; the per-branch distributive form agrees when every branch yields at most one element (sufficient), and more generally when the function branches are singletons or only one argument branch is nonempty (see the `[11, 12, 101, 102]` vs `[11, 101, 12, 102]` counterexample, and the `[11, 12]` agreement of a two-element argument branch, in `FreeAlt`'s crate docs).
 
 ### Kan extension relationships
 

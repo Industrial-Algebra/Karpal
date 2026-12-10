@@ -30,11 +30,12 @@ use karpal_core::hkt::HKT;
 ///
 /// `Ran<F, F, A>` (`G = H = F`) is the right Kan extension of `F` along
 /// itself, with eliminator `∀R. (A → F R) → F R`. The `Codensity` type in this
-/// crate is **not** a concrete instance of it: answering that eliminator means
-/// handing the caller's continuation an `F` value, so the value would have to
-/// store an `F`-effect of its own — and `Codensity` has no constructor that
-/// introduces one. It provides only the pure-and-bind fragment. See
-/// `Codensity`'s doc for the full argument.
+/// crate does **not** implement it: `run_ran` takes `&self` while
+/// `Codensity::to_monad` consumes `self` (and its node tree is not `Clone`), so
+/// the instance is not writable against the current representation. It provides
+/// only the pure-and-bind fragment — no constructor introduces an `F` effect,
+/// so every lowering is `F::pure(a)`. See `Codensity`'s doc for the full
+/// account.
 pub trait Ran<G: HKT, H: HKT> {
     /// The input type (corresponds to `A` in `∀R. (A → G R) → H R`).
     type Input;

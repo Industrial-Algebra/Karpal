@@ -182,12 +182,15 @@ impl<F: HKT + 'static, A: 'static> Freer<F, A> {
 ///   strengthen a GAT's bounds (E0276 is what a *user* of this crate sees;
 ///   from inside the crate the same line reports E0310).
 ///
-/// The `'static` originates in the representation's unbounded `Box<dyn Fn(..)>`,
-/// which forces `A: 'static`. This is not a GAT limitation: the five markers
-/// whose structs do not require `'static` (`LanF`, `DayF`, `CoyonedaF`, `FreeF`,
-/// `CofreeF`) compile plainly.
+/// `Freer<F, A>` **declares** `A: 'static` (and `F: 'static`) on the type
+/// parameter itself. That is a design choice, not something the stored
+/// `Box<dyn FreerStep<F, A>>` compels: it keeps a lifetime parameter off the
+/// type. A marker that threads `T` through `A` therefore promises more than the
+/// trait asks. This is not a GAT limitation: the five markers whose structs do
+/// not require `'static` (`LanF`, `DayF`, `CoyonedaF`, `FreeF`, `CofreeF`)
+/// compile plainly.
 ///
-/// A `Functor` impl is blocked for the same reason: `Functor::fmap`'s
+/// A `Functor` impl is blocked too: `Functor::fmap`'s
 /// `impl Fn(A) -> B` carries no `'static`. Use `Freer::fmap` directly.
 pub struct FreerF<F: HKT + 'static>(PhantomData<F>);
 

@@ -255,12 +255,15 @@ impl<W: HKT + 'static, A: 'static> Density<W, A> {
 ///   strengthen a GAT's bounds (E0276 is what a *user* of this crate sees;
 ///   from inside the crate the same line reports E0310).
 ///
-/// `Density` requires `A: 'static` because it stores a `dyn DensityDyn<W, A>`
-/// whose methods mention `A`. That is a detail of *which* unbounded trait
-/// object forces the bound — not a different kind of failure: the same
-/// mechanism blocks the other five bounded markers in this crate, and the
-/// five markers whose structs do not require `'static` (`LanF`, `DayF`,
-/// `CoyonedaF`, `FreeF`, `CofreeF`) compile plainly. Use `Density::extract`,
+/// `Density<W, A>` **declares** `A: 'static` (and `W: 'static`) on the type
+/// parameter itself. That is a design choice, not something the stored object
+/// compels: it keeps a lifetime parameter off the type. The stored object is a
+/// `dyn DensityDyn<W, A>`, not a boxed `Fn` — the `Rc<dyn Fn>` inside the cells
+/// is a separate detail. A marker that threads `T` through `A` therefore
+/// promises more than the trait asks. This is not a different kind of failure
+/// from the other five bounded markers in this crate, and the five markers
+/// whose structs do not require `'static` (`LanF`, `DayF`, `CoyonedaF`,
+/// `FreeF`, `CofreeF`) compile plainly. Use `Density::extract`,
 /// `Density::fmap`, `Density::duplicate` and `Density::extend` directly.
 pub struct DensityF<W: HKT + 'static>(PhantomData<W>);
 

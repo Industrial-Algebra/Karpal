@@ -87,13 +87,23 @@ impl<F: HKT + 'static, Src: 'static, A: 'static> CodensityInner<F, A> for Codens
 ///
 /// Why not the full thing: the eliminator of `Ran F F` at `A` is
 /// `∀R. (A → F R) → F R` — the `G = H = F` instance of [`crate::Ran`]'s
-/// `run_ran`. Answering it means handing the caller's continuation an `F`
-/// value, so the value would have to **store an `F`-effect of its own** for
-/// every `R`; this fragment never has one, because its only leaves are `pure`
-/// values. An effect-introducing constructor would need an `F::Of<A>` stored
-/// existentially alongside a continuation that consumes it — a different
-/// representation (see the `Free` module, which does have `lift_f`). A full
-/// `Codensity` is a design change, not a doc fix.
+/// `run_ran`. That continuation **consumes** an `A` and produces `F R`, which
+/// this representation can answer: any leaf holding an `A` can feed it, and
+/// `to_monad` does so through `F::chain`. What the representation cannot do is
+/// *introduce* an effect — there is no constructor taking an `F::Of<A>` — so
+/// `to_monad` always yields `F::pure(a)` and `Codensity<OptionF, A>` cannot
+/// stand for `None`. An effect-introducing constructor would need an
+/// `F::Of<A>` stored existentially alongside a continuation that consumes it:
+/// a different representation (see the `Free` module, which does have
+/// `lift_f`), and a full `Codensity` is a design change, not a doc fix.
+///
+/// `Codensity` does **not** implement [`crate::Ran`], and cannot as
+/// represented: `run_ran` takes `&self` while `to_monad` consumes `self`, and
+/// the node tree is not `Clone` (a scratch `impl Ran<F, F> for
+/// Codensity<F, A>` built from `F::chain(self.to_monad(), k)` fails with
+/// E0507). The eliminator's *type* is what `Ran F F` names; the instance is
+/// missing because the representation is consuming, not because the type is
+/// unsuited.
 pub struct Codensity<F: HKT + 'static, A: 'static> {
     inner: Box<dyn CodensityInner<F, A>>,
 }
@@ -153,13 +163,16 @@ impl<F: HKT + 'static, A: 'static> Codensity<F, A> {
 ///   strengthen a GAT's bounds (E0276 is what a *user* of this crate sees;
 ///   from inside the crate the same line reports E0310).
 ///
-/// The `'static` originates in the representation's unbounded
-/// `Box<dyn Fn(Src) -> A>`, which forces `A: 'static`. This is not a GAT
-/// limitation: the five markers whose structs do not require `'static`
+/// `Codensity<F, A>` **declares** `A: 'static` on the type parameter itself
+/// (as it declares `F: 'static`). That is a design choice, not something the
+/// stored `dyn CodensityInner<F, A>` compels: it keeps a lifetime parameter off
+/// the type. A marker that threads `T` through `A` therefore promises more than
+/// the trait asks. This is not a GAT limitation: the five markers whose
+/// structs do not require `'static`
 /// (`LanF`, `DayF`, `CoyonedaF`, `FreeF`, `CofreeF`) compile plainly.
 ///
-/// A `Monad` impl is blocked for the same reason — the trait's closures carry
-/// no `'static`. Use `Codensity::pure`, `Codensity::fmap`, `Codensity::chain`
+/// A `Monad` impl is blocked too: the trait's closures carry no `'static`. Use
+/// `Codensity::pure`, `Codensity::fmap`, `Codensity::chain`
 /// directly.
 pub struct CodensityF<F: HKT + 'static>(PhantomData<F>);
 
