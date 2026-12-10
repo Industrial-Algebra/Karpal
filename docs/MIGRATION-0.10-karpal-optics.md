@@ -1,6 +1,6 @@
 # karpal-optics 0.10 — breaking changes and downstream fast-follows
 
-**Status: DRAFT — audit round 1 (2026-12-10).** This document is the account the operator asked for:
+**Status: DRAFT — after round-1 triage (2026-12-10).** r1 corrections applied: fictitious `Copy` row removed (R1-23), allocation and auto-trait costs stated per layout (R1-25/26), `karpal-std/examples/` added as consumer 2b, `ComposedLens::then` acknowledged. Full rewrite is unit 5. This document is the account the operator asked for:
 every breaking change to `karpal-optics` in 0.10.0, *and* every known downstream surface it
 touches, so each IA consumer can fast-follow. It is updated as audit units land; a change is
 **committed** here only once it is on the branch.
@@ -23,6 +23,7 @@ Measured 2026-12-10 at develop `7bbd428`. "Hard" = fails to compile if the surfa
 |---|---|---|---|---|
 | 1 | **`karpal-std`** (this workspace) | hard | `src/lib.rs:63–71` — nine module-path re-exports: `fold::{ComposedFold, Fold}`, `getter::{ComposedGetter, Getter}`, `iso::{Iso, SimpleIso}`, `lens::{ComposedLens, Lens, SimpleLens}`, `optic::Optic`, `review::Review`, `setter::{Setter, SimpleSetter}`, `traversal::{ComposedTraversal, SimpleTraversal, Traversal}`; `:71` `pub use karpal_optics::{Prism, SimplePrism}`; `:204` `pub use karpal_optics;` | any type rename/removal, any module move |
 | 2 | `karpal-std` README + doctests | soft/hard | `README.md:40` family list; doc examples `src/lib.rs:234` (`Lens::new`, `SimpleLens<(i32,i32), i32>`), `:240` (`Prism::new`, `SimplePrism<Option<i32>, i32>`) | constructor signature changes (doctests are compiled); family list |
+| 2b | **`karpal-std/examples/`** (this workspace; compiled by `cargo test --workspace`) | hard | `domain_model_optics.rs` — 23 optic references, **2 `Composed*`**, **6 `.then()`**; `data_transformation.rs:72–80` — `Lens::new`, `SimpleLens<Transaction, _>` | `Composed*` removal, `then` return types |
 | 3 | **Orlando** (external IA repo) | hard on bump | `Cargo.toml:19` `karpal-optics = "0.2"` (caret → `<0.3`; will not see 0.10 until bumped); `src/lib.rs:145` `pub use karpal_optics::{Getter, Review, Setter};` — **unused beyond the re-export** (Orlando has its own prism in `src/optics.rs`) | the three names or their constructors |
 | 4 | `karpal-discovery` | soft (data) | `data/concepts.toml:859–869` — concept `optic`, `symbol_refs = ["karpal-optics::Optic"]`, aliases `lens`/`prism`/`traversal`/`iso`, summary prose "get/put-style access composed profunctorially…"; relation `optic —composes_with→ profunctor` (`:1424`). **Goldens index nothing from optics** (verified: no file under `karpal-discovery/tests/golden/` contains `optics`) | removal/rename of `Optic`; a summary that stops being true |
 | 5 | Book EN (`book/src/`) | prose + runnable | `reference/optics.md` (988 lines, 46 ```rust fences), `examples/domain-model-optics.md` (9), `introduction.md:20,35–40`, `examples/data-transformation.md` (optics portions), `guide/feature-flags.md:3,46` | signatures shown; claims |
@@ -52,8 +53,8 @@ carries no optics claims; no active worktree of this repo was surveyed (out of s
 ### 2b. Pending the design decision (contract r1, "The design fork")
 
 Underneath the composition gap is one fact: `Lens`/`Prism`/`Iso` store `fn` pointers, so they
-cannot capture runtime data (`E0308`), so composition needs separate `Box<dyn Fn>` types, so every
-composed variant is a dead end, and nothing is `Clone`.
+cannot capture runtime data (`E0308`), so composition needs separate `Box<dyn Fn>` types, so three of the four
+composed variants cannot continue composing (`ComposedLens` can), and nothing is `Clone`.
 
 **Option A — additive (non-breaking).** Add the missing compositions and conversions; keep the
 split. *No row in §2c applies. Consumer action: none.*
@@ -76,11 +77,19 @@ same family; cross-family composition goes through the join, `Traversal`.
 | `Prism::then(Prism)`, `Iso::then(Iso)` | **new** | — |
 | `Lens::new(fn(&S)->A, fn(S,B)->T)` | `Lens::new(impl Fn(&S)->A + 'static, impl Fn(S,B)->T + 'static)` | existing call sites compile unchanged (fn pointers coerce) |
 | `Prism::new`, `Iso::new`, `Getter::new`, `Review::new` | likewise `impl Fn` | unchanged |
-| `Lens<S,T,A,B>: Copy` | not `Copy` (holds `Rc`); `Clone` | code relying on implicit copy of a `Lens` adds `.clone()` |
 
-**Behavioral costs of B, stated once:** one `Rc` allocation per construction; dynamic dispatch on
-`get`/`set` (today's `fn`-pointer types are zero-cost); `!Send + !Sync` (already true of
-`Traversal`).
+**Behavioral costs of B, stated per layout (r1 corrections R1-25/R1-26):**
+
+- *Allocations:* **two** per construction for the two-closure types (`Lens`, `Prism`, `Iso`,
+  `Traversal` — two independent callable fields), one for `Getter`/`Review`/`Fold`/`Setter`.
+- *Dispatch:* indirect calls on `get`/`set`. Today's `fn`-pointer calls are indirect too — the
+  change is the indirection through a trait object, not indirect-vs-direct.
+- *Auto traits — **pending the operator's `Rc` vs `Arc` sub-decision** (r1):* today **`Lens`,
+  `Prism`, `Iso`, `Getter`, `Review` are `Send + Sync`** and `Traversal`, `Fold`, `Setter` are
+  not (compile-time assertion, 2026-12-10). With `Rc<dyn Fn>` the first five **lose** it. With
+  `Arc<dyn Fn + Send + Sync>` all eight **have** it, and the `Traversal`/`Fold`/`Setter`
+  constructors come to require `Send + Sync` closures (a tightening for a caller storing non-`Send`
+  captures; no in-repo call site does).
 
 ### 2c. Per-consumer fast-follow checklists (option B)
 
@@ -89,6 +98,8 @@ same family; cross-family composition goes through the join, `Traversal`.
   `pub use karpal_optics::{Fold, Getter, Iso, Lens, Optic, Prism, Review, Setter, Traversal, SimpleFold?, SimpleGetter?, SimpleIso, SimpleLens, SimplePrism, SimpleSetter, SimpleTraversal}`
   (final list from `karpal-optics/src/lib.rs` at merge).
 - [ ] `src/lib.rs:234–240` doctests: unchanged (constructors stay source-compatible).
+- [ ] `examples/domain_model_optics.rs`: `ComposedLens<…>`/`SimpleComposedLens<…>` → `Lens<…>`/`SimpleLens<…>` (r1 R1-25 — missed in the first map); re-run the example.
+- [ ] `examples/data_transformation.rs`: expected unchanged; re-run.
 - [ ] `README.md:40`: unchanged family list (drop "and composed variants").
 - [ ] Run `cargo test -p karpal-std` (doctests included).
 
