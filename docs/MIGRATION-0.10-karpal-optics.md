@@ -1,131 +1,215 @@
 # karpal-optics 0.10 — breaking changes and downstream fast-follows
 
-**Status: DRAFT — after round-1 triage (2026-12-10).** r1 corrections applied: fictitious `Copy` row removed (R1-23), allocation and auto-trait costs stated per layout (R1-25/26), `karpal-std/examples/` added as consumer 2b, `ComposedLens::then` acknowledged. Full rewrite is unit 5. This document is the account the operator asked for:
-every breaking change to `karpal-optics` in 0.10.0, *and* every known downstream surface it
-touches, so each IA consumer can fast-follow. It is updated as audit units land; a change is
-**committed** here only once it is on the branch.
+**Status: FINAL for 0.10.0** — written against the branch, not a proposal (2026-12-10). Every
+change listed here is committed on `chore/audit-karpal-optics` (PR #189); commit shas are given
+per section. "Before" is the published surface at develop `7bbd428` (`karpal-optics` 0.9.1),
+read from the code at that sha. "After" is read from the code on the branch and, for the
+auto-trait table, asserted by the compiler.
 
-**Why breaking changes are on the table.** Operator directive (2026-12-10): *breaking API changes
-are acceptable — what matters is that the category theory is right.* The audit record is the PR
-thread; the findings are in `docs/plans/audit-0.10-karpal-optics-r1.md`.
+This is the account the operator asked for: every breaking change to `karpal-optics` in 0.10.0,
+*and* every known downstream surface it touches, so each IA consumer can fast-follow.
 
-**Semver posture.** The workspace is pre-1.0 (`0.9.1`); 0.x minor bumps carry breaking changes by
-convention (0.10.0 ships `karpal-free`'s `Yoneda<F, A>` → `Yoneda<F, A, B>`). Nothing here needs a
-major bump.
+**Why breaking changes are here.** Operator directive (2026-12-10): *breaking API changes are
+acceptable — what matters is that the category theory is right.* The decision recorded on PR #189
+(comment 7602590077) is **option B, uniform**: one representation for all eight optics, the
+conversion lattice as the API. The audit record is the PR thread; findings are in
+`docs/plans/audit-0.10-karpal-optics-r1.md`.
 
----
-
-## 1. Downstream consumers — exact surfaces
-
-Measured 2026-12-10 at develop `7bbd428`. "Hard" = fails to compile if the surface changes.
-
-| # | Consumer | Kind | Surface | Breaks if |
-|---|---|---|---|---|
-| 1 | **`karpal-std`** (this workspace) | hard | `src/lib.rs:63–71` — nine module-path re-exports: `fold::{ComposedFold, Fold}`, `getter::{ComposedGetter, Getter}`, `iso::{Iso, SimpleIso}`, `lens::{ComposedLens, Lens, SimpleLens}`, `optic::Optic`, `review::Review`, `setter::{Setter, SimpleSetter}`, `traversal::{ComposedTraversal, SimpleTraversal, Traversal}`; `:71` `pub use karpal_optics::{Prism, SimplePrism}`; `:204` `pub use karpal_optics;` | any type rename/removal, any module move |
-| 2 | `karpal-std` README + doctests | soft/hard | `README.md:40` family list; doc examples `src/lib.rs:234` (`Lens::new`, `SimpleLens<(i32,i32), i32>`), `:240` (`Prism::new`, `SimplePrism<Option<i32>, i32>`) | constructor signature changes (doctests are compiled); family list |
-| 2b | **`karpal-std/examples/`** (this workspace; compiled by `cargo test --workspace`) | hard | `domain_model_optics.rs` — 23 optic references, **2 `Composed*`**, **6 `.then()`**; `data_transformation.rs:72–80` — `Lens::new`, `SimpleLens<Transaction, _>` | `Composed*` removal, `then` return types |
-| 3 | **Orlando** (external IA repo) | hard on bump | `Cargo.toml:19` `karpal-optics = "0.2"` (caret → `<0.3`; will not see 0.10 until bumped); `src/lib.rs:145` `pub use karpal_optics::{Getter, Review, Setter};` — **unused beyond the re-export** (Orlando has its own prism in `src/optics.rs`) | the three names or their constructors |
-| 4 | `karpal-discovery` | soft (data) | `data/concepts.toml:859–869` — concept `optic`, `symbol_refs = ["karpal-optics::Optic"]`, aliases `lens`/`prism`/`traversal`/`iso`, summary prose "get/put-style access composed profunctorially…"; relation `optic —composes_with→ profunctor` (`:1424`). **Goldens index nothing from optics** (verified: no file under `karpal-discovery/tests/golden/` contains `optics`) | removal/rename of `Optic`; a summary that stops being true |
-| 5 | Book EN (`book/src/`) | prose + runnable | `reference/optics.md` (988 lines, 46 ```rust fences), `examples/domain-model-optics.md` (9), `introduction.md:20,35–40`, `examples/data-transformation.md` (optics portions), `guide/feature-flags.md:3,46` | signatures shown; claims |
-| 6 | Book JA (`book-ja/src/`) | prose + runnable | the same pages; `reference/optics.md` is a 205-line condensation (8 fences) that carries every EN claim | same |
-| 7 | Crate README | prose | `karpal-optics/README.md` — family table `:171–180`, "All optics support composition" `:182`, three examples (compile-checked in units) | claims |
-| 8 | crates.io dependents | **unknowable from here** | — | — |
-
-Not downstream (checked): the root `README.md:40` no_std list correctly omits optics; `CHANGELOG.md`
-carries no optics claims; no active worktree of this repo was surveyed (out of scope by contract).
+**Semver posture.** The workspace is pre-1.0; 0.x minor bumps carry breaking changes by
+convention. 0.10.0 ships these together with `karpal-free`'s `Yoneda<F, A>` → `Yoneda<F, A, B>`.
 
 ---
 
-## 2. Changes — by status
+## 1. The design in one paragraph
 
-### 2a. Certain, non-breaking (no decision needed)
+An optic is two callbacks (one for `Getter`, `Review`, `Fold`, `Setter`), each stored as an
+`Arc<dyn Fn(…) -> … + Send + Sync>`. So every optic is `Clone + Send + Sync` (`Clone` is a
+refcount bump), every constructor accepts any `impl Fn … + Send + Sync + 'static` — including
+closures that capture run-time data — and **composition stays inside the family**: `then` on a
+`Lens` returns a `Lens`. There are exactly eight optic types. The four `Composed*` types that the
+old design needed to store boxed closures no longer exist, because every type now stores them.
+Between families there are 18 explicit `From` conversions (`to_*` methods); composing across
+families means converting the outer optic to the result family first (the books state the
+doctrine and the 8×8 table).
 
-| Change | Fixes | Consumer action |
+---
+
+## 2. Removed — will not compile
+
+| Removed (0.9.1) | Replacement | Mechanical fix |
 |---|---|---|
-| **Relax `S: Clone`.** `Iso::over`, `Lens::over`, `ComposedLens::over` no longer require `S: Clone`; **`Lens::transform` moves out of the `impl<S: Clone>` block** | F9 (removal-probe verified ×3: the bound was never used) | none — strictly widening |
-| Document the laws on every public optic type; state the `Traversal` coherence law; add `Setter` Composition | F4, F5, F6 | none |
-| Correct "van Laarhoven–style" → concrete get/set lens with the profunctor image | F1 | none |
-| Correct the `no_std` claims (guide table row, blanket sentences) | F3 | none — optics is **not** gaining a `no_std` gate in 0.10; the row becomes `❌ ❌ ✅ std-only` (116 errors on a std-less target; `Traversing` is alloc-gated) |
-| `#[derive(Clone)]` on all optic types; `#[derive(Clone, Copy)]` on the five `fn`-pointer types | F16 | none — additive (under option B all types are `Clone`) |
-| Missing docs (37), clippy (2), genuine-iso test fixtures, law-test generators, tests for the five untested methods | F11–F15 | none |
-| Book: fix `.compose(` → `.then(`; `rust,ignore` on schematics; standalone-runnable examples; guard as in `karpal-free` | F7, F8 | none |
+| `ComposedLens<S, T, A, B>` | `Lens<S, T, A, B>` | type substitution |
+| `SimpleComposedLens<S, A>` | `SimpleLens<S, A>` | type substitution |
+| `ComposedLens::from_fns(getter, setter)` | `Lens::new(getter, setter)` | rename the call |
+| `ComposedTraversal<S, T, A, B>` | `Traversal<S, T, A, B>` | type substitution |
+| `ComposedFold<S, A>` | `Fold<S, A>` | type substitution |
+| `ComposedGetter<S, A>` | `Getter<S, A>` | type substitution |
 
-### 2b. Pending the design decision (contract r1, "The design fork")
+Landed in `b9d3de7`. All six names are absent from `karpal-optics/src` and from `karpal-std`.
 
-Underneath the composition gap is one fact: `Lens`/`Prism`/`Iso` store `fn` pointers, so they
-cannot capture runtime data (`E0308`), so composition needs separate `Box<dyn Fn>` types, so three of the four
-composed variants cannot continue composing (`ComposedLens` can), and nothing is `Clone`.
+## 3. Changed signatures
 
-**Option A — additive (non-breaking).** Add the missing compositions and conversions; keep the
-split. *No row in §2c applies. Consumer action: none.*
+### 3a. Return types (source-compatible at the call site, breaking in a named type)
 
-**Option B — uniform (breaking; recommended).** Every optic type holds `Rc<dyn Fn>` (as
-`Traversal` does today), is `Clone`, and `new` accepts `impl Fn`. Same-family `then` returns the
-same family; cross-family composition goes through the join, `Traversal`.
-
-| Surface today | Under B | Mechanical fix |
+| Method | Returned (0.9.1) | Returns (0.10.0) |
 |---|---|---|
-| `ComposedLens<S, T, X, Y>` | **removed** — is `Lens<S, T, X, Y>` | `ComposedLens<S,T,A,B>` → `Lens<S,T,A,B>`; `SimpleComposedLens<S,A>` → `SimpleLens<S,A>` |
-| `ComposedTraversal<S, T, A, B>` | **removed** — is `Traversal<S, T, A, B>` | type substitution |
-| `ComposedFold<S, A>` | **removed** — is `Fold<S, A>` | type substitution |
-| `ComposedGetter<S, A>` | **removed** — is `Getter<S, A>` | type substitution |
-| `Lens::then(Lens) -> ComposedLens` | `Lens::then(Lens) -> Lens` | return types in signatures |
-| `Traversal::then(Traversal) -> ComposedTraversal` | `Traversal::then(impl Into<Traversal<A,B,X,Y>>) -> Traversal` | return types; now also accepts `Lens`/`Prism`/`Iso` |
-| `Fold::then(Fold) -> ComposedFold`, `Getter::then(Getter) -> ComposedGetter` | `-> Fold`, `-> Getter` | return types |
-| `Iso::to_lens() -> ComposedLens` | `Iso::to_lens() -> Lens` | return types |
-| `Iso::to_prism()` | **new** — `-> Prism` | (book EN/JA `optics.md:18` already promise it) |
-| `Prism::then(Prism)`, `Iso::then(Iso)` | **new** | — |
-| `Lens::new(fn(&S)->A, fn(S,B)->T)` | `Lens::new(impl Fn(&S)->A + 'static, impl Fn(S,B)->T + 'static)` | existing call sites compile unchanged (fn pointers coerce) |
-| `Prism::new`, `Iso::new`, `Getter::new`, `Review::new` | likewise `impl Fn` | unchanged |
+| `Lens::then` | `ComposedLens<S, T, X, Y>` | `Lens<S, T, X, Y>` |
+| `Traversal::then` | `ComposedTraversal<S, T, X, Y>` | `Traversal<S, T, X, Y>` |
+| `Fold::then` | `ComposedFold<S, B>` | `Fold<S, B>` |
+| `Getter::then` | `ComposedGetter<S, B>` | `Getter<S, B>` |
+| `Iso::to_lens` | `ComposedLens<S, T, A, B>` | `Lens<S, T, A, B>` |
 
-**Behavioral costs of B, stated per layout (r1 corrections R1-25/R1-26):**
+`Lens::then`, `Traversal::then`, `Fold::then`, `Getter::then` took a concrete optic by value; they
+now take `impl Into<Family>` — so an `Iso`, a `Lens` or a `Prism` can be passed to `Traversal::then`
+directly.
 
-- *Allocations:* **two** per construction for the two-closure types (`Lens`, `Prism`, `Iso`,
-  `Traversal` — two independent callable fields), one for `Getter`/`Review`/`Fold`/`Setter`.
-- *Dispatch:* indirect calls on `get`/`set`. Today's `fn`-pointer calls are indirect too — the
-  change is the indirection through a trait object, not indirect-vs-direct.
-- *Auto traits — **pending the operator's `Rc` vs `Arc` sub-decision** (r1):* today **`Lens`,
-  `Prism`, `Iso`, `Getter`, `Review` are `Send + Sync`** and `Traversal`, `Fold`, `Setter` are
-  not (compile-time assertion, 2026-12-10). With `Rc<dyn Fn>` the first five **lose** it. With
-  `Arc<dyn Fn + Send + Sync>` all eight **have** it, and the `Traversal`/`Fold`/`Setter`
-  constructors come to require `Send + Sync` closures (a tightening for a caller storing non-`Send`
-  captures; no in-repo call site does).
+### 3b. Constructors — representation change
 
-### 2c. Per-consumer fast-follow checklists (option B)
+Every constructor took a `fn` pointer (`Lens::new(getter: fn(&S) -> A, setter: fn(S, B) -> T)`) or
+stored a boxed closure (`Traversal`: two `Rc<dyn Fn>`; `Fold`, `Setter`: one `Box<dyn Fn>` each).
+All eight now take
+`impl Fn(…) -> … + Send + Sync + 'static`:
 
-**`karpal-std`** — one commit:
-- [ ] `src/lib.rs:63–71`: replace the nine re-export lines with
-  `pub use karpal_optics::{Fold, Getter, Iso, Lens, Optic, Prism, Review, Setter, Traversal, SimpleFold?, SimpleGetter?, SimpleIso, SimpleLens, SimplePrism, SimpleSetter, SimpleTraversal}`
-  (final list from `karpal-optics/src/lib.rs` at merge).
-- [ ] `src/lib.rs:234–240` doctests: unchanged (constructors stay source-compatible).
-- [ ] `examples/domain_model_optics.rs`: `ComposedLens<…>`/`SimpleComposedLens<…>` → `Lens<…>`/`SimpleLens<…>` (r1 R1-25 — missed in the first map); re-run the example.
-- [ ] `examples/data_transformation.rs`: expected unchanged; re-run.
-- [ ] `README.md:40`: unchanged family list (drop "and composed variants").
-- [ ] Run `cargo test -p karpal-std` (doctests included).
+```rust
+Iso::new(forward: impl Fn(&S) -> A + Send + Sync + 'static, backward: impl Fn(B) -> T + Send + Sync + 'static)
+Lens::new(getter: impl Fn(&S) -> A + Send + Sync + 'static, setter: impl Fn(S, B) -> T + Send + Sync + 'static)
+Prism::new(match_: impl Fn(S) -> Result<A, T> + Send + Sync + 'static, build: impl Fn(B) -> T + Send + Sync + 'static)
+Traversal::new(get_all: impl Fn(&S) -> Vec<A> + Send + Sync + 'static,
+               modify_all: impl Fn(S, &dyn Fn(A) -> B) -> T + Send + Sync + 'static)
+Setter::new(modify: impl Fn(S, &dyn Fn(A) -> B) -> T + Send + Sync + 'static)
+Fold::new(fold_fn: impl Fn(&S) -> Vec<A> + Send + Sync + 'static)
+Getter::new(get: impl Fn(&S) -> A + Send + Sync + 'static)
+Review::new(build: impl Fn(B) -> T + Send + Sync + 'static)
+```
 
-**Orlando** — one commit, on its own schedule:
-- [ ] `Cargo.toml:19`: `karpal-optics = "0.10"`.
-- [ ] `src/lib.rs:145`: `pub use karpal_optics::{Getter, Review, Setter};` — unchanged **if** the three
-  names and constructors are kept (they are under A and B). If Orlando's own `optics.rs` supersedes
-  them, delete the re-export and the dependency instead.
-- [ ] No call sites exist; nothing else to touch.
+| Who | Effect |
+|---|---|
+| Call sites passing `fn` items / non-capturing closures to `Iso`, `Lens`, `Prism`, `Getter`, `Review` | **compile unchanged** (a `fn` pointer coerces to `impl Fn`) |
+| The same, to `Traversal::new`, `Fold::new`, `Setter::new` | compile unchanged **if** the value is `Send + Sync` — a `fn` pointer always is |
+| A caller handing `Traversal`/`Fold`/`Setter` a closure capturing something `!Send` (an `Rc`, a raw pointer, …) | **newly rejected** (`Send + Sync` is now required; these three stored `Rc<dyn Fn>` and accepted `!Send` captures) |
+| Anyone wanting a capturing closure in `Iso`, `Lens`, `Prism`, `Getter`, `Review` | newly **possible** (was `E0308`) |
 
-**`karpal-discovery`** — none expected:
-- [ ] `data/concepts.toml:866` `symbol_refs = ["karpal-optics::Optic"]` stays valid (`Optic` is kept).
-- [ ] Goldens: no optics content; no regeneration.
+### 3c. Auto traits — compiler-asserted
 
-**Books EN + JA** — ride the audit PR:
-- [ ] `reference/optics.md`: `ComposedLens`/`ComposedTraversal` sections become `Lens`/`Traversal`
-  composition sections; signatures updated; `introduction.md:40` `.compose` → `.then`.
-- [ ] JA `reference/optics.md`: same, plus the condensation is brought up to EN's fence inventory
-  under the guard (it mirrors every claim).
+| Type | 0.9.1 | 0.10.0 |
+|---|---|---|
+| `Iso`, `Lens`, `Prism`, `Getter`, `Review` | `Send + Sync`; not `Clone`; not `Copy`; not `Debug` | `Clone + Send + Sync + Debug`; not `Copy` |
+| `Traversal`, `Fold`, `Setter` | **not** `Clone`, `Send`, `Sync`, `Debug`, `Copy` (held `Rc<dyn Fn>` / `Box<dyn Fn>` without `+ Send + Sync`) | `Clone + Send + Sync + Debug`; not `Copy` |
+
+No optic was ever `Copy` — not `Lens` at 0.9.1 (`E0277`), and none is now (8 × `E0277` on the
+branch). A document that told you a `Lens` is `Copy` was wrong then and is wrong now.
+
+### 3d. Bounds removed (strictly widening — existing code keeps compiling)
+
+| Surface | 0.9.1 | 0.10.0 |
+|---|---|---|
+| `Iso::over`, `Lens::over` | `S: Clone` | no bound |
+| `Lens::transform` | inside an `impl<S: Clone>` block | no bound beyond `Strong`'s own (`A, B: 'static`) |
+| conversion methods | carried 20 `'static` clauses that only served moving a stored pointer | all 20 removed — each by a removal probe (the crate compiles without it) |
+
+Bounds that remain on *methods* (unchanged or required by `karpal-profunctor`'s own signatures):
+`Prism::preview` — `S: Clone` (it clones the source to match it); `Traversal::set` — `B: Clone`;
+`Iso`/`Lens`/`Prism::transform` — `A, B: 'static`; `Traversal::transform` — all four types
+`'static` (all four are `Traversing::wander`'s bounds).
+
+### 3e. `then` — bounds
+
+`then` builds closures that capture both optics, so every type parameter is `'static`:
+`Iso`/`Lens`/`Prism`/`Traversal`/`Setter::then` — `S, T, A, B, X, Y: 'static`; `Fold::then` and
+`Getter::then` — `S, A, B: 'static`; `Review::then` — `T, B, C: 'static`. This is not new on
+`Lens`: 0.9.1's `Lens::then` and `ComposedLens::then` already required all six type parameters
+`'static`. It is new for the four families that had no `then`.
+
+### 3f. Behaviour of `Prism::then` (identical for lawful prisms)
+
+Composing `outer.then(inner)`: when the source matches `outer` but the outer focus does not match
+`inner`, the result is `outer.build(inner.build-miss residual)`. Prism laws 2 and 3 make that equal
+to the original source for lawful prisms; for an unlawful `inner` it is the residual law 3 demands,
+not whatever the inner's matcher chose to return. (0.9.1 had no `Prism::then`.)
 
 ---
 
-## 3. What this crate is *not* changing in 0.10
+## 4. Added — non-breaking
+
+| Addition | Where |
+|---|---|
+| `Clone`, `Debug` on all eight types | `b9d3de7` |
+| `Iso::then`, `Prism::then`, `Setter::then`, `Review::then` (same family, `impl Into<Family>`) | `b9d3de7` |
+| `Iso::to_prism` (the books already promised it) | `b9d3de7` |
+| `Traversal::to_setter`, `Getter::to_fold` | `b9d3de7` |
+| 18 `From` impls — `.into()` and `then(impl Into<_>)` — with exactly the bounds in the book's table (`book/src/reference/optics.md`, "Conversions") | `b9d3de7` |
+| `Optic` re-exported at the crate root (`karpal_optics::Optic`; it was reachable only as `karpal_optics::optic::Optic`) | `9342933` |
+| The laws, complete, on every type's documentation | `b9d3de7`, `9342933` |
+
+The 18 edges: `Iso` → `Lens`, `Prism`, `Traversal`, `Setter`, `Getter`, `Review`, `Fold` ·
+`Lens` → `Getter`, `Setter`, `Traversal`, `Fold` · `Prism` → `Review`, `Setter`, `Traversal`,
+`Fold` · `Traversal` → `Setter`, `Fold` · `Getter` → `Fold`.
+
+---
+
+## 5. Costs, per layout
+
+- **Allocations per construction:** two `Arc`s for `Iso`, `Lens`, `Prism`, `Traversal` (two
+  callable fields); one for `Setter`, `Fold`, `Getter`, `Review`. (0.9.1: zero for the five
+  `fn`-pointer types; two `Rc`s for `Traversal`; one `Box` each for `Fold` and `Setter`.)
+  `Clone` allocates nothing.
+- **Dispatch:** every `get`/`set` is an indirect call through a trait object. 0.9.1's `fn`-pointer
+  calls were indirect as well; the change is fat-pointer vs thin-pointer, not indirect vs direct.
+- **Thread-safety is now required of every capture** (§3b) — the price of all eight being
+  `Send + Sync`.
+
+---
+
+## 6. Downstream consumers — final state
+
+Measured at develop `7bbd428`; status at `9342933`.
+
+| # | Consumer | Surface | Status |
+|---|---|---|---|
+| 1 | **`karpal-std`** (this workspace) | `src/lib.rs`: one `pub use karpal_optics::{Fold, Getter, Iso, Lens, Optic, Prism, Review, Setter, SimpleIso, SimpleLens, SimplePrism, SimpleSetter, SimpleTraversal, Traversal}` — the crate root, verbatim | **done in this PR** (`e0c4787`, `9342933`); 9 tests + doctests pass |
+| 1b | `karpal-std/examples/` | `domain_model_optics.rs` (was 2 `Composed*`, 6 `.then()`), `data_transformation.rs` | **done in this PR**; all four examples build and run |
+| 2 | **Orlando** (external IA repo) | `Cargo.toml` `karpal-optics = "0.2"` (caret → `< 0.3`: will not see 0.10 until bumped); `src/lib.rs` `pub use karpal_optics::{Getter, Review, Setter};` — **zero call sites** (Orlando has its own prism in `src/optics.rs`) | one commit, on its own schedule — checklist below |
+| 3 | `karpal-discovery` | `data/concepts.toml`, concept `optic`: `symbol_refs = ["karpal-optics::Optic"]`; aliases `lens`/`prism`/`traversal`/`iso`; relation `optic —composes_with→ profunctor` | **no action.** The symbol path `karpal-optics::Optic` did not resolve at 0.9.1 (`Optic` sat at `optic::Optic`) and resolves from `9342933`. Goldens index nothing from optics. |
+| 4 | Book EN / Book JA | `reference/optics.md`, `examples/basic.md`, `examples/domain-model-optics.md`, `examples/data-transformation.md`, `introduction.md`, `guide/feature-flags.md`, `architecture-full.md` | **done in this PR** (`500c063`, `e0c4787`); every runnable fence is compiled by `cargo test --doc` through a guard |
+| 5 | Crate README | family table, composition claim, examples | **done in this PR**; the capturing example is lawful (`9342933`) |
+| 6 | crates.io dependents | — | **unknowable from here**; this document is for them |
+
+Not downstream (checked at `7bbd428`): the root `README.md` `no_std` list omits optics (correct —
+optics is std-only); `CHANGELOG.md` carried no optics claims.
+
+### Orlando — checklist
+
+```sh
+# in Orlando, on a branch:
+sed -i 's/karpal-optics = "0.2"/karpal-optics = "0.10"/' Cargo.toml
+cargo update -p karpal-optics
+cargo build            # expected: unchanged — {Getter, Review, Setter} and their names are kept
+cargo test
+```
+
+Nothing else to touch: Orlando only re-exports the three names and never calls a constructor, so
+neither the `Send + Sync` requirement on `Setter::new` nor the return-type changes can reach it.
+If Orlando's own `optics.rs` has superseded them, delete the re-export and the dependency instead.
+
+### A generic downstream, in order
+
+1. Replace the six removed names (§2). The compiler names every site.
+2. `match`/`let` on `then`/`to_lens` results: fix the named types (§3a).
+3. If you stored `Traversal`/`Fold`/`Setter` built from `!Send` captures: wrap the state
+   differently or drop those captures (§3b).
+4. If you relied on `Iso::over`/`Lens::over`/`Lens::transform` *requiring* `S: Clone` to rule out
+   a type at compile time: that gate is gone (§3d) — nothing else changes.
+5. `cargo build && cargo test`. Expected: green after step 1–2 for a caller that only composed
+   same-family optics.
+
+---
+
+## 7. What this crate is *not* changing in 0.10
 
 - **No `no_std`/`alloc` gate.** `karpal-profunctor::Traversing` (which `Traversal::transform`
-  needs) is itself alloc-gated, and the crate is `Vec`/`Rc` throughout. Making optics `no_std +
-  alloc` is a separate, larger unit; the 0.10 fix is to stop claiming it.
-- **No `Send`/`Sync` optics.** `Rc` is the sharing model (already true of `Traversal`). An `Arc`
-  variant is a possible later addition, not a 0.10 item.
+  needs) is alloc-gated and the crate is `Vec`/`Arc` throughout. The 0.10 fix is that the
+  documentation stopped claiming it (`e0c4787`).
+- **No `Copy` optics.** They hold `Arc`s.
+- **No cross-family `then`.** Composition across families is a conversion first; the books carry
+  the 8×8 table. (Deliberate: the exact join of `Lens` and `Prism` is an *affine traversal*, which
+  is not one of the eight; composing through `Traversal` is a labelled weakening.)
