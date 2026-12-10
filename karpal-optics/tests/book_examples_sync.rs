@@ -73,8 +73,10 @@ const OPTIONS: Options = Options::ENABLE_TABLES
 /// Absolute path of the file rustdoc compiles; always present in the crate.
 const COPY_PATH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/book-examples.md");
 
-/// The pages that carry runnable optics examples, English first.
-const BOOKS: [&str; 4] = [
+/// The pages that carry runnable optics examples: the crate README, then the
+/// books, English first.
+const BOOKS: [&str; 5] = [
+    concat!(env!("CARGO_MANIFEST_DIR"), "/README.md"),
     concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../book/src/reference/optics.md"
@@ -254,7 +256,7 @@ fn stale(inv: &[(String, Fence)], copy: &[Fence]) -> Vec<String> {
     for f in copy {
         if !inv.iter().any(|(_, g)| g.body == f.body) {
             out.push(format!(
-                "{}. book-examples.md {} is not a runnable fence in any of the four \
+                "{}. book-examples.md {} is not a runnable fence in any of the guarded \
                  pages -- it was removed from the book or marked `ignore` there; drop \
                  it from the copy",
                 out.len() + 1,
@@ -265,7 +267,7 @@ fn stale(inv: &[(String, Fence)], copy: &[Fence]) -> Vec<String> {
     out
 }
 
-/// The guard: every runnable example in the four pages is compiled, and the copy
+/// The guard: every runnable example in the guarded pages is compiled, and the copy
 /// carries nothing else.
 #[test]
 fn every_runnable_book_example_is_compiled() {

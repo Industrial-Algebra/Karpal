@@ -198,10 +198,26 @@ assert_eq!(circle.review(7.0), Shape::Circle(7.0));
 ```
 
 Prism also supports `transform` via `Choice`, turning a function on the
-variant's inner value into a function on the whole enum:
+variant's inner value into a function on the whole enum (the prism and its
+type are repeated here so the example stands alone):
 
 ```rust
+use karpal_optics::Prism;
 use karpal_profunctor::FnP;
+
+#[derive(Debug, Clone, PartialEq)]
+enum Shape {
+    Circle(f64),
+    Rectangle(f64, f64),
+}
+
+let circle = Prism::new(
+    |s| match s {
+        Shape::Circle(r) => Ok(r),
+        Shape::Rectangle(w, h) => Err(Shape::Rectangle(w, h)),
+    },
+    Shape::Circle,
+);
 
 let double: Box<dyn Fn(f64) -> f64> = Box::new(|r| r * 2.0);
 let double_circle = circle.transform::<FnP>(double);

@@ -1,9 +1,9 @@
-# Runnable examples from the published `karpal-optics` books
+# Runnable examples from the published `karpal-optics` books and README
 
-Verbatim copies of every runnable Rust code fence in the four pages that
-document the optics family: `book/src/reference/optics.md`,
-`book/src/examples/domain-model-optics.md`, and their Japanese translations
-`book-ja/src/reference/optics.md` and
+Verbatim copies of every runnable Rust code fence in the five pages that
+document the optics family: the crate README (`karpal-optics/README.md`),
+`book/src/reference/optics.md`, `book/src/examples/domain-model-optics.md`, and
+their Japanese translations `book-ja/src/reference/optics.md` and
 `book-ja/src/examples/domain-model-optics.md` -- that is, every fence that has
 not opted out of being run with a `rust,ignore` info string. The schematics
 (fences that cannot compile standalone -- struct and method listings, the
@@ -14,40 +14,219 @@ per distinct body, so the same code can be here twice.
 `karpal-optics/src/book_examples.rs` includes this file as a doctest source
 under `cfg(doctest)`, so `cargo test --doc -p karpal-optics` compiles every one
 of them. `karpal-optics/tests/book_examples_sync.rs` derives this inventory from
-the books on every run: a runnable example added to any of the four pages
-without being copied here fails that test, naming it.
+the pages on every run: a runnable example added to any of them without being
+copied here fails that test, naming it.
 
-Do not edit these by hand: change the book, then copy the fence here.
+Do not edit these by hand: change the page, then copy the fence here.
 
-<!-- example 1: book/src/reference/optics.md line 114 -->
+<!-- example 1: karpal-optics/README.md line 22 -->
 
 ```rust
-use karpal_optics::{Iso, SimpleIso};
+use karpal_optics::Lens;
 
-// Celsius <-> Fahrenheit
-let temp: SimpleIso<f64, f64> = Iso::new(
-    |c: &f64| c * 9.0 / 5.0 + 32.0,    // forward: C -> F
-    |f: f64| (f - 32.0) * 5.0 / 9.0,   // backward: F -> C
+struct Sensor { id: u32, reading: f64, unit: String }
+
+let reading = Lens::new(
+    |s: &Sensor| s.reading,
+    |s, r| Sensor { reading: r, ..s },
 );
 
-assert!((temp.get(&100.0) - 212.0).abs() < 1e-10);
-assert!((temp.review(212.0) - 100.0).abs() < 1e-10);
+let raw = Sensor { id: 1, reading: 98.6, unit: "F".into() };
+
+// get — extract the focused field
+assert_eq!(reading.get(&raw), 98.6);
+
+// over — apply a transformation (e.g. unit conversion)
+let celsius = reading.over(raw, |f| (f - 32.0) * 5.0 / 9.0);
+assert!((celsius.reading - 37.0).abs() < 0.01);
+```
+
+<!-- example 2: karpal-optics/README.md line 47 -->
+
+```rust
+use karpal_optics::{Lens, SimpleLens};
+
+#[derive(Clone, Debug, PartialEq)]
+struct Reading { probe_a: i32, probe_b: i32 }
+
+/// A lens on whichever probe the caller selects at run time.
+fn probe(first: bool) -> SimpleLens<Reading, i32> {
+    Lens::new(
+        move |r: &Reading| if first { r.probe_a } else { r.probe_b },
+        move |mut r: Reading, value| {
+            if first { r.probe_a = value } else { r.probe_b = value }
+            r
+        },
+    )
+}
+
+let r = Reading { probe_a: 1, probe_b: 22 };
+assert_eq!(probe(true).set(r.clone(), 9), Reading { probe_a: 9, probe_b: 22 });
+assert_eq!(probe(false).over(r, |c| c * 2), Reading { probe_a: 1, probe_b: 44 });
+```
+
+<!-- example 3: karpal-optics/README.md line 84 -->
+
+```rust
+use karpal_optics::Lens;
+use karpal_profunctor::FnP;
+
+struct Sensor { id: u32, reading: f64, unit: String }
+
+let reading = Lens::new(
+    |s: &Sensor| s.reading,
+    |s, r| Sensor { reading: r, ..s },
+);
+
+// Build a reusable calibration pipeline — it's just a Box<dyn Fn>
+let calibrate: Box<dyn Fn(f64) -> f64> = Box::new(|r| r * 1.02 + 0.5);
+let calibrate_sensor = reading.transform::<FnP>(calibrate);
+
+// Apply it anywhere — the function carries "which field" knowledge
+let s1 = Sensor { id: 1, reading: 100.0, unit: "C".into() };
+let s2 = Sensor { id: 2, reading: 200.0, unit: "C".into() };
+assert!((calibrate_sensor(s1).reading - 102.5).abs() < 0.001);
+assert!((calibrate_sensor(s2).reading - 204.5).abs() < 0.001);
+
+// You can build multiple transforms from the same lens
+let clamp: Box<dyn Fn(f64) -> f64> = Box::new(|r| r.clamp(0.0, 100.0));
+let clamp_sensor = reading.transform::<FnP>(clamp);
+
+let out_of_range = Sensor { id: 3, reading: 999.0, unit: "C".into() };
+assert_eq!(clamp_sensor(out_of_range).reading, 100.0);
+```
+
+<!-- example 4: karpal-optics/README.md line 131 -->
+
+```rust
+use karpal_optics::Lens;
+
+#[derive(Clone)]
+struct Company { name: String, ceo: Person }
+#[derive(Clone)]
+struct Person  { name: String, age: u32 }
+
+let ceo = Lens::new(
+    |c: &Company| c.ceo.clone(),
+    |c, ceo| Company { ceo, ..c },
+);
+let name = Lens::new(
+    |p: &Person| p.name.clone(),
+    |p, name| Person { name, ..p },
+);
+
+let ceo_name = ceo.then(name);
+
+let co = Company {
+    name: "Acme".into(),
+    ceo: Person { name: "Alice".into(), age: 30 },
+};
+assert_eq!(ceo_name.get(&co), "Alice");
+let updated = ceo_name.set(co, "Bob".into());
+assert_eq!(updated.ceo.name, "Bob");
+```
+
+<!-- example 5: karpal-optics/README.md line 168 -->
+
+```rust
+use karpal_optics::Prism;
+
+#[derive(Debug, Clone, PartialEq)]
+enum Shape {
+    Circle(f64),
+    Rectangle(f64, f64),
+}
+
+let circle = Prism::new(
+    |s| match s {
+        Shape::Circle(r) => Ok(r),
+        Shape::Rectangle(w, h) => Err(Shape::Rectangle(w, h)),
+    },
+    Shape::Circle,
+);
+
+// preview — extract if variant matches
+assert_eq!(circle.preview(&Shape::Circle(5.0)), Some(5.0));
+assert_eq!(circle.preview(&Shape::Rectangle(3.0, 4.0)), None);
+
+// over — modify if matched, pass through otherwise
+let doubled = circle.over(Shape::Circle(5.0), |r| r * 2.0);
+assert_eq!(doubled, Shape::Circle(10.0));
+
+let rect = Shape::Rectangle(3.0, 4.0);
+assert_eq!(circle.over(rect.clone(), |r| r * 2.0), rect);
+
+// review — construct the variant
+assert_eq!(circle.review(7.0), Shape::Circle(7.0));
+```
+
+<!-- example 6: karpal-optics/README.md line 204 -->
+
+```rust
+use karpal_optics::Prism;
+use karpal_profunctor::FnP;
+
+#[derive(Debug, Clone, PartialEq)]
+enum Shape {
+    Circle(f64),
+    Rectangle(f64, f64),
+}
+
+let circle = Prism::new(
+    |s| match s {
+        Shape::Circle(r) => Ok(r),
+        Shape::Rectangle(w, h) => Err(Shape::Rectangle(w, h)),
+    },
+    Shape::Circle,
+);
+
+let double: Box<dyn Fn(f64) -> f64> = Box::new(|r| r * 2.0);
+let double_circle = circle.transform::<FnP>(double);
+assert_eq!(double_circle(Shape::Circle(5.0)), Shape::Circle(10.0));
+```
+
+<!-- example 7: book/src/reference/optics.md line 114 -->
+
+```rust
+use karpal_optics::Iso;
+
+// `String` <-> `Vec<char>`: a string *is* its sequence of characters, so this
+// is a genuine isomorphism, and both of its laws are exact equalities.
+let chars: Iso<String, String, Vec<char>, Vec<char>> = Iso::new(
+    |s: &String| s.chars().collect::<Vec<char>>(),    // forward: String -> chars
+    |v: Vec<char>| v.into_iter().collect::<String>(), // backward: chars -> String
+);
+
+assert_eq!(chars.get(&"karpal".to_string()), vec!['k', 'a', 'r', 'p', 'a', 'l']);
+assert_eq!(chars.review(vec!['i', 's', 'o']), "iso");
 
 // `set` ignores the source: the focus determines the result completely.
-assert!((temp.set(999.0, 32.0) - 0.0).abs() < 1e-10);
+assert_eq!(chars.set("anything".to_string(), vec!['n', 'e', 'w']), "new");
 
 // `over` modifies the focus in the other representation.
-assert!((temp.over(0.0, |f| f + 18.0) - 10.0).abs() < 1e-10);
+assert_eq!(chars.over("ab".to_string(), |mut v| { v.push('c'); v }), "abc");
 
 // An iso converts into every other family. As a lens it is a lens whose setter
 // ignores the source; as a prism it is a prism that always matches.
-let lens = temp.to_lens();
-assert!((lens.get(&100.0) - 212.0).abs() < 1e-10);
-let prism = temp.to_prism();
-assert_eq!(prism.preview(&100.0), Some(212.0));
+let lens = chars.to_lens();
+assert_eq!(lens.get(&"karpal".to_string()), vec!['k', 'a', 'r', 'p', 'a', 'l']);
+let prism = chars.to_prism();
+assert_eq!(prism.preview(&"karpal".to_string()), Some(vec!['k', 'a', 'r', 'p', 'a', 'l']));
 ```
 
-<!-- example 2: book/src/reference/optics.md line 216 -->
+<!-- example 8: book/src/reference/optics.md line 143 -->
+
+```rust
+// Celsius <-> Fahrenheit on `f64` is often written as an `Iso`. It is not one:
+// rounding breaks the round trip, so `review(get(&s)) == s` fails.
+let celsius = 1.0f64;
+let fahrenheit = celsius * 9.0 / 5.0 + 32.0;
+let back = (fahrenheit - 32.0) * 5.0 / 9.0;
+assert_eq!(back, 0.9999999999999984);
+assert_ne!(back, celsius);
+```
+
+<!-- example 9: book/src/reference/optics.md line 229 -->
 
 ```rust
 use karpal_optics::{Lens, SimpleLens};
@@ -76,7 +255,7 @@ let birthday = age_lens.transform::<FnP>(increment);
 assert_eq!(birthday(alice).age, 31);
 ```
 
-<!-- example 3: book/src/reference/optics.md line 322 -->
+<!-- example 10: book/src/reference/optics.md line 335 -->
 
 ```rust
 use karpal_optics::{Prism, SimplePrism};
@@ -115,7 +294,7 @@ assert_eq!(
 );
 ```
 
-<!-- example 4: book/src/reference/optics.md line 431 -->
+<!-- example 11: book/src/reference/optics.md line 450 -->
 
 ```rust
 use karpal_optics::{SimpleTraversal, Traversal};
@@ -140,7 +319,7 @@ let to_str: Box<dyn Fn(i32) -> String> = Box::new(|x| x.to_string());
 assert_eq!(each.transform::<ForgetF<String>>(to_str)(vec![1, 2, 3]), "123");
 ```
 
-<!-- example 5: book/src/reference/optics.md line 503 -->
+<!-- example 12: book/src/reference/optics.md line 522 -->
 
 ```rust
 use karpal_optics::{Lens, SimpleLens};
@@ -172,7 +351,7 @@ assert_eq!(
 );
 ```
 
-<!-- example 6: book/src/reference/optics.md line 576 -->
+<!-- example 13: book/src/reference/optics.md line 606 -->
 
 ```rust
 use karpal_optics::Fold;
@@ -200,7 +379,7 @@ let flat = nested.then(fold);
 assert_eq!(flat.get_all(&vec![vec![1, 2], vec![3]]), vec![1, 2, 3]);
 ```
 
-<!-- example 7: book/src/reference/optics.md line 639 -->
+<!-- example 14: book/src/reference/optics.md line 669 -->
 
 ```rust
 use karpal_optics::{Getter, Lens, SimpleLens};
@@ -226,7 +405,7 @@ let len: Getter<String, usize> = Getter::new(|s: &String| s.len());
 assert_eq!(host.to_getter().then(len).get(&cfg), 9);
 ```
 
-<!-- example 8: book/src/reference/optics.md line 699 -->
+<!-- example 15: book/src/reference/optics.md line 729 -->
 
 ```rust
 use karpal_optics::{Prism, Review, SimplePrism};
@@ -254,7 +433,7 @@ let digit: Review<i32, char> = Review::new(|c: char| c.to_digit(10).unwrap() as 
 assert_eq!(click.to_review().then(digit).review('7'), Event::Click(7));
 ```
 
-<!-- example 9: book/src/reference/optics.md line 761 -->
+<!-- example 16: book/src/reference/optics.md line 791 -->
 
 ```rust
 use karpal_optics::{Lens, SimpleLens};
@@ -315,7 +494,7 @@ assert_eq!(
 );
 ```
 
-<!-- example 10: book/src/reference/optics.md line 822 -->
+<!-- example 17: book/src/reference/optics.md line 852 -->
 
 ```rust
 use karpal_optics::{Lens, Prism, SimpleLens, SimplePrism};
@@ -363,7 +542,7 @@ assert_eq!(body_text.get_all(&unmatched), Vec::<String>::new());
 assert_eq!(body_text.over(unmatched.clone(), |s| s.to_uppercase()), unmatched);
 ```
 
-<!-- example 11: book/src/examples/domain-model-optics.md line 18 -->
+<!-- example 18: book/src/examples/domain-model-optics.md line 18 -->
 
 ```rust
 #[derive(Debug, Clone, PartialEq)]
@@ -402,7 +581,7 @@ enum Payment {
 }
 ```
 
-<!-- example 12: book/src/examples/domain-model-optics.md line 61 -->
+<!-- example 19: book/src/examples/domain-model-optics.md line 61 -->
 
 ```rust
 use karpal_optics::{Lens, SimpleLens};
@@ -433,7 +612,7 @@ fn city_lens() -> SimpleLens<Address, String> {
 }
 ```
 
-<!-- example 13: book/src/examples/domain-model-optics.md line 96 -->
+<!-- example 20: book/src/examples/domain-model-optics.md line 96 -->
 
 ```rust
 use karpal_optics::{Lens, SimpleLens};
@@ -479,7 +658,7 @@ let updated = order_city.set(order.clone(), "Shelbyville".into());
 let uppercased = order_city.over(order.clone(), |c| c.to_uppercase());
 ```
 
-<!-- example 14: book/src/examples/domain-model-optics.md line 146 -->
+<!-- example 21: book/src/examples/domain-model-optics.md line 146 -->
 
 ```rust
 use karpal_optics::{Lens, SimpleLens};
@@ -503,7 +682,7 @@ let normalized = normalize_order_city(addr);
 // normalized.city == "NEW YORK"
 ```
 
-<!-- example 15: book/src/examples/domain-model-optics.md line 174 -->
+<!-- example 22: book/src/examples/domain-model-optics.md line 174 -->
 
 ```rust
 use karpal_optics::{Prism, SimplePrism};
@@ -545,7 +724,7 @@ fn bank_transfer_prism() -> SimplePrism<Payment, String> {
 }
 ```
 
-<!-- example 16: book/src/examples/domain-model-optics.md line 224 -->
+<!-- example 23: book/src/examples/domain-model-optics.md line 224 -->
 
 ```rust
 use karpal_optics::{Prism, SimplePrism};
@@ -602,7 +781,7 @@ let unchanged = wallet.over(order.payment.clone(), |(prov, bal)| {
 // Still CreditCard — wallet.over is a no-op here
 ```
 
-<!-- example 17: book/src/examples/domain-model-optics.md line 283 -->
+<!-- example 24: book/src/examples/domain-model-optics.md line 283 -->
 
 ```rust
 use karpal_optics::{Prism, SimplePrism};
@@ -643,7 +822,7 @@ let still_cc = add_wallet_balance(order.payment.clone());
 // Still CreditCard { last4: "4242", exp: "12/25" }
 ```
 
-<!-- example 18: book/src/examples/domain-model-optics.md line 326 -->
+<!-- example 25: book/src/examples/domain-model-optics.md line 326 -->
 
 ```rust
 use karpal_optics::{Lens, Prism, SimpleLens, SimplePrism};
@@ -712,7 +891,7 @@ for o in &orders {
 }
 ```
 
-<!-- example 19: book-ja/src/examples/domain-model-optics.md line 96 -->
+<!-- example 26: book-ja/src/examples/domain-model-optics.md line 96 -->
 
 ```rust
 use karpal_optics::{Lens, SimpleLens};
@@ -758,7 +937,7 @@ let updated = order_city.set(order.clone(), "Shelbyville".into());
 let uppercased = order_city.over(order.clone(), |c| c.to_uppercase());
 ```
 
-<!-- example 20: book-ja/src/examples/domain-model-optics.md line 222 -->
+<!-- example 27: book-ja/src/examples/domain-model-optics.md line 222 -->
 
 ```rust
 use karpal_optics::{Prism, SimplePrism};
@@ -815,7 +994,7 @@ let unchanged = wallet.over(order.payment.clone(), |(prov, bal)| {
 // まだ CreditCard — wallet.over はここでは何もしない
 ```
 
-<!-- example 21: book-ja/src/examples/domain-model-optics.md line 281 -->
+<!-- example 28: book-ja/src/examples/domain-model-optics.md line 281 -->
 
 ```rust
 use karpal_optics::{Prism, SimplePrism};
@@ -856,7 +1035,7 @@ let still_cc = add_wallet_balance(order.payment.clone());
 // まだ CreditCard { last4: "4242", exp: "12/25" }
 ```
 
-<!-- example 22: book-ja/src/examples/domain-model-optics.md line 324 -->
+<!-- example 29: book-ja/src/examples/domain-model-optics.md line 324 -->
 
 ```rust
 use karpal_optics::{Lens, Prism, SimpleLens, SimplePrism};

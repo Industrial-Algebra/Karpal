@@ -112,29 +112,42 @@ impl<S, T, A, B> Iso<S, T, A, B> {
 #### 例
 
 ```rust
-use karpal_optics::{Iso, SimpleIso};
+use karpal_optics::Iso;
 
-// Celsius <-> Fahrenheit
-let temp: SimpleIso<f64, f64> = Iso::new(
-    |c: &f64| c * 9.0 / 5.0 + 32.0,    // forward: C -> F
-    |f: f64| (f - 32.0) * 5.0 / 9.0,   // backward: F -> C
+// `String` <-> `Vec<char>`: a string *is* its sequence of characters, so this
+// is a genuine isomorphism, and both of its laws are exact equalities.
+let chars: Iso<String, String, Vec<char>, Vec<char>> = Iso::new(
+    |s: &String| s.chars().collect::<Vec<char>>(),    // forward: String -> chars
+    |v: Vec<char>| v.into_iter().collect::<String>(), // backward: chars -> String
 );
 
-assert!((temp.get(&100.0) - 212.0).abs() < 1e-10);
-assert!((temp.review(212.0) - 100.0).abs() < 1e-10);
+assert_eq!(chars.get(&"karpal".to_string()), vec!['k', 'a', 'r', 'p', 'a', 'l']);
+assert_eq!(chars.review(vec!['i', 's', 'o']), "iso");
 
 // `set` ignores the source: the focus determines the result completely.
-assert!((temp.set(999.0, 32.0) - 0.0).abs() < 1e-10);
+assert_eq!(chars.set("anything".to_string(), vec!['n', 'e', 'w']), "new");
 
 // `over` modifies the focus in the other representation.
-assert!((temp.over(0.0, |f| f + 18.0) - 10.0).abs() < 1e-10);
+assert_eq!(chars.over("ab".to_string(), |mut v| { v.push('c'); v }), "abc");
 
 // An iso converts into every other family. As a lens it is a lens whose setter
 // ignores the source; as a prism it is a prism that always matches.
-let lens = temp.to_lens();
-assert!((lens.get(&100.0) - 212.0).abs() < 1e-10);
-let prism = temp.to_prism();
-assert_eq!(prism.preview(&100.0), Some(212.0));
+let lens = chars.to_lens();
+assert_eq!(lens.get(&"karpal".to_string()), vec!['k', 'a', 'r', 'p', 'a', 'l']);
+let prism = chars.to_prism();
+assert_eq!(prism.preview(&"karpal".to_string()), Some(vec!['k', 'a', 'r', 'p', 'a', 'l']));
+```
+
+**可逆に見える変換がすべて同型であるとは限りません。** 温度変換は典型的な罠です — 全域で、紙の上では可逆でも、日常的な値で往復が失敗します。したがって `Iso` ではありません (`Iso` の法則は等式であり、許容誤差ではありません):
+
+```rust
+// Celsius <-> Fahrenheit on `f64` is often written as an `Iso`. It is not one:
+// rounding breaks the round trip, so `review(get(&s)) == s` fails.
+let celsius = 1.0f64;
+let fahrenheit = celsius * 9.0 / 5.0 + 32.0;
+let back = (fahrenheit - 32.0) * 5.0 / 9.0;
+assert_eq!(back, 0.9999999999999984);
+assert_ne!(back, celsius);
 ```
 
 
