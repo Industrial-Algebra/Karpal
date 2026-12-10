@@ -1,5 +1,7 @@
 # Review Contract — Audit: `karpal-free`, round 2 (convergence)
 
+> **Historical record.** Premises below were later refuted — see `audit-0.10-karpal-free-r3.md`. Do not read as current. (Specifically: this contract asserted the `OptionF` `ap` corner "fails"; it does not.)
+
 **Round:** 2 of ≤12 · **Dispatch class:** Review (floor gpt-6.1-sol) · **Record:** `report-only`
 **Target:** `/home/lucien/working/industrial-algebra/Karpal`, branch `chore/audit-karpal-free` at HEAD `93aae0f`. **Diff vs develop:** 20 files, +2741/−247 — 4 commits (plans + units 1–3).
 **Settled — do NOT re-raise:** the r1 baseline findings F1–F12 (all dispositioned on the PR); the operator decision *make the claims true in code*, and its stated limit — F2 (Codensity) and F5 (Cofree) are **claim corrections**, resolved as redesigns-not-audit-fixes; the r1 construction table's lawfulness grids.

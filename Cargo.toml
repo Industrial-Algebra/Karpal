@@ -29,3 +29,4 @@ karpal-schubert-types = { version = "0.9.1", path = "karpal-schubert-types" }
 karpal-higher = { version = "0.9.1", path = "karpal-higher" }
 karpal-topos = { version = "0.9.1", path = "karpal-topos" }
 proptest = "1"
+pulldown-cmark = "0.13"

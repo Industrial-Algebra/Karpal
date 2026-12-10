@@ -1,7 +1,7 @@
 # Review Contract — Audit: `karpal-free`, round 5
 
 **Round:** 5 of ≤12 · **Dispatch class:** Review (floor gpt-6.1-sol) · **Record:** `report-only`
-**Target:** `/home/lucien/working/industrial-algebra/Karpal`, branch `chore/audit-karpal-free` at HEAD `9dc6627`. **Diff vs develop:** 32 files, +4377/−359 — 12 commits.
+**Target:** `/home/lucien/working/industrial-algebra/Karpal`, branch `chore/audit-karpal-free` at HEAD `9dc6627`. **Diff vs develop:** 34 files, +4432/−362 — 16 commits (as of `e38d1d5`, the unit-7 base; 32 files at this round's HEAD `9dc6627`).
 **Settled — do NOT re-raise:** r1 F1–F12, r2 R2-1…9, r3 R3-1…5, r4 R4-1…4 as *findings* (all fixed — **verify the fixes**); F2/F5 as claim corrections by operator decision; the construction-table lawfulness grids; **Coyoneda/Lan/Day's "requires" wording** (verified in isolation — their structs declare no bound, so the stored object's default `'static` is the Functor block); the FreeAlt `iff` under "function-major, pairwise-distinguishable outputs" (4,096-shape grid, r4 A2); "active recursive positions" as the reading of "contains" for Cofree (r4 A3).
 
 ## The trajectory, and what it means for this round
@@ -37,8 +37,8 @@ Location: `karpal-free/tests/book_examples_sync.rs`, `karpal-free/book-examples.
 
 ## Part C — Housekeeping on the branch
 
-- `git diff origin/develop --stat`: 32 files. Name every file and the finding that justifies it. Anything unexplained?
-- The plans directory: 14 plan/contract files for this one crate audit. Are the **historical false statements** in r2/r3 contracts (the Option corner "must fail", the `Rc` premise, "`T: 'static` compiles") clearly marked as superseded, or could a future reader take them as current? (Not a code finding — a record-hygiene finding; P3 at most.)
+- `git diff origin/develop --stat` (at `e38d1d5`): 34 files, 12 of them plan/contract files. Name every file and the finding that justifies it. Anything unexplained?
+- The plans directory: 12 plan/contract files for this one crate audit. Are the **historical false statements** in r2/r3 contracts (the Option corner "must fail", the `Rc` premise, "`T: 'static` compiles") clearly marked as superseded, or could a future reader take them as current? (Not a code finding — a record-hygiene finding; P3 at most.)
 - Two ancient stashes from Phase 15 / PR #44 era — pre-existing, not this branch's. Ignore.
 
 ## Verification

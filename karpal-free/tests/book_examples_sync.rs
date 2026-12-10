@@ -7,14 +7,28 @@
 //! `karpal-free/book-examples.md`, which `src/lib.rs` includes as a doctest
 //! source under `cfg(doctest)`. This test keeps the two in step.
 //!
-//! **The rule is opt-out.** Every fence whose info string is exactly `rust`,
-//! or begins with `rust,` and does not carry the `ignore` attribute, is a
-//! runnable example and must appear in the copy. A schematic — a fence that
-//! cannot compile standalone — opts out explicitly, in the book, with
-//! ` ```rust,ignore `. Nothing about a fence's *body* decides selection: the
-//! first line may be a comment, a blank line, a hidden `#` line, an indented
-//! `use`, a `struct`/`fn`/attribute, a fully-qualified expression, or a grouped
-//! import, and it is still selected. Selection is by the info string alone.
+//! **The Markdown is parsed by the parser mdBook itself renders with.**
+//! mdBook 0.5.3 embeds `pulldown-cmark 0.13`; this guard depends on the same
+//! crate, so the extractor cannot drift from the renderer. A hand-written
+//! line scanner was the previous approach and it was wrong twice over: it
+//! required a fence to *start* its line, so a blockquoted (`> ```rust`) or
+//! list-nested example was invisible to it while mdBook rendered it as a
+//! runnable block; and it accepted a four-space-indented ` ```rust ` as a
+//! fence when CommonMark makes that an indented code block. `pulldown_cmark`
+//! handles containers, fence runs, info-string whitespace, CRLF and
+//! unclosed-at-EOF per CommonMark — which is what mdBook renders.
+//!
+//! **The rule is opt-out.** Every fenced block whose info string's first token
+//! is `rust` (case-sensitive: mdBook's runnable wrapper is produced only for
+//! lowercase `rust`) and that does not carry an `ignore` token is a runnable
+//! example and must appear in the copy. Tokens are split on `,` and
+//! whitespace, so `rust`, `rust,no_run` and `rust  ` are all selected, and
+//! `rust,ignore` is not. A schematic — a fence that cannot compile standalone
+//! — opts out explicitly, in the book, with ` ```rust,ignore `. Nothing about
+//! a fence's *body* decides selection: the first line may be a comment, a
+//! blank line, a hidden `#` line, an indented `use`, a `struct`/`fn`/
+//! attribute, a fully-qualified expression, or a grouped import, and it is
+//! still selected. Selection is by the info string alone.
 //!
 //! The inventory is **derived** on every run from the books themselves — there
 //! is no embedded count to keep in sync. Adding a runnable example to a book
@@ -23,7 +37,12 @@
 //!
 //! The books are read from disk at **runtime**, not with `include_str!`: this
 //! test also ships in the published crate, where the repository's `book/`
-//! directory does not exist. Absent books are skipped with a printed line.
+//! directory does not exist. Books that are **absent** (`NotFound`) are
+//! skipped with a printed line; a book that is present but **unreadable** for
+//! any other reason is a failure, not a skip — fail-open would let a guard
+//! that cannot read the book report success.
+
+use pulldown_cmark::{CodeBlockKind, Event, Parser, Tag, TagEnd};
 
 /// Absolute path of the file rustdoc compiles; always present in the crate.
 const COPY_PATH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/book-examples.md");
@@ -51,60 +70,61 @@ struct Fence {
     body: String,
 }
 
-/// A fence opening: the fence character, the run length, and the info string.
+/// Every fenced code block in `md`, in document order.
 ///
-/// Both CommonMark fence styles are recognised — backticks and tildes — so a
-/// `~~~rust` block is an example like any ` ```rust ` one (mdBook renders and
-/// treats both identically).
-fn fence_open(line: &str) -> Option<(char, usize, String)> {
-    let trimmed = line.trim_start();
-    let ch = trimmed.chars().next()?;
-    if ch != '`' && ch != '~' {
-        return None;
-    }
-    let run = trimmed.chars().take_while(|c| *c == ch).count();
-    if run < 3 {
-        return None;
-    }
-    Some((ch, run, trimmed[run..].trim().to_string()))
-}
-
-/// Every fenced code block in `md`, in order.
+/// Fenced blocks are collected **regardless of container**: a fence inside a
+/// blockquote, a list item, or several nested containers is collected like a
+/// top-level one, because that is how mdBook renders it. Indented code blocks
+/// carry no info string and are not fences, so they are not collected.
 fn fences(md: &str) -> Vec<Fence> {
-    let lines: Vec<&str> = md.lines().collect();
     let mut out = Vec::new();
-    let mut i = 0;
-    while i < lines.len() {
-        let Some((ch, run, info)) = fence_open(lines[i]) else {
-            i += 1;
-            continue;
-        };
-        let start = i + 1;
-        let mut end = start;
-        while end < lines.len() {
-            let closing = lines[end].trim();
-            let ch_run = closing.chars().take_while(|c| *c == ch).count();
-            if ch_run >= run && closing.chars().all(|c| c == ch) {
-                break;
+    // (opening line, info string) while inside a fenced block.
+    let mut open: Option<(usize, String)> = None;
+    let mut body = String::new();
+
+    for (event, range) in Parser::new(md).into_offset_iter() {
+        match event {
+            Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(info))) => {
+                let line = md[..range.start].matches('\n').count() + 1;
+                open = Some((line, info.trim().to_string()));
+                body.clear();
             }
-            end += 1;
+            Event::End(TagEnd::CodeBlock) => {
+                if let Some((line, info)) = open.take() {
+                    // Drop the final newline, as the last line of the block.
+                    if body.ends_with('\n') {
+                        body.pop();
+                        if body.ends_with('\r') {
+                            body.pop();
+                        }
+                    }
+                    out.push(Fence {
+                        line,
+                        info,
+                        body: std::mem::take(&mut body),
+                    });
+                }
+            }
+            Event::Text(text) if open.is_some() => body.push_str(&text),
+            _ => {}
         }
-        out.push(Fence {
-            line: i + 1,
-            info,
-            body: lines[start..end].join("\n"),
-        });
-        i = end + 1;
     }
     out
 }
 
 /// Is `info` a fence the copy must compile?
 ///
-/// Exactly `rust`, or `rust,<attributes>` that do not include `ignore`.
-/// `no_run` is selected: it must still compile.
+/// The first token — split on `,` and whitespace — must be exactly `rust`;
+/// no later token may be `ignore`. `no_run` is selected: it must still
+/// compile.
 fn is_runnable(info: &str) -> bool {
-    info == "rust" || (info.starts_with("rust,") && !info.contains("ignore"))
+    let mut tokens = info
+        .split(|c: char| c == ',' || c.is_whitespace())
+        .filter(|t| !t.is_empty());
+    if tokens.next() != Some("rust") {
+        return false;
+    }
+    !tokens.any(|t| t == "ignore")
 }
 
 /// The runnable fences of `md` — the inventory.
@@ -113,6 +133,18 @@ fn runnable(md: &str) -> Vec<Fence> {
         .into_iter()
         .filter(|f| is_runnable(&f.info))
         .collect()
+}
+
+/// Read a book path, distinguishing "absent" from "unreadable".
+///
+/// `Ok(None)` is a book this checkout does not have (the published crate).
+/// `Err` is a book that exists but cannot be read — a failure, never a skip.
+fn read_book(path: &str) -> std::io::Result<Option<String>> {
+    match std::fs::read_to_string(path) {
+        Ok(md) => Ok(Some(md)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
 }
 
 /// A one-line description of a fence, for failure messages.
@@ -125,10 +157,19 @@ fn describe(f: &Fence) -> String {
 /// carries nothing else.
 #[test]
 fn every_runnable_book_example_is_compiled() {
-    let present: Vec<(&str, String)> = BOOKS
-        .iter()
-        .filter_map(|p| std::fs::read_to_string(p).ok().map(|md| (*p, md)))
-        .collect();
+    let mut present: Vec<(&str, String)> = Vec::new();
+    for path in BOOKS {
+        match read_book(path) {
+            Ok(Some(md)) => present.push((path, md)),
+            // Absent: this is the published crate, not a checkout.
+            Ok(None) => {}
+            Err(e) => panic!(
+                "cannot read {path}: {e} — the book exists but is unreadable. An \
+                 unreadable book is a guard failure, not an absent one; fix the \
+                 permissions rather than skipping the check"
+            ),
+        }
+    }
 
     if present.is_empty() {
         println!("skip: no book in this checkout");
@@ -190,6 +231,22 @@ fn every_runnable_book_example_is_compiled() {
             describe(f)
         );
     }
+
+    // Printed for the record: the inventory is derived, never embedded.
+    for (path, md) in &present {
+        println!(
+            "{}: {} fenced blocks, {} runnable",
+            book_label(path),
+            fences(md).len(),
+            runnable(md).len()
+        );
+    }
+    println!(
+        "inventory: {} distinct runnable examples from {} book(s); copy: {} fences",
+        inventory.len(),
+        present.len(),
+        copy_fences.len()
+    );
 
     // 3. Counts agree, so duplicates inside the copy cannot hide.
     assert_eq!(
@@ -273,4 +330,159 @@ fn ignore_is_the_only_opt_out() {
     assert!(!is_runnable("text"));
     assert!(!is_runnable(""));
     assert!(!is_runnable("rustx"));
+}
+
+// --- Regressions: the container and fence shapes the hand parser got wrong ---
+
+/// (a) A blockquoted `rust` fence **is** a runnable block: mdBook renders it
+/// with the same `class="playground"` runnable wrapper it gives a top-level
+/// one, so it must be selected. The old line scanner required the fence to
+/// start its line and missed this entirely.
+#[test]
+fn blockquoted_rust_fence_is_selected() {
+    let md = "> ```rust\n> let _ = 1 * \"ten\";\n> ```\n";
+    let selected = runnable(md);
+    assert_eq!(
+        selected.len(),
+        1,
+        "a blockquoted `rust` fence is rendered as a runnable example by mdBook \
+         and must be selected"
+    );
+    assert_eq!(selected[0].body, "let _ = 1 * \"ten\";");
+}
+
+/// (b) A `rust` fence nested in a list item is a runnable block too.
+#[test]
+fn list_nested_rust_fence_is_selected() {
+    let md = "1. Step one:\n\n   ```rust\n   let _ = 1 * \"ten\";\n   ```\n";
+    let selected = runnable(md);
+    assert_eq!(
+        selected.len(),
+        1,
+        "a list-nested `rust` fence is rendered as a runnable example by mdBook \
+         and must be selected"
+    );
+    assert_eq!(selected[0].body, "let _ = 1 * \"ten\";");
+}
+
+/// (c) A `rust` fence quoted inside a four-backtick `text` fence is literal
+/// text, not a code block: it is not selected.
+#[test]
+fn rust_inside_a_longer_text_fence_is_not_selected() {
+    let md = "````text\n```rust\nlet _ = 1 * \"ten\";\n```\n````\n";
+    assert!(
+        runnable(md).is_empty(),
+        "a ```rust fence inside a four-backtick `text` block is literal text"
+    );
+    // ...and the outer `text` block is the only fence seen.
+    let all = fences(md);
+    assert_eq!(all.len(), 1);
+    assert_eq!(all[0].info, "text");
+}
+
+/// (d) Four-space-indented ` ```rust ` is an *indented code block*, not a
+/// fence: CommonMark gives it no info string, mdBook renders it inert, and it
+/// must not be selected. The old line scanner false-positived here.
+#[test]
+fn indented_fence_like_text_is_not_selected() {
+    let md = "    ```rust\n    let _ = 1;\n    ```\n";
+    assert!(
+        fences(md).is_empty(),
+        "four-space indentation makes this an indented code block, not a fence"
+    );
+    assert!(runnable(md).is_empty());
+}
+
+/// (e) Trailing whitespace in the info string does not deselect a fence.
+#[test]
+fn info_string_trailing_space_still_selects() {
+    let md = "```rust  \nlet _ = 1;\n```\n";
+    let selected = runnable(md);
+    assert_eq!(selected.len(), 1);
+    assert_eq!(selected[0].info, "rust");
+}
+
+/// (f) `RUST` is not selected. mdBook emits `class="language-RUST"` with no
+/// runnable wrapper for an uppercase info string, so rustdoc would not compile
+/// it either; `rust` is case-sensitive on both sides.
+#[test]
+fn uppercase_info_string_is_not_selected() {
+    let md = "```RUST\nlet _ = 1;\n```\n";
+    let all = fences(md);
+    assert_eq!(all.len(), 1, "the block is still a fence");
+    assert_eq!(all[0].info, "RUST");
+    assert!(
+        runnable(md).is_empty(),
+        "mdBook gives `RUST` no runnable wrapper, so it is not an example"
+    );
+}
+
+/// (g) A book that exists but cannot be read is an **error**, not an absence.
+///
+/// This is the fail-closed regression: the previous code discarded the read
+/// error (`Result::ok`), turning a permission error into "no book" and letting
+/// the guard pass. Here the
+/// classification function is tested directly, so the assertion holds without
+/// depending on the repository's book tree.
+#[test]
+fn unreadable_book_is_an_error_not_an_absence() {
+    // A missing path is an absence.
+    let missing = std::env::temp_dir().join("karpal-book-guard-no-such-book.md");
+    let _ = std::fs::remove_file(&missing);
+    assert!(
+        read_book(&missing.to_string_lossy())
+            .expect("a missing book is not an error")
+            .is_none(),
+        "a `NotFound` path must classify as absent"
+    );
+
+    // A readable path is the book.
+    let dir = std::env::temp_dir().join(format!("karpal-book-guard-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+    let path = dir.join("book.md");
+    std::fs::write(&path, "```rust\nlet _ = 1;\n```\n").expect("write temp book");
+    let path_str = path.to_string_lossy().to_string();
+    assert!(
+        read_book(&path_str)
+            .expect("a readable book is not an error")
+            .is_some(),
+        "a readable path must classify as present"
+    );
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).expect("chmod 000");
+        // Root (and some filesystems) ignore mode bits; a guard that cannot be
+        // made unreadable here cannot be exercised, so say so and stop.
+        if std::fs::read_to_string(&path).is_ok() {
+            println!(
+                "skip: chmod 000 does not deny reads here (running as root, or the \
+                 filesystem ignores mode bits) — the unreadable-book path is not \
+                 exercisable on this platform"
+            );
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
+                .expect("restore mode");
+            let _ = std::fs::remove_dir_all(&dir);
+            return;
+        }
+
+        let err = read_book(&path_str)
+            .expect_err("a `chmod 000` book is unreadable and must be an error, not an absence");
+        assert_eq!(
+            err.kind(),
+            std::io::ErrorKind::PermissionDenied,
+            "an unreadable book must classify as an error, got {err:?}"
+        );
+
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
+            .expect("restore mode");
+    }
+
+    #[cfg(not(unix))]
+    println!("skip: file modes are not settable on this platform");
+
+    let _ = std::fs::remove_dir_all(&dir);
 }

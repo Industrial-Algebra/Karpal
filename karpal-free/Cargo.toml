@@ -19,3 +19,6 @@ alloc = ["karpal-core/alloc"]
 
 [dev-dependencies]
 proptest.workspace = true
+# The book guard parses Markdown with the same crate mdBook renders with, so
+# the extractor cannot drift from the renderer. mdBook 0.5.3 embeds 0.13.
+pulldown-cmark.workspace = true

@@ -155,7 +155,7 @@ Functor 制約なしの自由モナド。`Free` と同様ですが、`fold_map` 
 
 ### Codensity と Density
 
-`Codensity<F, A>` は CPS モナドで、`F: Monad` 境界なしに `pure`/`chain` を提供します。Codensity モナドの **pure と bind だけの断片**であり、`Ran F F` ではありません (`∀R. (A → F R) → F R` の継続は `A` を受け取って `F R` を返すので、値を `F` エフェクトとして保持する必要はありません。欠けているのは `F::Of<A>` を導入するコンストラクタで、そのため `to_monad` は常に `F::pure(a)` を返し、`Codensity<OptionF, A>` は `None` を表せません。さらに `run_ran` は `&self` を取り `to_monad` は `self` を消費するため、現行の表現では `Ran<F, F>` を実装できません)。自由モナドのパフォーマンス最適化によく使われます。`Density<W, A>` はその双対で、CPS コモナドです。
+`Codensity<F, A>` は CPS モナドで、`F: Monad` 境界なしに `pure`/`chain` を提供します。Codensity モナドの **pure と bind だけの断片**であり、`Ran F F` ではありません (`∀R. (A → F R) → F R` の継続は `A` を受け取って `F R` を返すので、値を `F` エフェクトとして保持する必要はありません。欠けているのは `F::Of<A>` を導入するコンストラクタで、そのため `to_monad` は常に `F::pure(a)` を返し、`Codensity<OptionF, A>` は `None` を表せません。さらに `run_ran` は `&self` を取り `to_monad` は `self` を消費するため、現行の表現では `Ran<F, F>` を実装できません)。古典的な Codensity の手法 — 自由モナドを包んで左結合の bind を安くする — には `F` の計算を持ち上げるコンストラクタが必要ですが、この断片にはそれがありません (上述)。したがってこの型にその手法は当てはまりません。ここで `chain` が買うのは `F` の境界を `to_monad` まで先送りできることであり、漸近的な計算量ではありません。`Density<W, A>` はその双対で、CPS コモナドです。
 
 
 ### Day 畳み込み
