@@ -648,6 +648,7 @@ dependencies = [
  "karpal-core",
  "karpal-profunctor",
  "proptest",
+ "pulldown-cmark",
 ]
 
 [[package]]

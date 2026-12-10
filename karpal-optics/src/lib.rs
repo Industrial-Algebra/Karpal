@@ -83,6 +83,8 @@ pub use review::Review;
 pub use setter::{Setter, SimpleSetter};
 pub use traversal::{SimpleTraversal, Traversal};
 
+#[cfg(doctest)]
+mod book_examples;
 #[cfg(test)]
 mod tests {
     use super::*;
