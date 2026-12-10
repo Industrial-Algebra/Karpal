@@ -38,6 +38,18 @@ Delete `string_bytes_iso`, `celsius_fahrenheit_iso`, and both `i32 ↔ f64` "iso
 
 Also replace the `Shape::Circle(f64)`/`f64` fixtures' law use with exact arithmetic where a law is asserted: use `r: i64` radii in law tests (keep an `f64` fixture only for behaviour tests that do not assert a law). Same for `Point { x: f64 }` in `getter.rs` — the dead field `y` is read or removed (clippy).
 
+### 1b. The capturing fixtures unit 1 introduced are not lawful instances — replace them (found while verifying unit 4)
+
+Unit 1 added "captures runtime data" fixtures from the orchestrator's plan; three of them violate the laws now written on their types. They are used only for behaviour assertions today — which is exactly how they slipped — so each replacement must come with a **law test**, not just a behaviour test.
+
+| Fixture (today) | Why it is not an instance | Replace with |
+|---|---|---|
+| `lens.rs` `index_lens(index)` on `Vec<i32>` — `v[index]` | panics for `index >= len` — not total | `fn chosen_field_lens(first: bool) -> SimpleLens<Pair, i32>` on `#[derive(Clone, Debug, PartialEq)] struct Pair { a: i32, b: i32 }`: getter returns `a` or `b`, setter replaces the chosen field. Total for every `first`; a field lens. |
+| `prism.rs` `big_circle_prism(min_radius)` — `Circle(r) if r >= min` | its builder `Circle` never matches for `r < min` — violates law 1 (ReviewPreview) | `fn chosen_variant_prism(first: bool) -> SimplePrism<Either, i32>` on `#[derive(Clone, Debug, PartialEq)] enum Either { L(i32), R(i32) }`: the variant prism for the run-time-chosen variant (`match_` → `Ok(x)` for the chosen variant, `Err(s)` otherwise; `build` constructs the chosen variant). |
+| `iso.rs` offset iso — `*n + offset` / `n - offset` | overflows at the `i32` bounds — not total | the same iso with `wrapping_add` / `wrapping_sub` (a genuine bijection on `i32`). |
+
+For each replacement: keep the behaviour assertions, **and** add the type's laws as a proptest over generated inputs for **both** run-time choices (`capturing_lens_satisfies_the_laws`, `capturing_prism_satisfies_the_laws` — all three laws including failure preservation, `capturing_iso_satisfies_the_laws` over `any::<i32>()`). Record in the mutants file that the originals were unlawful fixtures introduced by the audit itself (unit-1 plan), and that the README and `Lens` doc examples were corrected in `9342933`.
+
 ## 2. Law generators that assert (F12)
 
 - `law_roundtrip_forward_backward` / `law_roundtrip_backward_forward`: generate `String` with `"[a-zA-Z0-9]{0,24}"` (or `prop::collection::vec(any::<char>(), 0..24)` → `String`) and remove the `if let Ok` skip. Add an assertion-rate check once (a `TestRunner` + counters probe, as a `#[test] #[ignore]` named `law_assertion_rate_report`, printing the rate; run it manually, record ≥ 99% in the mutants file).
