@@ -19,10 +19,54 @@ use karpal_core::hkt::HKT;
 /// `Cofree<F, A>` pairs a value `A` at each node with a branching structure
 /// determined by `F`. The choice of `F` determines the shape:
 /// - `OptionF` → a non-empty list (finite stream)
-/// - `VecF` → a rose tree
-/// - `IdentityF` → an infinite stream
+/// - `VecF` → a finitely-branching rose tree
+/// - `IdentityF` → **uninhabited** — no value of `Cofree<IdentityF, _>` can be
+///   constructed at all (see *Shape, and what `F` does with the tail*)
 ///
 /// Each node carries a value (`head`) and subtrees (`tail`).
+///
+/// # Shape, and what `F` does with the tail
+///
+/// `tail` is an **eager** `Box<F::Of<Cofree<F, A>>>`: every child position
+/// that `F::Of` *contains* is materialized when the node is built, and
+/// `unfold` builds every descendant before it returns the root. What
+/// `F::Of<Cofree<…>>` *does with* its argument is up to `F`:
+///
+/// - `OptionF` / `VecF`: each `Some` / element **is** a child, so the values
+///   are a non-empty list / rose tree — finite, provided the seed's step
+///   function terminates.
+/// - `IdentityF`: **uninhabited**. `IdentityF::Of<T> = T`, so `tail` must
+///   already be a `Cofree<IdentityF, A>`; no finite expression closes that
+///   loop, so the type has no value:
+///
+///   ```compile_fail
+///   use karpal_core::hkt::IdentityF;
+///   use karpal_free::Cofree;
+///
+///   // E0308: `tail` must be a `Cofree<IdentityF, i32>`, which would need
+///   // another `Cofree<IdentityF, i32>` — the type has no finite inhabitant.
+///   let _ = Cofree::<IdentityF, i32>::new(1, 2);
+///   ```
+///
+/// - `PhantomData<T>`: **no children**. The tail discards its argument, so
+///   `Cofree::<Phantom, i32>::new(1, PhantomData)` (with `type Of<T> =
+///   PhantomData<T>`) builds, `head` is readable, and nothing hangs beneath it.
+///   `F` not being strict in `T` does not by itself make an infinite structure
+///   possible.
+/// - A thunk (`type Of<T> = fn() -> T`) **defers** the argument: an infinite
+///   branch can be **built**, because boxing a function pointer does not call
+///   it, but observing it at depth `n` costs `n` productive steps. A thunk that
+///   diverges builds a node whose `head` is readable and whose `tail` never
+///   returns. (Tested: the `cofree_over_a_thunk_functor_holds_an_infinite_branch`
+///   regression test.)
+///
+/// So "finite" is a property of how `F` uses its argument **and** of the seed's
+/// termination — not a single condition on `F`.
+///
+/// An infinite *stream* over `OptionF`/`VecF` would need a lazy tail, which
+/// `F::Of` — a pure GAT — cannot express without a thunk type; that is a
+/// change to the public `tail` field, not a doc fix. For productive infinite
+/// structures over `OptionF`/`VecF`, use a thunked or iterator-based type.
 pub struct Cofree<F: HKT, A> {
     /// The value at this node.
     pub head: A,
@@ -88,6 +132,10 @@ impl<F: HKT + Functor, A> Cofree<F, A> {
     ///
     /// The function takes a seed and returns `(head, F<Seed>)` — the value
     /// at this node and seeds for the subtrees.
+    ///
+    /// **Terminating seeds only** — `unfold` builds every descendant before it
+    /// returns, so a seed function that recurses forever never returns. See
+    /// *Strictness* on the type.
     pub fn unfold<Seed>(seed: Seed, f: impl Fn(&Seed) -> (A, F::Of<Seed>)) -> Self {
         Self::unfold_inner(seed, &f)
     }
@@ -200,7 +248,44 @@ mod tests {
         let c1 = extended.tail.as_ref().as_ref().unwrap();
         assert_eq!(c1.head, 2 + 3); // 5
         let c2 = c1.tail.as_ref().as_ref().unwrap();
-        assert_eq!(c2.head, 3 + 0); // 3
+        assert_eq!(c2.head, 3); // 3
+    }
+
+    // Run with --ignored to see the documented stack overflow (exit 134 in debug).
+    // Not a passing test by design.
+    #[test]
+    #[ignore = "documented stack overflow: a non-terminating seed is not supported"]
+    fn unfold_of_a_nonterminating_seed_is_not_supported() {
+        use karpal_core::hkt::IdentityF;
+        let _infinite = Cofree::<IdentityF, u64>::unfold(0, |s| (*s, s + 1));
+    }
+
+    // A strict tail does not make infinite structures impossible for *every*
+    // `F`: `fn() -> T` is not strict in `T`, so `Cofree<ThunkF, A>` holds an
+    // infinite branch. Boxing the function pointer does not call it, so the
+    // value is built immediately and no stack is consumed — `head` is readable
+    // at the root and at each child, forever.
+    #[test]
+    fn cofree_over_a_thunk_functor_holds_an_infinite_branch() {
+        struct ThunkF;
+
+        impl HKT for ThunkF {
+            type Of<T> = fn() -> T;
+        }
+
+        fn two() -> Cofree<ThunkF, i32> {
+            Cofree::new(2, two as fn() -> Cofree<ThunkF, i32>)
+        }
+
+        let root: Cofree<ThunkF, i32> = Cofree::new(1, two as fn() -> Cofree<ThunkF, i32>);
+        assert_eq!(root.head, 1);
+
+        let child = (root.tail)();
+        assert_eq!(child.head, 2);
+
+        // ... and the branch never ends: the child's tail is the same seed.
+        let grandchild = (child.tail)();
+        assert_eq!(grandchild.head, 2);
     }
 
     #[test]
@@ -232,6 +317,9 @@ mod law_tests {
     use super::*;
     use karpal_core::hkt::OptionF;
     use proptest::prelude::*;
+
+    #[cfg(all(not(feature = "std"), feature = "alloc"))]
+    use alloc::{vec, vec::Vec};
 
     fn make_singleton(v: i32) -> Cofree<OptionF, i32> {
         Cofree::new(v, None)
@@ -285,6 +373,175 @@ mod law_tests {
                 g,
             );
             prop_assert_eq!(left.head, right.head);
+        }
+    }
+
+    // ---- The defining law: coiteration unfolds one layer at a time ---------
+    //
+    //   unfold(s, u) == new(head, F::fmap(tail_seeds, |s'| unfold(s', u)))
+    //   where (head, tail_seeds) = u(&s)
+    //
+    // Observed three ways at each depth 0..=3 — through `extract`, through
+    // `extend(_, extract)`, and through a full traversal of the (finite) tree —
+    // for three functors and two different seed functions each. `Cofree` is
+    // strict, so only terminating seeds are used here.
+    use crate::test_support::elements;
+    use karpal_core::foldable::Foldable;
+    use karpal_core::hkt::{ResultF, VecF};
+
+    /// Every head in the tree, in pre-order. The traversing counterpart of
+    /// `extract`; requires `Foldable` only so the tail can be listed.
+    fn heads<F>(c: Cofree<F, i32>) -> Vec<i32>
+    where
+        F: HKT + Functor + Foldable,
+    {
+        let Cofree { head, tail } = c;
+        let mut out = vec![head];
+        for child in elements::<F, Cofree<F, i32>>(*tail) {
+            out.extend(heads(child));
+        }
+        out
+    }
+
+    struct Observation {
+        extract: i32,
+        extend_extract: i32,
+        heads: Vec<i32>,
+    }
+
+    /// One coiteration step vs. a whole `unfold`, observed three ways.
+    ///
+    /// `extend`/`heads` consume the tree, so each observation rebuilds it —
+    /// `unfold` is pure and deterministic, which is exactly what the equation
+    /// says.
+    fn observe<F>(
+        seed: i32,
+        u: impl Fn(&i32) -> (i32, F::Of<i32>) + Copy,
+    ) -> (Observation, Observation)
+    where
+        F: HKT + Functor + Foldable,
+    {
+        let whole = || Cofree::<F, i32>::unfold(seed, u);
+        let layer = || {
+            let (head, seeds) = u(&seed);
+            Cofree::<F, i32>::new(head, F::fmap(seeds, |s| Cofree::<F, i32>::unfold(s, u)))
+        };
+
+        let (w_extract, l_extract) = (whole().extract(), layer().extract());
+        let (w_extend, l_extend) = (
+            whole().extend(|n| n.extract()).extract(),
+            layer().extend(|n| n.extract()).extract(),
+        );
+        let (w_heads, l_heads) = (heads(whole()), heads(layer()));
+        (
+            Observation {
+                extract: w_extract,
+                extend_extract: w_extend,
+                heads: w_heads,
+            },
+            Observation {
+                extract: l_extract,
+                extend_extract: l_extend,
+                heads: l_heads,
+            },
+        )
+    }
+
+    proptest! {
+        #[test]
+        fn coiteration_option(base in 0i32..4, step in 1i32..3) {
+            // seed function 1: a linear chain of length `base + 1`
+            let linear = |s: &i32| {
+                (
+                    s.wrapping_mul(10),
+                    if *s < base {
+                        Some(s.wrapping_add(1))
+                    } else {
+                        None
+                    },
+                )
+            };
+            let (w, l) = observe::<OptionF>(base, linear);
+            prop_assert_eq!(w.extract, l.extract);
+            prop_assert_eq!(w.extend_extract, l.extend_extract);
+            prop_assert_eq!(w.heads, l.heads);
+
+            // seed function 2: chain whose step size is prop-generated
+            let stepped = |s: &i32| {
+                (
+                    s.wrapping_add(1),
+                    if *s < base {
+                        Some(s.wrapping_add(step))
+                    } else {
+                        None
+                    },
+                )
+            };
+            let (w, l) = observe::<OptionF>(base, stepped);
+            prop_assert_eq!(w.extract, l.extract);
+            prop_assert_eq!(w.extend_extract, l.extend_extract);
+            prop_assert_eq!(w.heads, l.heads);
+        }
+
+        #[test]
+        fn coiteration_vec(base in 0i32..3, width in 1i32..3) {
+            // branching seed function: `width` children per node
+            let branching = |s: &i32| {
+                (
+                    s.wrapping_mul(10),
+                    if *s < base {
+                        (0..width).map(|k| s.wrapping_add(k + 1)).collect()
+                    } else {
+                        Vec::new()
+                    },
+                )
+            };
+            let (w, l) = observe::<VecF>(base, branching);
+            prop_assert_eq!(w.extract, l.extract);
+            prop_assert_eq!(w.extend_extract, l.extend_extract);
+            prop_assert_eq!(w.heads, l.heads);
+
+            // linear seed function over the same functor
+            let linear = |s: &i32| {
+                (
+                    s.wrapping_add(2),
+                    if *s < base {
+                        vec![s.wrapping_add(1)]
+                    } else {
+                        vec![]
+                    },
+                )
+            };
+            let (w, l) = observe::<VecF>(base, linear);
+            prop_assert_eq!(w.extract, l.extract);
+            prop_assert_eq!(w.extend_extract, l.extend_extract);
+            prop_assert_eq!(w.heads, l.heads);
+        }
+
+        #[test]
+        fn coiteration_result(base in 0i32..4) {
+            // seed function 1: `Ok` continues, `Err` is the leaf
+            let ok_chain = |s: &i32| {
+                (
+                    s.wrapping_mul(10),
+                    if *s < base {
+                        Ok(s.wrapping_add(1))
+                    } else {
+                        Err(7)
+                    },
+                )
+            };
+            let (w, l) = observe::<ResultF<i32>>(base, ok_chain);
+            prop_assert_eq!(w.extract, l.extract);
+            prop_assert_eq!(w.extend_extract, l.extend_extract);
+            prop_assert_eq!(w.heads, l.heads);
+
+            // seed function 2: stops after one layer, error value equals seed
+            let single = |s: &i32| (s.wrapping_neg(), Err(*s));
+            let (w, l) = observe::<ResultF<i32>>(base, single);
+            prop_assert_eq!(w.extract, l.extract);
+            prop_assert_eq!(w.extend_extract, l.extend_extract);
+            prop_assert_eq!(w.heads, l.heads);
         }
     }
 }

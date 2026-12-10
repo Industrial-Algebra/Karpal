@@ -172,9 +172,26 @@ impl<F: HKT + 'static, A: 'static> Freer<F, A> {
 
 /// HKT marker for `Freer<F, _>`.
 ///
-/// Note: Cannot implement `HKT` or `Functor` due to Rust's GAT limitations
-/// (`type Of<T>` cannot add `T: 'static` in impl when trait doesn't have it).
-/// Use `Freer::fmap` directly.
+/// Note: `FreerF` does not implement `HKT` or `Functor`, and an `HKT` marker
+/// **cannot be written**, with or without `T: 'static` on its `Of`:
+///
+/// - `type Of<T> = Freer<F, T>` — E0310, *the parameter type `T` may not live
+///   long enough*.
+/// - `type Of<T: 'static> = Freer<F, T>` — E0276, *impl has stricter
+///   requirements than trait*: `HKT::Of<T>` is unbounded, and an impl may not
+///   strengthen a GAT's bounds (E0276 is what a *user* of this crate sees;
+///   from inside the crate the same line reports E0310).
+///
+/// `Freer<F, A>` **declares** `A: 'static` (and `F: 'static`) on the type
+/// parameter itself. That is a design choice, not something the stored
+/// `Box<dyn FreerStep<F, A>>` compels: it keeps a lifetime parameter off the
+/// type. A marker that threads `T` through `A` therefore promises more than the
+/// trait asks. This is not a GAT limitation: the five markers whose structs do
+/// not require `'static` (`LanF`, `DayF`, `CoyonedaF`, `FreeF`, `CofreeF`)
+/// compile plainly.
+///
+/// A `Functor` impl is blocked too: `Functor::fmap`'s
+/// `impl Fn(A) -> B` carries no `'static`. Use `Freer::fmap` directly.
 pub struct FreerF<F: HKT + 'static>(PhantomData<F>);
 
 #[cfg(test)]
@@ -294,6 +311,9 @@ mod law_tests {
     use karpal_core::hkt::OptionF;
     use proptest::prelude::*;
 
+    #[cfg(all(not(feature = "std"), feature = "alloc"))]
+    use alloc::{vec, vec::Vec};
+
     fn extract_pure<F: HKT + 'static, A: 'static>(freer: Freer<F, A>) -> Option<A> {
         match freer {
             Freer::Pure(a) => Some(a),
@@ -319,5 +339,153 @@ mod law_tests {
             let result = extract_pure(Freer::<OptionF, i32>::pure(x).chain(Freer::pure));
             prop_assert_eq!(result, Some(x));
         }
+    }
+
+    // ---- Same three equations as `Free`, over the same grid ----------------
+    //
+    //   lift : fold_map(lift_f(fa))  == NT::transform(fa)
+    //   pure : fold_map(pure(a))     == M::pure(a)
+    //   bind : fold_map(p.chain(k))  == M::chain(fold_map(p), |a| fold_map(k(a)))
+    use crate::test_support::{
+        OptionDropAll, OptionIdentity, OptionToVec, ResultFixErr, ResultToOption, VecReverse,
+        VecToFirst, freer_program3,
+    };
+    use karpal_core::hkt::{ResultF, VecF};
+
+    fn lift_is_preserved<F, M, NT>(fa: F::Of<i32>) -> (M::Of<i32>, M::Of<i32>)
+    where
+        F: HKT + Functor + 'static,
+        F::Of<i32>: Clone + 'static,
+        M: Applicative + Chain,
+        NT: NaturalTransformation<F, M>,
+    {
+        let got = Freer::<F, i32>::lift_f(fa.clone()).fold_map::<M, NT>();
+        (got, NT::transform(fa))
+    }
+
+    fn pure_is_preserved<F, M, NT>(a: i32) -> (M::Of<i32>, M::Of<i32>)
+    where
+        F: HKT + Functor + 'static,
+        F::Of<i32>: 'static,
+        M: Applicative + Chain,
+        NT: NaturalTransformation<F, M>,
+    {
+        (Freer::<F, i32>::pure(a).fold_map::<M, NT>(), M::pure(a))
+    }
+
+    fn bind_is_preserved<F, M, NT>(
+        fx: F::Of<i32>,
+        fy: F::Of<i32>,
+        fz: F::Of<i32>,
+        fw: F::Of<i32>,
+    ) -> (M::Of<i32>, M::Of<i32>)
+    where
+        F: HKT + Functor + 'static,
+        F::Of<i32>: Clone + 'static,
+        M: Applicative + Chain,
+        NT: NaturalTransformation<F, M>,
+    {
+        let program = || freer_program3::<F>(fx.clone(), fy.clone(), fz.clone());
+        let step = |fw: F::Of<i32>| {
+            move |a: i32| Freer::<F, i32>::lift_f(F::fmap(fw.clone(), move |w| w.wrapping_add(a)))
+        };
+        let left = program().chain(step(fw.clone())).fold_map::<M, NT>();
+        let right = M::chain(program().fold_map::<M, NT>(), |a: i32| {
+            step(fw.clone())(a).fold_map::<M, NT>()
+        });
+        (left, right)
+    }
+
+    proptest! {
+        #[test]
+        fn defining_laws_over_option_source(
+            fx in any::<Option<i32>>(),
+            fy in any::<Option<i32>>(),
+            fz in any::<Option<i32>>(),
+            fw in any::<Option<i32>>(),
+            a in any::<i32>(),
+        ) {
+            // interpreter 1: OptionF ~> VecF
+            let (l, r) = lift_is_preserved::<OptionF, VecF, OptionToVec>(fx);
+            prop_assert_eq!(l, r);
+            let (l, r) = pure_is_preserved::<OptionF, VecF, OptionToVec>(a);
+            prop_assert_eq!(l, r);
+            let (l, r) = bind_is_preserved::<OptionF, VecF, OptionToVec>(fx, fy, fz, fw);
+            prop_assert_eq!(l, r);
+
+            // interpreter 2: OptionF ~> OptionF, every effect dropped
+            let (l, r) = lift_is_preserved::<OptionF, OptionF, OptionDropAll>(fx);
+            prop_assert_eq!(l, r);
+            let (l, r) = pure_is_preserved::<OptionF, OptionF, OptionDropAll>(a);
+            prop_assert_eq!(l, r);
+            let (l, r) = bind_is_preserved::<OptionF, OptionF, OptionDropAll>(fx, fy, fz, fw);
+            prop_assert_eq!(l, r);
+        }
+
+        #[test]
+        fn defining_laws_over_vec_source(
+            fx in prop::collection::vec(any::<i32>(), 0..3),
+            fy in prop::collection::vec(any::<i32>(), 0..3),
+            fz in prop::collection::vec(any::<i32>(), 0..3),
+            fw in prop::collection::vec(any::<i32>(), 0..3),
+            a in any::<i32>(),
+        ) {
+            let (l, r) = lift_is_preserved::<VecF, OptionF, VecToFirst>(fx.clone());
+            prop_assert_eq!(l, r);
+            let (l, r) = pure_is_preserved::<VecF, OptionF, VecToFirst>(a);
+            prop_assert_eq!(l, r);
+            let (l, r) = bind_is_preserved::<VecF, OptionF, VecToFirst>(
+                fx.clone(), fy.clone(), fz.clone(), fw.clone(),
+            );
+            prop_assert_eq!(l, r);
+
+            let (l, r) = lift_is_preserved::<VecF, VecF, VecReverse>(fx.clone());
+            prop_assert_eq!(l, r);
+            let (l, r) = pure_is_preserved::<VecF, VecF, VecReverse>(a);
+            prop_assert_eq!(l, r);
+            let (l, r) = bind_is_preserved::<VecF, VecF, VecReverse>(fx, fy, fz, fw);
+            prop_assert_eq!(l, r);
+        }
+
+        #[test]
+        fn defining_laws_over_result_source(
+            fx in any::<Result<i32, i32>>(),
+            fy in any::<Result<i32, i32>>(),
+            fz in any::<Result<i32, i32>>(),
+            fw in any::<Result<i32, i32>>(),
+            a in any::<i32>(),
+        ) {
+            let (l, r) = lift_is_preserved::<ResultF<i32>, OptionF, ResultToOption>(fx);
+            prop_assert_eq!(l, r);
+            let (l, r) = pure_is_preserved::<ResultF<i32>, OptionF, ResultToOption>(a);
+            prop_assert_eq!(l, r);
+            let (l, r) = bind_is_preserved::<ResultF<i32>, OptionF, ResultToOption>(fx, fy, fz, fw);
+            prop_assert_eq!(l, r);
+
+            let (l, r) = lift_is_preserved::<ResultF<i32>, ResultF<i32>, ResultFixErr>(fx);
+            prop_assert_eq!(l, r);
+            let (l, r) = pure_is_preserved::<ResultF<i32>, ResultF<i32>, ResultFixErr>(a);
+            prop_assert_eq!(l, r);
+            let (l, r) =
+                bind_is_preserved::<ResultF<i32>, ResultF<i32>, ResultFixErr>(fx, fy, fz, fw);
+            prop_assert_eq!(l, r);
+        }
+    }
+
+    #[test]
+    fn effectful_leaves_short_circuit_the_interpretation() {
+        assert_eq!(
+            freer_program3::<OptionF>(None, Some(1), Some(2)).fold_map::<OptionF, OptionIdentity>(),
+            None
+        );
+        assert_eq!(
+            freer_program3::<VecF>(vec![], vec![1], vec![2]).fold_map::<VecF, VecReverse>(),
+            Vec::<i32>::new()
+        );
+        assert_eq!(
+            freer_program3::<ResultF<i32>>(Err(7), Ok(1), Ok(2))
+                .fold_map::<OptionF, ResultToOption>(),
+            None
+        );
     }
 }

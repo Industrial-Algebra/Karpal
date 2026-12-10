@@ -13,11 +13,8 @@ use karpal_core::applicative::Applicative;
 use karpal_core::chain::Chain;
 use karpal_core::hkt::HKT;
 
-/// Private dyn-safe trait for the Codensity computation tree.
-///
-/// The only eliminator is `to_monad`, which collapses the tree into `F::Of<A>`
-/// using `F::pure` and `F::chain`. The generic `lower_with` (∀R) cannot be
-/// made dyn-safe, so we only support lowering into F's own monad.
+// Private node of the `Codensity` computation tree. The eliminator is
+// `to_monad` on the public type — see the public doc.
 trait CodensityInner<F: HKT + 'static, A: 'static> {
     /// Collapse this computation into `F::Of<A>`.
     fn to_monad(self: Box<Self>) -> F::Of<A>
@@ -73,24 +70,42 @@ impl<F: HKT + 'static, Src: 'static, A: 'static> CodensityInner<F, A> for Codens
     }
 }
 
-/// Codensity Monad — the CPS transform of a type constructor `F`.
+/// Codensity — the CPS *shape* of a computation over `F`, without effects.
 ///
-/// `Codensity<F, A> ≅ ∀R. (A → F R) → F R`
+/// `Codensity<F, A>` is a tree of `pure`, `fmap`, and `chain` nodes. It
+/// **cannot introduce an `F` effect**: there is no `lift`/`wrap` constructor,
+/// so every value lowers (`to_monad`) to `F::pure(a)` for some `a`. It is
+/// therefore the **pure-and-bind fragment** of the Codensity monad — not
+/// `Ran F F`, which ranges over all `F`-effectful computations and would
+/// let `Codensity<OptionF, A>` stand for `None`.
 ///
-/// This is the right Kan extension of `F` along itself (`Ran F F A`),
-/// specialised into a concrete type. The key property: `pure`, `fmap`,
-/// and `chain` require **no bounds on `F`** — only `to_monad` needs
-/// `F: Applicative + Chain`.
+/// What it is good for: building a computation whose *structure* (the bind
+/// chain) is reassociated left-nested by construction, with the guarantee
+/// `c.chain(k).to_monad() == F::chain(c.to_monad(), |a| k(a).to_monad())`
+/// (tested). What it does not do: improve the asymptotics of an existing
+/// `F`-computation, because it cannot hold one.
 ///
-/// # Use cases
+/// Why not the full thing: the eliminator of `Ran F F` at `A` is
+/// `∀R. (A → F R) → F R` — the `G = H = F` instance of [`crate::Ran`]'s
+/// `run_ran`. That continuation **consumes** an `A` and produces `F R`, which
+/// this representation can answer: any leaf holding an `A` can feed it, and
+/// `to_monad` does so through `F::chain`. What the representation cannot do is
+/// *introduce* an effect: no public constructor takes an `F::Of<A>` (the three
+/// are `pure`, `fmap`, and `chain`), so `to_monad` always yields `F::pure(a)`
+/// and `Codensity<OptionF, A>` cannot stand for `None`. Adding one is a small
+/// change to the representation — the inner trait's only obligation is
+/// `to_monad`, so a leaf holding just an `F::Of<A>` suffices — but it changes
+/// what every existing law means (`to_monad` would no longer be a pure-value
+/// computation), so it is an API decision, not a doc fix. See the `Free`
+/// module for a type that does have `lift_f`.
 ///
-/// - **Monad transformer improvement**: wrapping a free monad in Codensity
-///   can improve asymptotic performance of left-associated binds.
-/// - **CPS conversion**: build computations in CPS, then interpret into
-///   the target monad via `to_monad`.
-///
-/// Note: Due to Rust's GAT limitations (`type Of<T>` cannot add `T: 'static`),
-/// `CodensityF` does not implement `HKT` or `Monad`. Use inherent methods.
+/// `Codensity` does **not** implement [`crate::Ran`], and cannot as
+/// represented: `run_ran` takes `&self` while `to_monad` consumes `self`, and
+/// the node tree is not `Clone` (a scratch `impl Ran<F, F> for
+/// Codensity<F, A>` built from `F::chain(self.to_monad(), k)` fails with
+/// E0507). The eliminator's *type* is what `Ran F F` names; the instance is
+/// missing because the representation is consuming, not because the type is
+/// unsuited.
 pub struct Codensity<F: HKT + 'static, A: 'static> {
     inner: Box<dyn CodensityInner<F, A>>,
 }
@@ -140,14 +155,38 @@ impl<F: HKT + 'static, A: 'static> Codensity<F, A> {
 
 /// Marker type for `Codensity<F, _>`.
 ///
-/// Note: Cannot implement `HKT` or `Monad` due to Rust's GAT limitations.
-/// Use `Codensity::pure`, `Codensity::fmap`, `Codensity::chain` directly.
+/// Note: `CodensityF` does not implement `HKT` or `Monad`, and an `HKT` marker
+/// **cannot be written**, with or without `T: 'static` on its `Of`:
+///
+/// - `type Of<T> = Codensity<F, T>` — E0310, *the parameter type `T` may not
+///   live long enough*.
+/// - `type Of<T: 'static> = Codensity<F, T>` — E0276, *impl has stricter
+///   requirements than trait*: `HKT::Of<T>` is unbounded, and an impl may not
+///   strengthen a GAT's bounds (E0276 is what a *user* of this crate sees;
+///   from inside the crate the same line reports E0310).
+///
+/// `Codensity<F, A>` **declares** `A: 'static` on the type parameter itself
+/// (as it declares `F: 'static`). That is a design choice, not something the
+/// stored `dyn CodensityInner<F, A>` compels: it keeps a lifetime parameter off
+/// the type. A marker that threads `T` through `A` therefore promises more than
+/// the trait asks. This is not a GAT limitation: the five markers whose
+/// structs do not require `'static`
+/// (`LanF`, `DayF`, `CoyonedaF`, `FreeF`, `CofreeF`) compile plainly.
+///
+/// A `Monad` impl is blocked too: the trait's closures carry no `'static`. Use
+/// `Codensity::pure`, `Codensity::fmap`, `Codensity::chain`
+/// directly.
 pub struct CodensityF<F: HKT + 'static>(PhantomData<F>);
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use karpal_core::hkt::OptionF;
+
+    #[cfg(all(not(feature = "std"), feature = "alloc"))]
+    use alloc::format;
+    #[cfg(all(not(feature = "std"), feature = "alloc"))]
+    use alloc::string::ToString;
 
     #[test]
     fn pure_to_monad() {
@@ -223,13 +262,56 @@ mod tests {
         let c = Codensity::<OptionF, i32>::pure(42).fmap(|x| format!("val={x}"));
         assert_eq!(c.to_monad(), Some("val=42".to_string()));
     }
+
+    #[test]
+    fn codensity_cannot_hold_an_effect() {
+        // Pins the documented fragment: no public constructor introduces an F effect.
+        let p = Codensity::<OptionF, i32>::pure(1).to_monad();
+        let m = Codensity::<OptionF, i32>::pure(2)
+            .fmap(|x| x * 5)
+            .to_monad();
+        let c = Codensity::<OptionF, i32>::pure(3)
+            .chain(|x| Codensity::pure(x + 4))
+            .fmap(|x| x * 2)
+            .to_monad();
+        assert!(p.is_some());
+        assert!(m.is_some());
+        assert!(c.is_some());
+    }
 }
 
 #[cfg(test)]
 mod law_tests {
     use super::*;
-    use karpal_core::hkt::OptionF;
+    use karpal_core::hkt::{OptionF, ResultF, VecF};
     use proptest::prelude::*;
+
+    /// The documented defining equation, for one instance and one continuation:
+    ///
+    /// `c.chain(k).to_monad() == F::chain(c.to_monad(), |a| k(a).to_monad())`
+    ///
+    /// `second_continuation` selects between two genuinely different `k`
+    /// (a shift and a scale), so the equation is re-checked rather than
+    /// instantiated once.
+    fn bind_to_monad_law<F>(start: i32, second_continuation: bool) -> (F::Of<i32>, F::Of<i32>)
+    where
+        F: HKT + 'static + Applicative + Chain,
+    {
+        let next = move |a: i32| {
+            if second_continuation {
+                a.wrapping_mul(10)
+            } else {
+                a.wrapping_add(1)
+            }
+        };
+        let left = Codensity::<F, i32>::pure(start)
+            .chain(move |a| Codensity::<F, i32>::pure(next(a)))
+            .to_monad();
+        let right = F::chain(Codensity::<F, i32>::pure(start).to_monad(), move |a| {
+            Codensity::<F, i32>::pure(next(a)).to_monad()
+        });
+        (left, right)
+    }
 
     proptest! {
         // Functor identity: fmap(id) == id
@@ -274,6 +356,32 @@ mod law_tests {
                 .chain(Codensity::pure)
                 .to_monad();
             prop_assert_eq!(result, Some(x));
+        }
+
+        // ---- `chain`/`to_monad` coherence, three instances x two
+        // ---- continuations each. This is the equation the type's doc claims.
+        #[test]
+        fn chain_to_monad_coherence_option(x in any::<i32>()) {
+            for second in [false, true] {
+                let (left, right) = bind_to_monad_law::<OptionF>(x, second);
+                prop_assert_eq!(left, right);
+            }
+        }
+
+        #[test]
+        fn chain_to_monad_coherence_vec(x in any::<i32>()) {
+            for second in [false, true] {
+                let (left, right) = bind_to_monad_law::<VecF>(x, second);
+                prop_assert_eq!(left, right);
+            }
+        }
+
+        #[test]
+        fn chain_to_monad_coherence_result(x in any::<i32>()) {
+            for second in [false, true] {
+                let (left, right) = bind_to_monad_law::<ResultF<i32>>(x, second);
+                prop_assert_eq!(left, right);
+            }
         }
 
         // Monad associativity: (m >>= f) >>= g == m >>= (\x -> f(x) >>= g)

@@ -7,7 +7,7 @@
 | 型                 | 何を与えるか       | 主要なアイデア                                                                 |
 |----------------------|-------------------------|--------------------------------------------------------------------------|
 | `Coyoneda<F, A, B>`  | 自由関手            | `F: Functor` なしの `fmap`、`lower()` まで延期                    |
-| `Yoneda<F, A>`       | マップ融合              | CPS による O(1) マップ合成; `lift` は `F: Functor` を必要               |
+| `Yoneda<F, A, B>`   | マップ融合              | 融合表現 `(F<B>, B → A)`; `lower` で一度だけ `F::fmap`                   |
 | `Free<F, A>`         | 自由モナド              | モナド的プログラムをデータとして構築、`fold_map` で解釈                |
 | `Cofree<F, A>`       | 自由コモナド          | 注釈付き木/ストリーム; `F` が分岐の形を決定                  |
 | `Freer<F, A>`        | 自由モナド (Functor なし) | `Free` と同様だが `fold_map` まで `F: Functor` を必要としない                         |
@@ -29,7 +29,7 @@
 
 #### 定義
 
-``` rust
+```rust,ignore
 pub struct Coyoneda<F: HKT, A, B> {
     f: Box<dyn Fn(B) -> A>,   // 蓄積された変換
     fb: F::Of<B>,              // 元の値
@@ -43,7 +43,7 @@ pub struct CoyonedaF<F: HKT>(PhantomData<F>);
 
 #### 主要メソッド
 
-``` rust
+```rust,ignore
 impl<F: HKT, A: 'static> Coyoneda<F, A, A> {
     /// F<A> を Coyoneda に持ち上げる。Functor 境界は不要。
     pub fn lift(fa: F::Of<A>) -> Self;
@@ -77,31 +77,60 @@ assert_eq!(result, Some(25)); // (1+1)*10+5
 ```
 
 
-### Yoneda\<F, A\>
+### Yoneda\<F, A, B\>
 
-データ型としての米田の補題 — CPS による O(1) マップ合成。
+データ型としての米田の補題 — **融合表現** `(F<B>, B → A)`。
 
 
 #### 定義
 
-``` rust
-pub struct Yoneda<F: HKT + Functor + 'static, A: 'static> {
-    inner: Box<dyn YonedaLower<F, A>>,
+```rust,ignore
+pub struct Yoneda<F: HKT + Functor + 'static, A: 'static, B: 'static> {
+    f: Box<dyn Fn(B) -> A>,
+    fb: F::Of<B>,
+    _marker: PhantomData<F>,
 }
 
 pub struct YonedaF<F: HKT + Functor + 'static>(PhantomData<F>);
 ```
 
-`Yoneda<F, A>` は Coyoneda に似ていますが、`lift` は `F: Functor` を必要とします。利点は **マップ融合** です: `fmap` 呼び出しの連鎖は `F` に適用する前に合成されるため、`lower()` は構造を一度しか走査しません。
+この向きの米田の補題は `Nat(Hom(A, -), F) ≅ F(A)` です。`Yoneda<F, A, B>` は
+その全単射そのものではなく、値 `F<B>` と関数 `B → A` を保持する型 — `Coyoneda` と
+同じ組です。`lower` が蓄積された関数を一つの `F::fmap` に融合します。`B` は
+`lift` 時点の元の ("基底") 型で、`fmap` は `A` だけを変えます。
+
+`lift` は `F` の関手構造を使いません (恒等関数を保存するだけ)。`F: Functor`
+制約が `impl` ブロックにあるのは、同じブロックのもう一つのメソッド `lower`
+が `F::fmap` を呼ぶ唯一の場所だからです。これは**能力の制限**であり追加の
+保証ではありません — `Yoneda` と `Coyoneda` は同じ `(F<B>, B → A)` を保持し、
+同じように融合し、一回の `F::fmap` で lower します。制約が買うのは、呼び出し
+側で `lower` に余分な境界を書かなくてよくなることだけです。
+
+#### 主なメソッド
+
+```rust,ignore
+impl<F: HKT + Functor + 'static, A: 'static> Yoneda<F, A, A> {
+    /// F<A> を Yoneda<F, A, A> に持ち上げる。恒等関数を保存し、F::fmap は呼ばない。
+    pub fn lift(fa: F::Of<A>) -> Self;
+}
+
+impl<F: HKT + Functor + 'static, A: 'static, B: 'static> Yoneda<F, A, B> {
+    /// 合成済みの関数で一度だけ F::fmap して F<A> に戻す。
+    pub fn lower(self) -> F::Of<A>;
+
+    /// 関数を保存済みの変換に合成する (適用は lower() まで遅延)。
+    pub fn fmap<C: 'static>(self, g: impl Fn(A) -> C + 'static) -> Yoneda<F, C, B>;
+}
+```
 
 #### Coyoneda と Yoneda の比較
 
 |                           | Coyoneda                        | Yoneda                              |
 |---------------------------|---------------------------------|-------------------------------------|
-| `lift` は Functor を必要?  | いいえ                              | はい                                 |
+| `lift` は Functor を必要?  | いいえ                              | はい (impl ブロックの制約。ただし `lift` は `F::fmap` を呼ばない) |
 | `fmap` は Functor を必要?  | いいえ                              | いいえ                                  |
-| `lower` は Functor を必要? | はい                             | いいえ (既に持ち上げ済み)                 |
-| ユースケース                  | 非 Functor 型をマップ可能にする | パフォーマンスのためにマップの連鎖を融合 |
+| `lower` は Functor を必要? | はい (呼び出し側で)                    | いいえ (値を作った時点で充足済み)              |
+| ユースケース                  | 非 Functor 型をマップ可能にする | `F: Functor` があるときにマップの連鎖を融合 |
 
 
 ### Free\<F, A\>
@@ -111,7 +140,7 @@ pub struct YonedaF<F: HKT + Functor + 'static>(PhantomData<F>);
 
 ### Cofree\<F, A\>
 
-自由コモナド — 注釈付き木やストリーム。`Of<A> = (A, F<Cofree<F, A>>)` で、各ノードが値 `A` と `F` で決まる分岐を持ちます。`extract` で注釈を読み、`extend`/`duplicate` で構造全体に拡張します。
+自由コモナド — 注釈付き木やストリーム。`Of<A> = (A, F<Cofree<F, A>>)` で、各ノードが値 `A` と `F` で決まる分岐を持ちます。`extract` で注釈を読み、`extend` で構造全体に拡張します。`tail` は遅延されない `Box<F::Of<Cofree<F, A>>>` なので、値が有限かどうかは **`F` の性質**です: `OptionF`/`VecF` は有限 (`unfold` の種は停止する必要あり)、`IdentityF` は値を一つも構成できない (inhabitant を持たない) 型、サンク形の `F` (`type Of<T> = fn() -> T`) は無限分岐を保持できます。
 
 
 ### Freer\<F, A\>
@@ -121,12 +150,12 @@ Functor 制約なしの自由モナド。`Free` と同様ですが、`fold_map` 
 
 ### Lan と Ran — Kan 拡張
 
-`Lan<G, H, A, B>` は左 Kan 拡張で Coyoneda を一般化します。`Ran` は右 Kan 拡張で、CPS 形 `∀R. (A → G R) → H R` を持ち、Codensity を一般化します。
+`Lan<G, H, A, B>` は左 Kan 拡張で Coyoneda を一般化します。`Ran` は右 Kan 拡張で、CPS 形 `∀R. (A → G R) → H R` を持ちます。`G = H = F` の場合の消去子は `∀R. (A → F R) → F R` です。Codensity はその型**ではありません** — `F` のエフェクトを持ち込むコンストラクタがなく、pure と bind だけの断片です。
 
 
 ### Codensity と Density
 
-`Codensity<F, A>` は CPS モナドで、`F: Monad` 境界なしに `pure`/`chain` を提供します。自由モナドのパフォーマンス最適化によく使われます。`Density<W, A>` はその双対で、CPS コモナドです。
+`Codensity<F, A>` は CPS モナドで、`F: Monad` 境界なしに `pure`/`chain` を提供します。Codensity モナドの **pure と bind だけの断片**であり、`Ran F F` ではありません (`∀R. (A → F R) → F R` の継続は `A` を受け取って `F R` を返すので、値を `F` エフェクトとして保持する必要はありません。欠けているのは `F::Of<A>` を導入するコンストラクタで、そのため `to_monad` は常に `F::pure(a)` を返し、`Codensity<OptionF, A>` は `None` を表せません。さらに `run_ran` は `&self` を取り `to_monad` は `self` を消費するため、現行の表現では `Ran<F, F>` を実装できません)。古典的な Codensity の手法 — 自由モナドを包んで左結合の bind を安くする — には `F` の計算を持ち上げるコンストラクタが必要ですが、この断片にはそれがありません (上述)。したがってこの型にその手法は当てはまりません。ここで `chain` が買うのは `F` の境界を `to_monad` まで先送りできることであり、漸近的な計算量ではありません。`Density<W, A>` はその双対で、CPS コモナドです。
 
 
 ### Day 畳み込み
