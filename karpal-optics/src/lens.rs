@@ -13,16 +13,25 @@ use crate::setter::Setter;
 use crate::traversal::Traversal;
 use karpal_profunctor::strong::Strong;
 
-/// A van Laarhoven–style lens: a getter paired with a setter.
+/// A concrete get/set lens: a getter paired with a setter.
+///
+/// `transform` is this representation's *profunctor* image — `P<A, B> → P<S, T>`
+/// for any [`Strong`] profunctor `P`. It is not a van Laarhoven encoding
+/// (`∀F. Functor F ⇒ (A → F B) → S → F T`): the lens stores a getter and a
+/// setter, and `transform` derives the profunctor action from them.
 ///
 /// `S` — source type, `T` — modified source type,
 /// `A` — focus type, `B` — replacement type.
 ///
 /// For simple (non-polymorphic) lenses, use [`SimpleLens`].
 ///
-/// A lens may capture run-time data: `Lens::new(|v: &Vec<i32>| v[i], …)` with a
-/// captured `i` is a lawful lens over the `i`-th element, which a `fn`-pointer
-/// representation cannot express.
+/// A lens may capture run-time data. *Which field it focuses on* can be decided
+/// at run time: with `struct Pair { a: i32, b: i32 }`,
+/// `Lens::new(move |p: &Pair| if first { p.a } else { p.b }, move |mut p: Pair, x| {
+/// if first { p.a = x } else { p.b = x }; p })` is a lawful lens for every
+/// `first` — a `fn`-pointer representation cannot express it. The laws still
+/// demand total callbacks: a getter that indexes a `Vec` out of range is not a
+/// lens on `Vec<T>`.
 ///
 /// # Laws
 ///

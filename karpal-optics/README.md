@@ -42,25 +42,34 @@ assert!((celsius.reading - 37.0).abs() < 0.01);
 ### Capturing run-time data
 
 Because a callback is a boxed closure rather than a function pointer, a lens can
-close over data known only at run time — here, which element to focus:
+close over data known only at run time — here, *which field* to focus:
 
 ```rust
 use karpal_optics::{Lens, SimpleLens};
 
-fn nth(index: usize) -> SimpleLens<Vec<i32>, i32> {
+#[derive(Clone, Debug, PartialEq)]
+struct Reading { probe_a: i32, probe_b: i32 }
+
+/// A lens on whichever probe the caller selects at run time.
+fn probe(first: bool) -> SimpleLens<Reading, i32> {
     Lens::new(
-        move |v: &Vec<i32>| v[index],
-        move |mut v: Vec<i32>, value| {
-            v[index] = value;
-            v
+        move |r: &Reading| if first { r.probe_a } else { r.probe_b },
+        move |mut r: Reading, value| {
+            if first { r.probe_a = value } else { r.probe_b = value }
+            r
         },
     )
 }
 
-let second = nth(1);
-assert_eq!(second.get(&vec![10, 20, 30]), 20);
-assert_eq!(second.set(vec![10, 20, 30], 99), vec![10, 99, 30]);
+let r = Reading { probe_a: 1, probe_b: 22 };
+assert_eq!(probe(true).set(r.clone(), 9), Reading { probe_a: 9, probe_b: 22 });
+assert_eq!(probe(false).over(r, |c| c * 2), Reading { probe_a: 1, probe_b: 44 });
 ```
+
+For every choice of `first` this is an ordinary field lens and satisfies the
+three lens laws (GetPut, PutGet, PutPut — stated on `Lens`). Capturing does
+not relax the laws: the callbacks must still be
+total (a getter that indexes out of range is not a lens).
 
 ### Profunctor transform — first-class field modifiers
 

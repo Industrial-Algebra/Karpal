@@ -61,9 +61,8 @@ pub mod prelude {
 
     // Optics — the crate root re-export, verbatim, so the prelude surface cannot
     // drift from `karpal-optics`.
-    pub use karpal_optics::optic::Optic;
     pub use karpal_optics::{
-        Fold, Getter, Iso, Lens, Prism, Review, Setter, SimpleIso, SimpleLens, SimplePrism,
+        Fold, Getter, Iso, Lens, Optic, Prism, Review, Setter, SimpleIso, SimpleLens, SimplePrism,
         SimpleSetter, SimpleTraversal, Traversal,
     };
 

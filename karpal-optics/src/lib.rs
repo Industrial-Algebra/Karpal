@@ -78,6 +78,7 @@ pub use fold::Fold;
 pub use getter::Getter;
 pub use iso::{Iso, SimpleIso};
 pub use lens::{Lens, SimpleLens};
+pub use optic::Optic;
 pub use prism::{Prism, SimplePrism};
 pub use review::Review;
 pub use setter::{Setter, SimpleSetter};
