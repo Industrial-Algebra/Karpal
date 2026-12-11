@@ -2,30 +2,24 @@
 
 Verbatim copies of every runnable optics example in the books, the crate
 README and the workspace README. An example is a `rust` fence that has not opted out with `ignore` and
-that names the crate literally -- `karpal_optics`, or `karpal_std` together
-with an optic name -- which is what lets it compile standalone here. Naming
-the crate is a convention the books follow, not something the guard can take
-for granted: code can reach the crate without writing its name -- by assembling
-the identifier inside a macro, or by importing it from another file. No text
-rule sees through generated code, so the guard refuses the **tokens** through
-which it can be done, wherever it finds them: a metavariable expression
-(`$ { … }`), a macro invoked through a metavariable (`$m!(…)`, raw or not; a
-name with a non-ASCII character beside it is refused as unreadable),
-`include`, a module's `path =` attribute, and an
-out-of-line module (`mod x;`), which rustdoc resolves beside this file. Tokens
-cannot be split by whitespace or comments, so no spelling escapes. What a
-fence uses none of those to obtain, it obtains through a `use` or
-`extern crate` path, which names what it reaches, or through a dependency.
-Of the dependencies, what is **checked** is that every crate a doctest here
-can name without naming this one is a workspace crate that is not a
-proc-macro crate and whose sources -- read where each crate's manifest says
-its library is -- neither mention this one, nor hold a macro expansion or
-metavariable expression (`${`, `$$`) that could assemble its name, nor pull
-text from a file the guard does not read (`include!`, a path attribute);
-what is **assumed** is the same of the three registry dev-dependency
-packages, `proptest`, `pulldown-cmark` and `toml`. This is a convention on the
-books, enforced where it can be,
-not a parser of Rust.
+that needs this crate to compile. Most say so by naming the crate literally
+-- `karpal_optics`, or `karpal_std` together with an optic name -- and such
+a fence is an example by convention. Every other runnable fence is decided
+by the compiler: the guard compiles it in this crate's doctest environment
+(the arguments cargo gives rustdoc) with and without this crate's name, and
+one that compiles only with it is an example too, and is demanded here.
+Naming the crate is a convention the books follow; that a fence *needs* the
+crate is the compiler's verdict, not something a text rule can know -- code
+can reach the crate without writing its name, by assembling the identifier
+inside a macro or by importing it from another file -- and every rule this
+guard once had about such text was walked, round after round, by a construct
+it did not know. Nothing is refused by its text now. A compile whose answer
+cannot be read is a failure, never a pass.
+
+Each example here also stands on its own text: the guard compiles it from an
+empty directory, its text handed to the compiler directly, so an example
+that reads a file of this crate -- `include_str!("src/lib.rs")`, which rustdoc
+would resolve when compiling this file from the crate root -- is refused.
 
 The guard
 (`karpal-optics/tests/book_examples_sync.rs`) finds such fences by walking
