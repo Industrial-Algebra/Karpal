@@ -3323,15 +3323,47 @@ fn both_renderers_agree_on_every_page() {
 /// `write_under`, the fixture writer, whose parents are of paths under a
 /// root it is given; this file's own `include_str!("../book-examples.md")`,
 /// which resolves beside `tests/` -- inside the crate; `.pop()` on what is
-/// not a path -- `body`, a `String`, in the fence extractor; `to_visit`, the
-/// walk's worklist; `out`, the renderer's line list; and in `reach.rs`
-/// ([`ALLOWED_IN_REACH`]) the two programs cargo runs, read from the
-/// variables cargo itself reads, a fence's text handed to the compiler as
-/// bytes, and an argument's bytes read back as bytes or as text -- none a
-/// path. Anything else that goes up, pops a path, reads a variable, or
-/// assembles bytes fails here, naming its line.
+/// not a path -- `body`, a `String`, in the fence extractor; `out`, the
+/// renderer's line list; and in `reach.rs` ([`ALLOWED_IN_REACH`]) the two
+/// programs cargo runs, read from the variables cargo itself reads, and an
+/// argument's bytes read back as bytes or as text -- none a path. Anything
+/// else that goes up, pops a path, reads a variable, or assembles bytes
+/// fails here, naming its line. So does **an allowance that answers no
+/// line**: two were left here after round 8 removed what they had allowed
+/// (a walk's worklist, a fence's text written as bytes), and an allowance
+/// that admits nothing today would admit whatever was added under it
+/// tomorrow, unseen.
 #[test]
 fn the_named_ways_up_appear_only_where_they_are_allowed() {
+    the_lint(
+        include_str!("book_examples_sync.rs"),
+        include_str!("guard/reach.rs"),
+        &[],
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+}
+
+/// An allowance that answers no line is refused. Shown with one that is in
+/// neither file, because the two real leftovers this rule was written for
+/// are gone, and a rule with nothing left to refuse needs a way to be seen.
+#[test]
+fn an_allowance_that_answers_no_line_is_refused() {
+    let err = the_lint(
+        include_str!("book_examples_sync.rs"),
+        include_str!("guard/reach.rs"),
+        &["no_such_line_is_in_either_file()"],
+    )
+    .expect_err("an allowance in neither file");
+    assert!(
+        err.contains("guard/reach.rs: allowance 4 answered no line -- a leftover"),
+        "{err}"
+    );
+}
+
+/// The lint over the two files' text. `extra` names further allowances for
+/// `reach.rs` -- none, in the test of record; one that matches no line, in the
+/// test of this rule itself.
+fn the_lint(this_file: &str, reach_file: &str, extra: &[&str]) -> Result<(), String> {
     /// Every form the lint names.
     const WAYS_UP: [&str; 13] = [
         ".parent()",
@@ -3349,10 +3381,9 @@ fn the_named_ways_up_appear_only_where_they_are_allowed() {
         "from_vec(",
     ];
     /// Lines in `guard/reach.rs` that carry a form and are not paths.
-    const ALLOWED_IN_REACH: [&str; 5] = [
+    const ALLOWED_IN_REACH: [&str; 4] = [
         "let cargo = std::env::var_os(\"CARGO\")",
         "let rustc = std::env::var_os(\"RUSTC\")",
-        ".write_all(attempt.source.as_bytes())",
         "OsString::from_vec(bytes.to_vec())",
         "String::from_utf8(bytes.to_vec())",
     ];
@@ -3402,12 +3433,18 @@ fn the_named_ways_up_appear_only_where_they_are_allowed() {
     }
 
     /// `.pop()` on a `String` or a `Vec`, by the receiver's name.
-    const NOT_A_PATH_POP: [&str; 3] = ["body.pop()", "to_visit.pop()", "out.pop()"];
-    const THIS: &str = "fn the_named_ways_up_appear_only_where_they_are_allowed() {";
+    const NOT_A_PATH_POP: [&str; 2] = ["body.pop()", "out.pop()"];
+    const THIS: &str = "fn the_lint(";
     const INSIDE_THE_CRATE: &str = "include_str!(\"../book-examples.md\")";
-    let this_file = include_str!("book_examples_sync.rs");
-    let reach_file = include_str!("guard/reach.rs");
     let mut seen = [0usize; 2];
+    // How many lines each allowance answered -- in this file: `repository`,
+    // `write_under`, the copy read from inside the crate, each receiver of
+    // `NOT_A_PATH_POP`, then this test; in `reach.rs`: each of
+    // `ALLOWED_IN_REACH`.
+    let mut answered = [
+        vec![0usize; 3 + NOT_A_PATH_POP.len() + 1],
+        vec![0usize; ALLOWED_IN_REACH.len() + extra.len()],
+    ];
     let files = [
         (this_file, "book_examples_sync.rs"),
         (reach_file, "guard/reach.rs"),
@@ -3435,35 +3472,55 @@ fn the_named_ways_up_appear_only_where_they_are_allowed() {
                 continue;
             }
             seen[index] += 1;
-            let allowed_here = if index == 0 {
-                within("fn repository() -> Self {", n)
-                    || within(
+            // The first allowance that answers this line, if one does.
+            let answer = if index == 0 {
+                let mut rules = vec![
+                    within("fn repository() -> Self {", n),
+                    within(
                         "fn write_under(root: &std::path::Path, rel: &str, contents: &str) {",
                         n,
-                    )
-                    || (line.contains(INSIDE_THE_CRATE) && !line.contains("const INSIDE_THE_CRATE"))
-                    || NOT_A_PATH_POP.iter().any(|pop| line.contains(pop))
-                    || within(THIS, n)
+                    ),
+                    line.contains(INSIDE_THE_CRATE) && !line.contains("const INSIDE_THE_CRATE"),
+                ];
+                rules.extend(NOT_A_PATH_POP.iter().map(|pop| line.contains(pop)));
+                rules.push(within(THIS, n));
+                rules.iter().position(|rule| *rule)
             } else {
                 ALLOWED_IN_REACH
                     .iter()
-                    .any(|allowed| line.contains(allowed))
+                    .copied()
+                    .chain(extra.iter().copied())
+                    .position(|allowed| line.contains(allowed))
             };
-            assert!(
-                allowed_here,
-                "{file}:{} goes up a directory, or locates the crate, or assembles bytes or \
-                 reads a variable, outside the allowed places: {}",
-                n + 1,
-                line.trim()
-            );
+            let Some(rule) = answer else {
+                return Err(format!(
+                    "{file}:{} goes up a directory, or locates the crate, or assembles bytes \
+                     or reads a variable, outside the allowed places: {}",
+                    n + 1,
+                    line.trim()
+                ));
+            };
+            answered[index][rule] += 1;
         }
     }
     // The lint must see something in each file, or it is not looking.
-    assert!(
-        seen[0] >= 3 && seen[1] >= 2,
-        "the scanner must see `repository`, `write_under` and itself here, and the two \
-         programs in reach.rs: {seen:?}"
-    );
+    if !(seen[0] >= 3 && seen[1] >= 2) {
+        return Err(format!(
+            "the scanner must see `repository`, `write_under` and itself here, and the two \
+             programs in reach.rs: {seen:?}"
+        ));
+    }
+    // Every allowance answers some line, or it is a leftover.
+    for (counts, (_, file)) in answered.iter().zip(files.iter()) {
+        for (rule, count) in counts.iter().enumerate() {
+            if *count == 0 {
+                return Err(format!(
+                    "{file}: allowance {rule} answered no line -- a leftover"
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The repository's `netlify.toml`, where [`GuardPaths`] locates it: `None`
