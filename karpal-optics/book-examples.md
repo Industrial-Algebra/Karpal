@@ -9,17 +9,20 @@ for granted: code can reach the crate without writing its name -- by assembling
 the identifier inside a macro, or by importing it from another file. No text
 rule sees through generated code, so the guard refuses the **tokens** through
 which it can be done, wherever it finds them: a metavariable expression
-(`$ { … }`), a macro invoked through a metavariable (`$m!(…)`, with a raw or
-non-ASCII name too), `include`, a module's `path =` attribute, and an
+(`$ { … }`), a macro invoked through a metavariable (`$m!(…)`, raw or not; a
+name with a non-ASCII character beside it is refused as unreadable),
+`include`, a module's `path =` attribute, and an
 out-of-line module (`mod x;`), which rustdoc resolves beside this file. Tokens
 cannot be split by whitespace or comments, so no spelling escapes. What a
 fence uses none of those to obtain, it obtains through a `use` or
 `extern crate` path, which names what it reaches, or through a dependency.
 Of the dependencies, what is **checked** is that every crate a doctest here
 can name without naming this one is a workspace crate that is not a
-proc-macro crate and whose sources do not mention this one; what is
-**assumed** is the same of the two registry dev-dependencies, `proptest` and
-`pulldown-cmark`. This is a convention on the books, enforced where it can be,
+proc-macro crate and whose sources neither mention this one nor hold a macro
+expansion or metavariable expression (`${`, `$$`) that could assemble its
+name; what is **assumed** is the same of the three registry dev-dependency
+packages, `proptest`, `pulldown-cmark` and `toml`. This is a convention on the
+books, enforced where it can be,
 not a parser of Rust.
 
 The guard
