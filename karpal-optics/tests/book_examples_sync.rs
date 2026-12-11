@@ -3409,25 +3409,36 @@ fn dependency_closure(
     /// The three dependency tables cargo reads, by the kind a doctest sees.
     const KINDS: [&str; 3] = ["dependencies", "dev-dependencies", "build-dependencies"];
 
-    /// Is this a proc-macro crate? Cargo honours `proc-macro` (or
-    /// `proc_macro`) as a key of the `[lib]` table with the value `true` --
+    /// Is this a proc-macro crate? Cargo makes it one two ways: a `proc-macro`
+    /// (or `proc_macro`) key of the `[lib]` table with the value `true` --
     /// however the key and the table are spelled or quoted, and as a dotted
-    /// key at the root, which is the same table. Read from the parsed
-    /// manifest, so every spelling is one. (Round 7, R7-4: `'proc-macro' =
-    /// true` and `['lib'] proc-macro = true` compiled as proc-macro crates
-    /// and walked past a reader that knew two spellings. All six spellings
-    /// in the fixture below were then compiled as proc-macro crates, a
-    /// dependent invoking each macro; `proc-macro = false` compiled to an
-    /// ordinary library and the same invocation failed.)
+    /// key at the root, which is the same table; or `proc-macro` listed in the
+    /// target's `crate-type` (`crate_type` before the 2024 edition), the form
+    /// cargo warns about and honours all the same. Read from the parsed
+    /// manifest. (Round 7, R7-4: `'proc-macro' = true` and `['lib']
+    /// proc-macro = true` compiled as proc-macro crates and walked past a
+    /// reader that knew two spellings. Every spelling in the fixture below
+    /// was then compiled as a proc-macro crate, a dependent invoking each
+    /// macro -- `crate-type` included, found while the next contract was
+    /// being written: a proc-macro crate is ordinary Rust and can assemble a
+    /// name at run time, so it is refused by what it *is*, whatever its
+    /// source says. `proc-macro = false` compiled to an ordinary library and
+    /// the same invocation failed.)
     fn declares_proc_macro(manifest: &toml::Table) -> bool {
-        manifest
-            .get("lib")
-            .and_then(toml::Value::as_table)
-            .is_some_and(|lib| {
-                ["proc-macro", "proc_macro"]
-                    .iter()
-                    .any(|key| lib.get(*key) == Some(&toml::Value::Boolean(true)))
-            })
+        let Some(lib) = manifest.get("lib").and_then(toml::Value::as_table) else {
+            return false;
+        };
+        let by_key = ["proc-macro", "proc_macro"]
+            .iter()
+            .any(|key| lib.get(*key) == Some(&toml::Value::Boolean(true)));
+        let by_crate_type = ["crate-type", "crate_type"].iter().any(|key| {
+            matches!(
+                lib.get(*key),
+                Some(toml::Value::Array(types))
+                    if types.iter().any(|t| t.as_str() == Some("proc-macro"))
+            )
+        });
+        by_key || by_crate_type
     }
 
     fn unreadable(dir: &Path, what: &str, detail: &str) -> String {
@@ -3719,6 +3730,18 @@ fn the_dependency_walk_refuses_what_it_cannot_check() {
             after_package("['lib']\nproc-macro = true\n"),
         ),
         ("dotted-at-root", format!("lib.proc-macro = true\n{DEP}")),
+        (
+            "by-crate-type",
+            after_package("[lib]\ncrate-type = [\"proc-macro\"]\n"),
+        ),
+        (
+            "by-crate-type-underscore",
+            after_package("[lib]\ncrate_type = [\"proc-macro\"]\n"),
+        ),
+        (
+            "by-crate-type-among-others",
+            after_package("[lib]\ncrate-type = [\"lib\", \"proc-macro\"]\n"),
+        ),
     ] {
         let root = tree(
             &mut roots,
@@ -3742,6 +3765,14 @@ fn the_dependency_walk_refuses_what_it_cannot_check() {
         (
             "dotted-inside-package",
             after_package("lib.proc-macro = true\n"),
+        ),
+        (
+            "ordinary-crate-types",
+            after_package("[lib]\ncrate-type = [\"lib\", \"rlib\"]\n"),
+        ),
+        (
+            "crate-type-not-a-list",
+            after_package("[lib]\ncrate-type = \"proc-macro\"\n"),
         ),
     ] {
         let root = tree(
