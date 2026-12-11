@@ -511,19 +511,46 @@ fn without_strings_and_comments(text: &str) -> Result<String, String> {
 /// `name.workspace = …` or `{ workspace = true }`? `cargo package` resolves
 /// every such key, and writes values out in full. `Err` when the text cannot
 /// be walked to its end.
+///
+/// Read per table. A `metadata` table is free-form -- `cargo package` writes
+/// it out untouched -- so a key called `workspace` in one is a value someone
+/// chose, not an inheritance; and a `workspace` table belongs to a workspace
+/// root, which is not a package. (Round 7's own finding, on a real package
+/// that carried `[package.metadata.karpal] workspace = "…"`: the round-6
+/// reading refused it as "not a package".)
 fn inherits_from_a_workspace(manifest: &str) -> Result<bool, String> {
     let text = without_strings_and_comments(manifest)?;
-    let mut from = 0;
-    while let Some(i) = text[from..].find("workspace") {
-        let at = from + i;
-        let end = at + "workspace".len();
-        from = end;
-        if stands_alone(&text, at, "workspace") && text[skip_trivia(&text, end)..].starts_with('=')
-        {
-            return Ok(true);
+    let mut table = String::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.starts_with('[') {
+            table = line.trim_matches(|c| c == '[' || c == ']').to_string();
+            continue;
+        }
+        if is_free_form_table(&table) {
+            continue;
+        }
+        let mut from = 0;
+        while let Some(i) = line[from..].find("workspace") {
+            let at = from + i;
+            let end = at + "workspace".len();
+            from = end;
+            if stands_alone(line, at, "workspace")
+                && line[skip_trivia(line, end)..].starts_with('=')
+            {
+                return Ok(true);
+            }
         }
     }
     Ok(false)
+}
+
+/// A table in which a key called `workspace` is not an inheritance: any
+/// `metadata` table, at any depth, and a workspace root's own tables.
+fn is_free_form_table(header: &str) -> bool {
+    header == "workspace"
+        || header.starts_with("workspace.")
+        || header.split('.').any(|segment| segment == "metadata")
 }
 
 /// Make the fabricated crate in `crate_rel` a package, as `cargo package`
@@ -2997,6 +3024,33 @@ f = 1
             .expect("closes every string")
     );
     assert!(inherits_from_a_workspace("version.workspace=true").expect("closes every string"));
+    // Per table: under `metadata`, a key called `workspace` is a value.
+    for not_inheriting in [
+        "[package.metadata.karpal]\nworkspace = \"a note\"\n",
+        "[package.metadata]\nworkspace = true\n",
+        "[package.metadata.karpal]\nfoo.workspace = \"a note\"\n",
+        "[dependencies.foo.metadata]\nworkspace = \"x\"\n",
+        // A workspace root's own tables are not a package's.
+        "[workspace.foo]\nworkspace = 1\n",
+        // A key that merely contains the word.
+        "[package]\nmy_workspace = true\nworkspaces = 1\n",
+    ] {
+        assert!(
+            !inherits_from_a_workspace(not_inheriting).expect("closes every string"),
+            "{not_inheriting:?}"
+        );
+    }
+    for inheriting in [
+        "[dependencies.foo]\nworkspace = true\n",
+        "[package]\nname.workspace = true\n",
+        "[package.metadata.karpal]\nworkspace = \"a note\"\n[dependencies]\nkarpal-core = { workspace = true }\n",
+        "[target.'cfg(unix)'.dev-dependencies]\nkarpal-core.workspace = true\n",
+    ] {
+        assert!(
+            inherits_from_a_workspace(inheriting).expect("closes every string"),
+            "{inheriting:?}"
+        );
+    }
 
     // And through the real question: both files are read from disk.
     let root = scratch_dir("workspace-in-a-value");
@@ -3253,6 +3307,35 @@ fn dependency_closure(
 ) -> Result<DependencyClosure, String> {
     use std::collections::BTreeSet;
     use std::path::{Path, PathBuf};
+    /// Is this a proc-macro crate? Cargo honours `proc-macro` (or
+    /// `proc_macro`) as a key of the `[lib]` table, whatever its spacing or
+    /// quoting. Read as that key with the value `true` -- not as a fixed
+    /// spelling of the line, which `proc_macro=true` would walk past.
+    fn declares_proc_macro(raw: &str, blanked: &str) -> bool {
+        let mut table = String::new();
+        raw.lines()
+            .zip(blanked.lines())
+            .filter_map(|(raw, blank)| {
+                let line = blank.trim();
+                if line.starts_with('[') {
+                    table = line.trim_matches(|c| c == '[' || c == ']').to_string();
+                    return None;
+                }
+                if table != "lib" {
+                    return None;
+                }
+                // The key from the raw line -- it may be quoted -- and the
+                // value from the blanked one, so that the string `"true"` is
+                // not the boolean.
+                let key = raw.split_once('=')?.0;
+                let value = blank.split_once('=')?.1;
+                Some(
+                    ["proc-macro", "proc_macro"].contains(&key.trim().trim_matches('"'))
+                        && value.trim_start().starts_with("true"),
+                )
+            })
+            .any(|declared| declared)
+    }
 
     /// The dependencies a manifest declares, as
     /// `(section, name, package, dir)` -- `dir` the directory a path
@@ -3422,7 +3505,9 @@ fn dependency_closure(
         }
         let manifest = std::fs::read_to_string(dir.join("Cargo.toml"))
             .map_err(|e| format!("{}: {e}", dir.display()))?;
-        if manifest.contains("proc-macro = true") || manifest.contains("proc_macro = true") {
+        let blanked = without_strings_and_comments(&manifest)
+            .map_err(|e| format!("{} cannot be read as TOML text: {e}", dir.display()))?;
+        if declares_proc_macro(&manifest, &blanked) {
             return Err(format!(
                 "{} is a proc-macro crate: it can emit any token into a doctest, and the token \
                  boundary does not cover it",
@@ -3800,6 +3885,81 @@ fn the_dependency_walk_refuses_what_it_cannot_check() {
         );
     }
 
+    // A proc-macro crate, in the spellings a fixed-substring reading walks
+    // past -- no spaces, an underscore, a quoted key -- and the mirror: the
+    // same words outside `[lib]` do not make a proc-macro crate.
+    for (tag, extra, refused) in [
+        (
+            "dep-closure-proc-macro-tight",
+            "[lib]\nproc_macro=true\n",
+            true,
+        ),
+        (
+            "dep-closure-proc-macro-quoted",
+            "[lib]\n\"proc-macro\" = true\n",
+            true,
+        ),
+        (
+            "dep-closure-proc-macro-spaced",
+            "[lib]\nproc-macro   =   true\n",
+            true,
+        ),
+        (
+            "dep-closure-proc-macro-false",
+            "[lib]\nproc-macro = false\n",
+            false,
+        ),
+        (
+            "dep-closure-proc-macro-outside-lib",
+            "[package.metadata]\nproc-macro = \"true\"\n",
+            false,
+        ),
+        // Under `[lib]`, the string `"true"` is not the boolean.
+        (
+            "dep-closure-proc-macro-string",
+            "[lib]\nproc-macro = \"true\"\n",
+            false,
+        ),
+        // The boolean outside `[lib]` does not make a proc-macro crate.
+        (
+            "dep-closure-proc-macro-boolean-outside-lib",
+            "[package.metadata]\nproc-macro = true\n",
+            false,
+        ),
+    ] {
+        let root = tree(
+            &mut roots,
+            tag,
+            CRATE,
+            &format!("{DEP}\n{extra}"),
+            "pub fn f() {}\n",
+        );
+        let outcome = dependency_closure(&root.join(CRATE_DIR), &root);
+        if refused {
+            let err = outcome.expect_err("a proc-macro crate, however spelled");
+            assert!(err.contains("is a proc-macro crate"), "{tag}: {err}");
+        } else {
+            let closure = outcome.unwrap_or_else(|e| panic!("{tag}: not a proc-macro crate: {e}"));
+            assert_eq!(crate_names(&closure), vec!["karpal-core"], "{tag}");
+        }
+    }
+
+    // A genuine package may carry a key called `workspace` under a
+    // `metadata` table: `cargo package` writes it out untouched.
+    let root = scratch_dir("package-with-metadata-workspace");
+    package_crate(&root, "karpal-optics");
+    write_under(
+        &root,
+        &crate_file("Cargo.toml"),
+        &format!("{PACKAGED_MANIFEST}\n[package.metadata.karpal]\nworkspace = \"a note\"\n"),
+    );
+    write_under(&root, &crate_file("README.md"), "No examples.\n");
+    write_under(&root, &crate_file("book-examples.md"), "No examples.\n");
+    let paths = paths_under(&root);
+    assert!(paths.is_package, "a metadata key is not an inheritance");
+    let outcome = check(&paths).expect("a package with a metadata key is a package");
+    assert_eq!(outcome.notice, Some(NO_BOOKS_SKIP));
+    assert_eq!(outcome.pages.len(), 1, "only the crate README is compared");
     for root in roots {
         let _ = std::fs::remove_dir_all(root);
     }
