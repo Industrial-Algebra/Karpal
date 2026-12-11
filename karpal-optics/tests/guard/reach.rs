@@ -802,16 +802,94 @@ fn compiles_in(
         .map(|(third, why3)| (third, if why3.is_empty() { why } else { why3 }))
 }
 
-/// Does `shown` end with a tail expression (not a `;`-terminated statement),
-/// ignoring trailing blank lines and `//` line comments? Rustdoc only infers a
-/// `Result<(), _>` return type for `main` when the body ends with an expression.
+/// Does `shown` end with a rustdoc-inferred `Ok(...)` tail expression?
+///
+/// Strips `//` and `/* ... */` comments (respecting string literals), then
+/// checks that the remaining text ends with `)` (not `;` or `}`) and that
+/// the final expression invokes `Ok` (`Ok(`, `Ok::<`, `::Ok(`, `::Ok::<`).
 fn has_tail_expression(shown: &str) -> bool {
-    shown
-        .lines()
-        .rev()
+    let stripped = strip_comments(shown);
+    let trimmed = stripped.trim_end();
+    if !trimmed.ends_with(')') {
+        return false;
+    }
+    let last_stmt = trimmed
+        .rsplit([';', '\n'])
         .map(str::trim)
-        .find(|line| !line.is_empty() && !line.starts_with("//"))
-        .is_some_and(|line| !line.ends_with(';'))
+        .find(|s| !s.is_empty())
+        .unwrap_or("");
+    let expr = last_stmt
+        .strip_prefix("return")
+        .filter(|rest| rest.starts_with(char::is_whitespace))
+        .map_or(last_stmt, str::trim_start);
+    if expr.starts_with('{') {
+        return false;
+    }
+    // Check that the leading path ends with `Ok` followed by `(` or `::<`.
+    let head = expr
+        .split_once('(')
+        .map_or(expr, |(before, _)| before)
+        .split_once("::<")
+        .map_or_else(
+            || expr.split_once('(').map_or("", |(b, _)| b),
+            |(before, _)| before,
+        )
+        .trim();
+    head == "Ok" || head.ends_with("::Ok")
+}
+
+/// Remove `//` line comments and nested `/* ... */` block comments from Rust
+/// source, preserving string literals.
+fn strip_comments(src: &str) -> String {
+    let bytes = src.as_bytes();
+    let mut out = String::with_capacity(src.len());
+    let mut i = 0;
+    let mut in_string = false;
+    let mut escaped = false;
+    while i < bytes.len() {
+        if in_string {
+            let ch = src[i..].chars().next().unwrap();
+            out.push(ch);
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_string = false;
+            }
+            i += ch.len_utf8();
+            continue;
+        }
+        if bytes[i] == b'"' {
+            in_string = true;
+            out.push('"');
+            i += 1;
+        } else if bytes[i..].starts_with(b"//") {
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+        } else if bytes[i..].starts_with(b"/*") {
+            let mut depth = 1usize;
+            i += 2;
+            while i < bytes.len() && depth > 0 {
+                if bytes[i..].starts_with(b"/*") {
+                    depth += 1;
+                    i += 2;
+                } else if bytes[i..].starts_with(b"*/") {
+                    depth -= 1;
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+            out.push(' ');
+        } else {
+            let ch = src[i..].chars().next().unwrap();
+            out.push(ch);
+            i += ch.len_utf8();
+        }
+    }
+    out
 }
 
 /// The text rustdoc compiles for a fence: a line whose first non-whitespace

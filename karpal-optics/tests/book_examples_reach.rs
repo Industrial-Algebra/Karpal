@@ -758,6 +758,31 @@ fn a_fence_returning_result_with_question_mark_compiles_as_rustdoc_does() {
             .unwrap()
             .is_some()
     );
+    for rejected in [
+        "let _x: i32 = \"7\".parse()?;\nreturn Ok::<(), std::num::ParseIntError>(()); // done\n",
+        "let _x: i32 = \"7\".parse()?;\nreturn Ok::<(), std::num::ParseIntError>(());\n/* done */\n",
+        "let _x: i32 = \"7\".parse()?;\n{ Ok::<(), std::num::ParseIntError>(()) }\n",
+        "let _x: i32 = \"7\".parse()?;\nErr::<(), std::num::ParseIntError>(\"x\".parse::<i32>().unwrap_err())\n",
+    ] {
+        assert!(
+            environment()
+                .stands_alone("rust", rejected)
+                .unwrap()
+                .is_some(),
+            "expected rejection for:\n{rejected}"
+        );
+    }
+    for accepted in [
+        "let _x: i32 = \"7\".parse()?;\nOk::<(), std::num::ParseIntError>(()) // done\n",
+        "let _x: i32 = \"7\".parse()?;\nOk::<(), std::num::ParseIntError>(()) /* done */\n",
+        "let _x: i32 = \"7\".parse()?;\nreturn Ok::<(), std::num::ParseIntError>(())\n",
+    ] {
+        assert_eq!(
+            environment().stands_alone("rust", accepted).unwrap(),
+            None,
+            "expected acceptance for:\n{accepted}"
+        );
+    }
 }
 
 #[cfg(unix)]
