@@ -18,9 +18,11 @@ fence uses none of those to obtain, it obtains through a `use` or
 `extern crate` path, which names what it reaches, or through a dependency.
 Of the dependencies, what is **checked** is that every crate a doctest here
 can name without naming this one is a workspace crate that is not a
-proc-macro crate and whose sources neither mention this one nor hold a macro
-expansion or metavariable expression (`${`, `$$`) that could assemble its
-name; what is **assumed** is the same of the three registry dev-dependency
+proc-macro crate and whose sources -- read where each crate's manifest says
+its library is -- neither mention this one, nor hold a macro expansion or
+metavariable expression (`${`, `$$`) that could assemble its name, nor pull
+text from a file the guard does not read (`include!`, a path attribute);
+what is **assumed** is the same of the three registry dev-dependency
 packages, `proptest`, `pulldown-cmark` and `toml`. This is a convention on the
 books, enforced where it can be,
 not a parser of Rust.

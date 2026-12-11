@@ -625,18 +625,25 @@ fn is_optics_example(body: &str) -> bool {
 ///    dependency re-exports, or what a dependency's macro expands to.
 /// 2. *Checked by [`dependencies_do_not_reexport_this_crate`].* Every crate a
 ///    fence can name without naming this one -- this crate's dependencies,
-///    and theirs -- is a workspace crate; none is a proc-macro crate; none's
-///    source mentions this crate; and none's source contains a metavariable
-///    expression or an expansion (`${`, `$$`), from which a macro of theirs
-///    could assemble the name where it expands. So a `macro_rules!` body in
-///    them is fixed text that does not name this crate and cannot compute it.
-///    (Round 7, R7-6: the last clause used to be inferred from "does not
-///    mention" -- and a dependency's macro holding `${concat(karpal_, optics)}`
-///    reached this crate from a source that did not contain the name. It is
-///    checked now, in [`check_dependency_sources`]: one function of two
-///    directories, through which the real tree and every fabricated tree
-///    alike go. Round 7, R7-7: the filter over the dependency sources lived
-///    only in the test over the real tree; disabled, nothing noticed.)
+///    and theirs -- is a workspace crate, not a proc-macro crate (by its
+///    `[lib]` key or by `crate-type`), whose sources, **read where each
+///    crate's manifest says its library is**, neither mention this crate nor
+///    hold a metavariable expression or an expansion (`${`, `$$`) from which
+///    a macro of theirs could assemble the name where it expands, nor pull
+///    text from a file the walk does not read -- `include!`, a `#[path = …]`
+///    module. So a `macro_rules!` body in them is fixed text that does not
+///    name this crate and cannot compute it. (Round 7, R7-6: the clause about
+///    assembling used to be inferred from "does not mention" -- and a
+///    dependency's macro holding `${concat(karpal_, optics)}` reached this
+///    crate from a source that did not contain the name. Own findings before
+///    round 8: a crate made a proc-macro crate by `crate-type` was walked as
+///    an ordinary one; `include!("../secret.rs")` carried a macro naming this
+///    crate into a dependency from a file the walk never opened, and every
+///    crate was read under `src/` whatever its manifest said.) It is checked
+///    in [`check_dependency_sources`]: one function of two directories,
+///    through which the real tree and every fabricated tree alike go. (Round
+///    7, R7-7: the filter over the dependency sources lived only in the test
+///    over the real tree; disabled, nothing noticed.)
 /// 3. *Assumed, not checked.* Three registry packages are available to
 ///    doctests as dev-dependencies -- `proptest`, `pulldown-cmark` (under two
 ///    names, one per version) and `toml` -- four dependencies in all. This
@@ -3305,10 +3312,12 @@ type DeclaredDependency = (String, String, String, Option<std::path::PathBuf>);
 const ASSUMED_REGISTRY_DEV_DEPENDENCIES: [&str; 3] = ["proptest", "pulldown-cmark", "toml"];
 
 /// What the walk found: the workspace crates in the closure (by directory),
-/// and the registry dev-dependencies as `(name, package)`.
+/// where each one's sources are (its library's directory, as its manifest
+/// says), and the registry dev-dependencies as `(name, package)`.
 #[derive(Debug)]
 struct DependencyClosure {
     workspace: std::collections::BTreeSet<std::path::PathBuf>,
+    source_roots: std::collections::BTreeMap<std::path::PathBuf, std::path::PathBuf>,
     registry: Vec<(String, String)>,
 }
 
@@ -3335,11 +3344,62 @@ fn can_assemble_a_name(text: &str) -> bool {
     text.contains("${") || text.contains("$$")
 }
 
+/// Does this source invoke `include` -- the word, then trivia, then `!`?
+/// `include!` makes a file say what another file says, and the other file is
+/// wherever the path leads. (Round 7, own finding: `include!("../secret.rs")`
+/// in a dependency's `src/lib.rs` pulled in a macro naming this crate from a
+/// file the walk never opened; the guard reported "none naming this crate",
+/// and a doctest calling that macro compiled.) `include_str!` and
+/// `include_bytes!` make strings and bytes, not items, and prose that happens
+/// to say "include" does not put a `!` after it.
+fn includes_another_file(text: &str) -> bool {
+    token_then(text, "include", "!", true)
+}
+
+/// Does this source carry a path attribute -- `#[`, then trivia, then `path`
+/// as a word? `#[path = "…"] mod x;` reads its module from wherever the path
+/// leads. (rustc rejects `# [path`; the contiguous form is the one that
+/// compiles.) An ordinary `path = …` assignment is not refused.
+fn has_a_path_attribute(text: &str) -> bool {
+    let mut from = 0;
+    while let Some(i) = text[from..].find("#[") {
+        let at = from + i + "#[".len();
+        from = at;
+        let path_at = skip_trivia(text, at);
+        if stands_alone(text, path_at, "path") && text[path_at..].starts_with("path") {
+            return true;
+        }
+    }
+    false
+}
+
+/// What a dependency's source carries that this guard cannot read past, by
+/// name: it mentions this crate; it can assemble the name; it includes
+/// another file; it declares a module path.
+fn source_offences(text: &str) -> Vec<&'static str> {
+    let mut offences = Vec::new();
+    if text.contains("karpal_optics") {
+        offences.push("names this crate");
+    }
+    if can_assemble_a_name(text) {
+        offences.push("can assemble its name");
+    }
+    if includes_another_file(text) {
+        offences.push("includes another file");
+    }
+    if has_a_path_attribute(text) {
+        offences.push("declares a module path");
+    }
+    offences
+}
+
 /// Fact 2 as one function of two directories, so that the real tree and a
 /// fabricated one go through the same code. `Err` names the reason for every
-/// refusal: a manifest that cannot be read, a proc-macro crate or an
-/// unchecked dependency in the closure, a source that names this crate or can
-/// assemble its name, a registry dev-dependency the assumption does not name.
+/// refusal: a manifest that cannot be read, a library this walk cannot
+/// locate or may not read, a proc-macro crate or an unchecked dependency in
+/// the closure, a source that names this crate, can assemble its name,
+/// includes another file or declares a module path, a registry
+/// dev-dependency the assumption does not name.
 fn check_dependency_sources(
     crate_dir: &std::path::Path,
     root: &std::path::Path,
@@ -3348,15 +3408,19 @@ fn check_dependency_sources(
     let sources = read_closure_sources(&closure, crate_dir)?;
     let culprits: Vec<String> = sources
         .iter()
-        .filter(|(_, text)| text.contains("karpal_optics") || can_assemble_a_name(text))
-        .map(|(file, _)| file.display().to_string())
+        .filter_map(|(file, text)| {
+            let offences = source_offences(text);
+            (!offences.is_empty()).then(|| format!("{} ({})", file.display(), offences.join(", ")))
+        })
         .collect();
     if !culprits.is_empty() {
         return Err(format!(
-            "a dependency's source names this crate or can assemble its name: {} -- a \
-             dependency of this crate must not re-export it or emit its name; the token \
-             boundary in this guard rests on that",
-            culprits.join(", ")
+            "a dependency's source cannot be read as what it says: {} -- it names this \
+             crate, can assemble its name, or pulls text from a file this walk does not \
+             read (`include!`, a path attribute); a dependency of this crate must not \
+             re-export it or emit its name, and the token boundary in this guard rests \
+             on that",
+            culprits.join("; ")
         ));
     }
     let unnamed = unnamed_registry_dev_dependencies(&closure);
@@ -3403,8 +3467,51 @@ fn dependency_closure(
     crate_dir: &std::path::Path,
     root: &std::path::Path,
 ) -> Result<DependencyClosure, String> {
-    use std::collections::BTreeSet;
+    use std::collections::{BTreeMap, BTreeSet};
     use std::path::{Path, PathBuf};
+
+    /// Where this crate's sources are: the directory of its library target --
+    /// `[lib] path`, or `src/` when the manifest does not say. The directory
+    /// is the declared path without its last component, joined onto the crate
+    /// -- never a step up from anywhere -- and it must exist and lie inside
+    /// the crate's own directory once both are resolved; a library outside it
+    /// is refused, its files being not this walk's to read. (Round 7, own
+    /// finding: every crate was read under `src/` whatever its manifest said.
+    /// The scanner below made this function what it is: its first draft went
+    /// up with `.parent()`.)
+    fn source_root(dir: &Path, manifest: &toml::Table) -> Result<PathBuf, String> {
+        let declared = manifest
+            .get("lib")
+            .and_then(|lib| lib.get("path"))
+            .map(|value| match value {
+                toml::Value::String(rel) => Ok(rel.as_str()),
+                other => Err(format!(
+                    "{}: [lib] names its path as {other:?}, not a string",
+                    dir.display()
+                )),
+            })
+            .transpose()?;
+        let Some(rel) = declared else {
+            return Ok(dir.join("src"));
+        };
+        let root = match rel.rsplit_once('/') {
+            Some((head, _)) => dir.join(head),
+            None => dir.to_path_buf(),
+        };
+        let locate = |path: &Path| {
+            path.canonicalize()
+                .map_err(|e| format!("{} cannot be located ({e})", path.display()))
+        };
+        let (root, inside) = (locate(&root)?, locate(dir)?);
+        if root.strip_prefix(&inside).is_err() {
+            return Err(format!(
+                "{}: its library is at {rel:?}, outside the crate's own directory -- sources \
+                 there are not read by this walk",
+                dir.display()
+            ));
+        }
+        Ok(root)
+    }
 
     /// The three dependency tables cargo reads, by the kind a doctest sees.
     const KINDS: [&str; 3] = ["dependencies", "dev-dependencies", "build-dependencies"];
@@ -3562,6 +3669,7 @@ fn dependency_closure(
     let mut seen: BTreeSet<PathBuf> = BTreeSet::new();
     let mut closure = DependencyClosure {
         workspace: BTreeSet::new(),
+        source_roots: BTreeMap::new(),
         registry: Vec::new(),
     };
     while let Some((dir, is_the_crate)) = to_visit.pop() {
@@ -3577,6 +3685,9 @@ fn dependency_closure(
                 dir.display()
             ));
         }
+        closure
+            .source_roots
+            .insert(dir.clone(), source_root(&dir, &manifest)?);
         for (kind, name, package, path) in dependencies(&dir, &manifest)? {
             // Doctests see a crate's normal and dev dependencies, and a
             // dependency's normal dependencies. Never a build dependency, and
@@ -3621,8 +3732,9 @@ fn crate_names(closure: &DependencyClosure) -> Vec<String> {
         .collect()
 }
 
-/// The closure's `.rs` files under `src/`, excluding the crate under test
-/// (which names itself), with every file read: `(files, contents)`.
+/// The closure's `.rs` files, each crate under the directory its manifest
+/// says its library is in, excluding the crate under test (which names
+/// itself), with every file read: `(files, contents)`.
 fn read_closure_sources(
     closure: &DependencyClosure,
     crate_dir: &std::path::Path,
@@ -3632,7 +3744,13 @@ fn read_closure_sources(
         if dir == crate_dir || dir.canonicalize().ok() == crate_dir.canonicalize().ok() {
             continue;
         }
-        let (files, errors) = files_under(&dir.join("src"), "rs");
+        let sources = closure.source_roots.get(dir).ok_or_else(|| {
+            format!(
+                "{} is in the closure but where its sources are was not recorded",
+                dir.display()
+            )
+        })?;
+        let (files, errors) = files_under(sources, "rs");
         if !errors.is_empty() {
             return Err(errors.join("\n"));
         }
@@ -4015,8 +4133,8 @@ fn the_dependency_walk_refuses_what_it_cannot_check() {
     let err = check_dependency_sources(&root.join(CRATE_DIR), &root)
         .expect_err("a source names this crate");
     assert!(
-        err.contains("names this crate or can assemble its name")
-            && err.contains("karpal-core/src/lib.rs"),
+        err.contains("cannot be read as what it says")
+            && err.contains("karpal-core/src/lib.rs (names this crate)"),
         "{err}"
     );
 
@@ -4051,7 +4169,10 @@ fn the_dependency_walk_refuses_what_it_cannot_check() {
         );
         let err = check_dependency_sources(&root.join(CRATE_DIR), &root)
             .expect_err("a source can assemble the name");
-        assert!(err.contains("can assemble its name"), "{tag}: {err}");
+        assert!(
+            err.contains("karpal-core/src/lib.rs (can assemble its name)"),
+            "{tag}: {err}"
+        );
     }
     // And a clean tree passes the whole check.
     let root = tree(
@@ -4088,6 +4209,139 @@ fn the_dependency_walk_refuses_what_it_cannot_check() {
         report.registry,
         vec![("renamed".to_string(), "pulldown-cmark".to_string())]
     );
+
+    // A dependency's source is not only what is under `src/`: a file can be
+    // pulled in, and the library can be somewhere else. (Round 7, own
+    // finding, before round 8: `include!("../secret.rs")` carried a macro
+    // naming this crate into a dependency from a file the walk never opened,
+    // the guard reported "none naming this crate", and a doctest calling that
+    // macro compiled.) Each is refused by name, through the whole check.
+    for (tag, source, offence) in [
+        (
+            "dep-source-include",
+            "include!(\"../secret.rs\");\npub fn f() {}\n",
+            "includes another file",
+        ),
+        (
+            "dep-source-path-attribute",
+            "#[path = \"../../elsewhere.rs\"]\nmod x;\npub fn f() {}\n",
+            "declares a module path",
+        ),
+    ] {
+        let root = tree(&mut roots, tag, CRATE, DEP, source);
+        let err = check_dependency_sources(&root.join(CRATE_DIR), &root)
+            .expect_err("a source that says what another file says");
+        assert!(
+            err.contains(&format!("karpal-core/src/lib.rs ({offence})")),
+            "{tag}: {err}"
+        );
+    }
+    // And what is not: `include_str!` makes a string; prose that says
+    // "include" puts no `!` after it; a variable called `path`; an attribute
+    // that merely begins with `path`; a module by name, with no path
+    // attribute.
+    let root = tree(
+        &mut roots,
+        "dep-source-ordinary",
+        CRATE,
+        DEP,
+        "/// Instances include identity.\nconst X: &str = include_str!(\"x.md\");\nfn f(path: i32) { let \
+         path = path; }\n#[pathological]\nstruct T;\n#[cfg(test)]\nmod tests;\n",
+    );
+    let report =
+        check_dependency_sources(&root.join(CRATE_DIR), &root).expect("ordinary source text");
+    assert_eq!(report.files, 1, "the dependency's `src/lib.rs`");
+
+    // The library where its manifest says: read there, and nowhere above the
+    // crate's own directory.
+    let mut custom = |tag: &str, lib: &str, files: &[(&str, &str)]| {
+        let root = scratch_dir(tag);
+        write_under(&root, &crate_file("Cargo.toml"), CRATE);
+        write_under(&root, "karpal-core/Cargo.toml", &format!("{DEP}\n{lib}"));
+        for (rel, text) in files {
+            write_under(&root, &format!("karpal-core/{rel}"), text);
+        }
+        roots.push(root.clone());
+        root
+    };
+    // At the crate's root: every `.rs` file there is read.
+    let root = custom(
+        "dep-source-lib-at-root",
+        "[lib]\npath = \"lib.rs\"\n",
+        &[
+            ("lib.rs", "pub fn f() {}\n"),
+            ("support.rs", "pub fn g() {}\n"),
+        ],
+    );
+    let report = check_dependency_sources(&root.join(CRATE_DIR), &root)
+        .expect("a library at the crate's root is read where it is");
+    assert_eq!(report.workspace, vec!["karpal-core"]);
+    assert_eq!(report.files, 2, "lib.rs and support.rs");
+    let root = custom(
+        "dep-source-lib-at-root-naming",
+        "[lib]\npath = \"lib.rs\"\n",
+        &[
+            ("lib.rs", "pub fn f() {}\n"),
+            ("support.rs", "// karpal_optics\n"),
+        ],
+    );
+    let err = check_dependency_sources(&root.join(CRATE_DIR), &root)
+        .expect_err("a file beside the library names this crate");
+    assert!(
+        err.contains("karpal-core/support.rs (names this crate)"),
+        "{err}"
+    );
+    // In a directory of its own, neither the crate's root nor `src/`.
+    let root = custom(
+        "dep-source-lib-in-subdir",
+        "[lib]\npath = \"lib/core.rs\"\n",
+        &[
+            ("lib/core.rs", "pub fn f() {}\n"),
+            ("lib/extra.rs", "// karpal_optics\n"),
+        ],
+    );
+    let err = check_dependency_sources(&root.join(CRATE_DIR), &root)
+        .expect_err("a file beside a library in its own directory names this crate");
+    assert!(
+        err.contains("karpal-core/lib/extra.rs (names this crate)"),
+        "{err}"
+    );
+
+    // Above the crate: refused -- with the library really there, beside the
+    // crate, so that it is the location and not a missing directory that
+    // refuses it. Not a string: refused. Not there: refused.
+    let outside = custom(
+        "dep-source-lib-outside",
+        "[lib]\npath = \"../shared/lib.rs\"\n",
+        &[("src/lib.rs", "pub fn f() {}\n")],
+    );
+    write_under(&outside, "shared/lib.rs", "pub fn f() {}\n");
+    let err = dependency_closure(&outside.join(CRATE_DIR), &outside)
+        .expect_err("a library above the crate's directory");
+    assert!(err.contains("outside the crate's own directory"), "{err}");
+    for (tag, lib, expected) in [
+        (
+            "dep-source-lib-not-a-string",
+            "[lib]\npath = 1\n",
+            "names its path as",
+        ),
+        (
+            "dep-source-lib-nowhere",
+            "[lib]\npath = \"nowhere/lib.rs\"\n",
+            "cannot be located",
+        ),
+    ] {
+        let root = custom(tag, lib, &[("src/lib.rs", "pub fn f() {}\n")]);
+        let err = dependency_closure(&root.join(CRATE_DIR), &root)
+            .expect_err("a library this walk cannot read");
+        assert!(err.contains(expected), "{tag}: {err}");
+    }
+    // A dependency with no source files where its manifest says they are: the
+    // walk is closed, and the read refuses -- nothing was checked.
+    let empty = custom("dep-source-no-sources", "", &[("README.md", "no code\n")]);
+    let err =
+        check_dependency_sources(&empty.join(CRATE_DIR), &empty).expect_err("no sources to check");
+    assert!(err.contains("no sources under"), "{err}");
 
     // A dependency's own dev-dependency, a registry crate: not visible to
     // this crate's doctests, so neither followed nor listed.
