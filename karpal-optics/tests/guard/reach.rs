@@ -253,6 +253,19 @@ pub struct Arguments {
     pub edition: OsString,
 }
 
+/// Temporary `-L` directories holding symlinks to every library except this
+/// crate's own, removed when the last clone of [`DoctestEnvironment`] drops.
+#[derive(Debug)]
+struct FilteredSearchDirs(Vec<PathBuf>);
+
+impl Drop for FilteredSearchDirs {
+    fn drop(&mut self) {
+        for dir in &self.0 {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+}
+
 /// This crate's doctest environment as cargo states it, and the compiler it
 /// names.
 #[derive(Debug, Clone)]
@@ -262,6 +275,8 @@ pub struct DoctestEnvironment {
     rustc: OsString,
     /// The two environments.
     arguments: Arguments,
+    /// Symlink-filtered `-L` directories backing `arguments.without_crate`.
+    _filtered_dirs: Option<std::sync::Arc<FilteredSearchDirs>>,
 }
 
 impl DoctestEnvironment {
@@ -302,13 +317,13 @@ impl DoctestEnvironment {
                 let _ = std::fs::remove_dir_all(&dir);
                 std::fs::create_dir_all(&dir)
                     .map_err(|e| format!("could not create {}: {e}", dir.display()))?;
-                let run = Command::new(&cargo)
-                    .args(["test", "--workspace", "--all-features", "--doc"])
+                let mut cmd = Command::new(&cargo);
+                cmd.args(["test", "--workspace", "--all-features", "--doc"])
                     .current_dir(&crate_dir)
                     .env("RUSTDOC", &script)
                     .env(ARGUMENTS, &dir)
-                    .stdin(Stdio::null())
-                    .output()
+                    .stdin(Stdio::null());
+                let run = output_written(&mut cmd)
                     .map_err(|e| format!("could not run cargo ({}): {e}", cargo.display()))?;
                 let busy = !run.status.success() && said_busy(&run.stderr);
                 if busy && waited < BUSY_WAITS.len() {
@@ -353,7 +368,13 @@ impl DoctestEnvironment {
             }
         })();
         let _ = std::fs::remove_dir_all(&scratch);
-        let environment = learned.map(|arguments| Self { rustc, arguments })?;
+        let mut arguments = learned?;
+        let filtered = hide_crate_from_search_dirs(&mut arguments)?;
+        let environment = Self {
+            rustc,
+            arguments,
+            _filtered_dirs: filtered,
+        };
         environment.calibrate()?;
         Ok(environment)
     }
@@ -400,16 +421,15 @@ impl DoctestEnvironment {
         let mut without_crate: Vec<OsString> = Vec::with_capacity(kept.len());
         let mut replaced = false;
         for [flag, value] in paired {
-            let flag = flag.to_string_lossy();
-            let value = value.to_string_lossy();
-            let is_this_crate = flag == "--extern" && value.starts_with(&format!("{CRATE}="));
+            let is_this_crate = flag.to_string_lossy() == "--extern"
+                && value.to_string_lossy().starts_with(&format!("{CRATE}="));
             if is_this_crate && !replaced {
                 without_crate.push("--extern".into());
                 without_crate.push(dangling_extern().into());
                 replaced = true;
             } else if !is_this_crate {
-                without_crate.push(flag.into_owned().into());
-                without_crate.push(value.into_owned().into());
+                without_crate.push(flag.clone());
+                without_crate.push(value.clone());
             }
         }
         if !replaced {
@@ -559,8 +579,13 @@ impl DoctestEnvironment {
         dead_code,
         reason = "used by the other test target's copy of this module"
     )]
-    pub fn from_arguments(arguments: Arguments, rustc: OsString) -> Result<Self, String> {
-        let environment = Self { rustc, arguments };
+    pub fn from_arguments(mut arguments: Arguments, rustc: OsString) -> Result<Self, String> {
+        let filtered = hide_crate_from_search_dirs(&mut arguments)?;
+        let environment = Self {
+            rustc,
+            arguments,
+            _filtered_dirs: filtered,
+        };
         environment.calibrate()?;
         Ok(environment)
     }
@@ -751,9 +776,9 @@ struct Attempt<'a> {
 /// One compilation of one text under one environment.
 type Compilation<'a> = dyn Fn(&[OsString], &str) -> Result<(bool, String), String> + 'a;
 
-/// Does the fence `body` compile under `attempt` in either shape rustdoc uses?
+/// Does the fence `body` compile under `attempt` in any shape rustdoc uses?
 ///
-/// The second element is the compiler's reason when neither does: the last
+/// The second element is the compiler's reason when none does: the last
 /// shape's, a line.
 fn compiles_in(
     arguments: &[OsString],
@@ -764,22 +789,33 @@ fn compiles_in(
     if first {
         return Ok((true, String::new()));
     }
-    attempt(arguments, &wrapped_in_main(body))
-        .map(|(second, why2)| (second, if why2.is_empty() { why } else { why2 }))
+    let (second, why2) = attempt(arguments, &wrapped_in_main(body))?;
+    if second {
+        return Ok((true, String::new()));
+    }
+    let why = if why2.is_empty() { why } else { why2 };
+    attempt(arguments, &wrapped_in_result_main(body))
+        .map(|(third, why3)| (third, if why3.is_empty() { why } else { why3 }))
 }
 
-/// The text rustdoc compiles for a fence: a line that begins `# ` or is
-/// exactly `#` is hidden from the reader and loses its marker; a line that
-/// begins `##` loses one `#`.
+/// The text rustdoc compiles for a fence: a line whose first non-space/tab
+/// character is `#` followed by end-of-line or space is hidden from the reader
+/// and loses its marker; `##` loses one `#` while keeping leading whitespace.
 pub fn unhidden(body: &str) -> String {
     let mut out = String::with_capacity(body.len() + 1);
     for line in body.split('\n') {
-        let shown = match line.strip_prefix('#') {
-            Some(rest) if rest.is_empty() || rest.starts_with(' ') => rest,
-            Some(rest) if rest.starts_with('#') => &line[1..],
-            _ => line,
-        };
-        out.push_str(shown);
+        let trimmed = line.trim_start_matches([' ', '\t']);
+        let indent = &line[..line.len() - trimmed.len()];
+        match trimmed.strip_prefix('#') {
+            Some(rest) if rest.is_empty() || rest.starts_with(' ') => {
+                out.push_str(rest);
+            }
+            Some(rest) if rest.starts_with('#') => {
+                out.push_str(indent);
+                out.push_str(rest);
+            }
+            _ => out.push_str(line),
+        }
         out.push('\n');
     }
     out
@@ -791,6 +827,17 @@ pub fn wrapped_in_main(body: &str) -> String {
     let (attributes, rest) = leading_inner_attributes(&unhidden(body));
     let rest = rest.trim_end_matches(['\n', '\r']);
     format!("{attributes}fn main() {{\n{rest}\n}}\n")
+}
+
+/// The text rustdoc compiles for a fence with no `main` whose body uses `?`
+/// and returns a `Result`: the inner attributes that open it, then the rest
+/// inside an inferred-`Result` closure in `main`.
+pub fn wrapped_in_result_main(body: &str) -> String {
+    let (attributes, rest) = leading_inner_attributes(&unhidden(body));
+    let rest = rest.trim_end_matches(['\n', '\r']);
+    format!(
+        "{attributes}fn main() {{ let _ = (|| -> ::core::result::Result<_, _> {{\n{rest}\n}})(); }}\n"
+    )
 }
 
 /// `(the inner attributes that open the text, each ending in a line break;
@@ -954,6 +1001,142 @@ fn new_scratch(tag: &str) -> PathBuf {
 /// Is this what a program said when it could not run a file -- the file was busy?
 fn said_busy(stderr: &[u8]) -> bool {
     String::from_utf8_lossy(stderr).contains("Text file busy")
+}
+
+/// Run `command.output()`, retrying on `ExecutableFileBusy` using [`BUSY_WAITS`].
+fn output_written(command: &mut Command) -> std::io::Result<std::process::Output> {
+    let mut waited = 0;
+    loop {
+        match command.output() {
+            Err(e)
+                if e.kind() == std::io::ErrorKind::ExecutableFileBusy
+                    && waited < BUSY_WAITS.len() =>
+            {
+                std::thread::sleep(BUSY_WAITS[waited]);
+                waited += 1;
+            }
+            other => {
+                if waited > 0 {
+                    eprintln!(
+                        "{} was reported busy {} time(s) before it ran; the waits are this \
+                         call's",
+                        command.get_program().to_string_lossy(),
+                        waited
+                    );
+                }
+                return other;
+            }
+        }
+    }
+}
+
+/// Replace any `-L` search directory in `arguments.without_crate` that holds
+/// this crate's own library files with a temporary directory symlinking every
+/// other entry. A dev-dependency that depends on this crate then fails to load
+/// in `without_crate` and is refused by calibration.
+fn hide_crate_from_search_dirs(
+    arguments: &mut Arguments,
+) -> Result<Option<std::sync::Arc<FilteredSearchDirs>>, String> {
+    let mut created: Vec<PathBuf> = Vec::new();
+    let (paired, _) = arguments.without_crate.as_chunks_mut::<2>();
+    for [flag, value] in paired {
+        if flag.to_string_lossy() != "-L" {
+            continue;
+        }
+        let (prefix, dir) = split_search_dir(value);
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        let mut all_entries: Vec<(OsString, PathBuf)> = Vec::new();
+        let mut has_this_crate = false;
+        for entry in entries {
+            let entry = entry.map_err(|e| format!("could not read {}: {e}", dir.display()))?;
+            let name = entry.file_name();
+            if is_this_crate_artifact(&name) {
+                has_this_crate = true;
+            } else {
+                all_entries.push((name, entry.path()));
+            }
+        }
+        if !has_this_crate {
+            continue;
+        }
+        let filtered_dir = new_scratch("search-dir");
+        std::fs::create_dir_all(&filtered_dir)
+            .map_err(|e| format!("could not create {}: {e}", filtered_dir.display()))?;
+        for (name, target) in all_entries {
+            symlink_entry(&target, &filtered_dir.join(&name))?;
+        }
+        let mut new_value = OsString::new();
+        if let Some(kind) = prefix {
+            new_value.push(kind);
+        }
+        new_value.push(filtered_dir.as_os_str());
+        *value = new_value;
+        created.push(filtered_dir);
+    }
+    if created.is_empty() {
+        Ok(None)
+    } else {
+        Ok(Some(std::sync::Arc::new(FilteredSearchDirs(created))))
+    }
+}
+
+/// Split a `-L` value `[kind=]path` without corrupting non-UTF-8 paths.
+fn split_search_dir(value: &OsStr) -> (Option<&'static str>, PathBuf) {
+    const KINDS: [&str; 5] = ["dependency=", "crate=", "native=", "framework=", "all="];
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let bytes = value.as_bytes();
+        for kind in KINDS {
+            if let Some(rest) = bytes.strip_prefix(kind.as_bytes()) {
+                return (Some(kind), PathBuf::from(OsStr::from_bytes(rest)));
+            }
+        }
+        (None, PathBuf::from(value))
+    }
+    #[cfg(not(unix))]
+    {
+        if let Some(s) = value.to_str() {
+            for kind in KINDS {
+                if let Some(rest) = s.strip_prefix(kind) {
+                    return (Some(kind), PathBuf::from(rest));
+                }
+            }
+        }
+        (None, PathBuf::from(value))
+    }
+}
+
+/// Is `name` a compiled artifact of `CRATE` in a cargo `-L` directory?
+fn is_this_crate_artifact(name: &OsStr) -> bool {
+    let s = name.to_string_lossy();
+    let stem = s.strip_prefix("lib").unwrap_or(&s);
+    stem.strip_prefix(CRATE)
+        .is_some_and(|rest| rest.starts_with('-') || rest.starts_with('.'))
+}
+
+#[cfg(unix)]
+fn symlink_entry(target: &Path, link: &Path) -> Result<(), String> {
+    std::os::unix::fs::symlink(target, link).map_err(|e| {
+        format!(
+            "could not symlink {} -> {}: {e}",
+            link.display(),
+            target.display()
+        )
+    })
+}
+
+#[cfg(not(unix))]
+fn symlink_entry(target: &Path, link: &Path) -> Result<(), String> {
+    std::fs::hard_link(target, link).map_err(|e| {
+        format!(
+            "could not link {} -> {}: {e}",
+            link.display(),
+            target.display()
+        )
+    })
 }
 
 /// Run a program this process has just written ([`Command::status`], with

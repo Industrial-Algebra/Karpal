@@ -5,9 +5,10 @@
 //! doctests, the two environments cut from it, and what each kind of fence does
 //! in them. The rule itself is documented in [`guard::reach`].
 //!
-//! These tests need a nightly toolchain (one fence enables a nightly feature)
-//! and run cargo and the compiler cargo names; they run under cargo, which is
-//! where both are.
+//! These tests run on both nightly and stable toolchains (the one fence that
+//! enables a nightly feature asks the compiler and skips on stable) and run
+//! cargo and the compiler cargo names; they run under cargo, which is where
+//! both are.
 
 mod guard;
 
@@ -58,7 +59,8 @@ fn the_environments_differ_by_exactly_this_crate() {
         "cargo did not give rustdoc this crate: {with}"
     );
     // This crate is named exactly once in the environment said to lack it,
-    // and by a library that is not there; the search directories are the same.
+    // and by a library that is not there; every `-L` search directory is
+    // kept (or symlink-filtered to exclude this crate's own artifacts).
     let dangling = guard::reach::dangling_extern();
     let mut names = 0;
     for pair in env.arguments().without_crate.chunks(2) {
@@ -74,11 +76,10 @@ fn the_environments_differ_by_exactly_this_crate() {
             .collect()
     };
     assert_eq!(names, 1, "{without}");
-    assert!(!search(&env.arguments().with_crate).is_empty());
-    assert_eq!(
-        search(&env.arguments().with_crate),
-        search(&env.arguments().without_crate)
-    );
+    let with_dirs = search(&env.arguments().with_crate);
+    let without_dirs = search(&env.arguments().without_crate);
+    assert!(!with_dirs.is_empty());
+    assert_eq!(with_dirs.len(), without_dirs.len());
     assert!(
         without.contains("karpal_core="),
         "the environment said to lack only this crate lost a dependency: {without}"
@@ -165,15 +166,11 @@ fn a_fence_assembling_the_crate_s_name_inside_its_own_macro_needs_it() {
 
 #[test]
 fn a_fence_linking_the_crate_by_extern_crate_needs_it() {
-    // The mirror of cutting `--extern` out of the environment without this
-    // crate: `extern crate` makes the compiler *search* the `-L` directories
-    // for the name. Today that changes nothing -- cargo puts this crate's
-    // directory in no search path (measured: 39 `-L` values, none the
-    // crate's; it hands the crate over as two exact files) -- so this test
-    // shows the forms link nothing without the crate, and no more. That the
-    // search directory *would* be cut out, were one ever listed, is shown by
-    // `arguments_that_do_not_give_rustdoc_this_crate_are_refused`, which
-    // fabricates such a listing: keeping it there fails that test.
+    // `extern crate` makes the compiler resolve this crate by `--extern` or
+    // search `-L` directories. In `without_crate`, `--extern karpal_optics`
+    // points to a nonexistent library and any `-L` directory containing this
+    // crate's artifacts is symlink-filtered to omit them, so none of these
+    // forms can link without the crate.
     let body = "extern crate karpal_optics;\nfn main() {\n    let l = karpal_optics::SimpleLens::new(|s: &i32| *s, |_, b: i32| b);\n    let _ = l.get(&7);\n}\n";
     assert_eq!(reach_of(body), Verdict::NeedsTheCrate);
     // …as an item, which is how a fence stating only the link reads.
@@ -720,4 +717,40 @@ fn what_cargo_gives_this_crate_s_doctests_is_recorded_once_per_crate() {
         shown.contains("dependency="),
         "no search directories: {shown}"
     );
+}
+
+#[test]
+fn indented_hidden_lines_are_unhidden_as_rustdoc_does() {
+    let body = "    # use karpal_optics::SimpleLens;\nlet l = SimpleLens::new(|s: &i32| *s, |_, b: i32| b);\nassert_eq!(l.get(&7), 7);\n";
+    assert_eq!(reach_of(body), Verdict::NeedsTheCrate);
+    assert_eq!(environment().stands_alone("rust", body).unwrap(), None);
+    assert_eq!(
+        guard::reach::unhidden("    ##[allow(dead_code)]\n    # let x = 1;\n"),
+        "    #[allow(dead_code)]\n let x = 1;\n\n"
+    );
+}
+
+#[test]
+fn a_fence_returning_result_with_question_mark_compiles_as_rustdoc_does() {
+    let body = "let l = karpal_optics::SimpleLens::new(|s: &i32| *s, |_, b: i32| b);\nlet v: i32 = \"7\".parse()?;\nassert_eq!(l.get(&v), 7);\n# Ok::<(), std::num::ParseIntError>(())\n";
+    assert_eq!(reach_of(body), Verdict::NeedsTheCrate);
+    assert_eq!(environment().stands_alone("rust", body).unwrap(), None);
+}
+
+#[cfg(unix)]
+#[test]
+fn cut_preserves_non_utf8_arguments_outside_this_crate() {
+    use std::ffi::OsString;
+    use std::os::unix::ffi::OsStringExt;
+    let raw = OsString::from_vec(b"dependency=/tmp/r9-\xff".to_vec());
+    let given = vec![
+        OsString::from("--edition=2024"),
+        OsString::from("-L"),
+        raw.clone(),
+        OsString::from("--extern"),
+        OsString::from(format!("{CRATE}=/tmp/lib{CRATE}.rlib")),
+    ];
+    let cut = DoctestEnvironment::cut(given).expect("valid arguments");
+    assert!(cut.with_crate.contains(&raw));
+    assert!(cut.without_crate.contains(&raw));
 }
