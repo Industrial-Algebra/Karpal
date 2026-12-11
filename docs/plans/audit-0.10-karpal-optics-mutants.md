@@ -1306,7 +1306,8 @@ of it:
   fixture's false premise I wrote and the reader corrected: error 44.)
 
 `toml` was already in the lockfile (`1.2.2+spec-1.1.0`, through `karpal-discovery`'s `toml = "1.1"`). It is now a
-dev-dependency of this crate — a pure library, no macros — and is named in the guard's one assumption beside
+dev-dependency of this crate — ~~a pure library, no macros~~ *(corrected in round 8, R8-9: a library whose target is `lib`, exporting the
+declarative macros `toml!` and `toml_internal!`, and no procedural macro)* — and is named in the guard's one assumption beside
 `proptest` and `pulldown-cmark`: **three registry packages, four dev-dependencies** (two `pulldown-cmark`
 versions). The printed line says both counts.
 
@@ -1480,7 +1481,7 @@ Each row is the command that produced the number. Both toolchains were run: **CI
 | four real packages | `cargo package -p karpal-optics`, each unpacked into a **fresh** directory: plain; description saying `.workspace`; a metadata `workspace` key; the four-quote ending (retained in the packaged manifest) | **286 / 0 / 7 each**, published `karpal-core` 0.9.1; run at each code commit's tree (`verify_final.log`, `verify_1ae63a1.log`, `verify_32218de.log`) |
 | a package beside a foreign `netlify.toml` | the plain package, an unknown mdBook version pinned beside it | whole guard **52 / 0 / 1** (was a failure) |
 | the reviewed inputs, on the real checkout | R7-1's fence; R7-6's macro; R7-3's header, with and without a source naming the crate; R7-7's filter disabled | each refused by name; the header reads "2 workspace crates (karpal-core, karpal-profunctor), 45 source files"; with the filter off, the fixture fails |
-| the copy | the ignored regenerator, then `cmp` against a non-empty before-file | byte-identical, **42,266 bytes** (header edited by hand: the non-ASCII rule, the two refusals, three packages) |
+| the copy | the ignored regenerator, then `cmp` against a non-empty before-file | byte-identical, **42,266 bytes** *at `a7e2ac14` and `1ae63a1`* (header edited by hand: the non-ASCII rule, the two refusals, three packages). Scope, per round 8's R8-10: this row was taken at those two commits; at `32218de` the header gained the sentence on where sources are read and the copy is **42,408 bytes** (`git show <sha>:karpal-optics/book-examples.md \| wc -c`: 42266, 42266, 42408) |
 | the books | `inventory.py` | 98 pages, 823 fences, **667 runnable rust**, 0 `mod`, 0 `include`, 0 `path =`, 1 `$` (`reference/arrow-family.md`) |
 | committed snapshot | each of `a7e2ac14`, `1ae63a1`, `32218de` checked out in a detached worktree: crate tests, both Clippy lines, fmt, rustdoc | 286 / 0; all exit 0, both toolchains; worktree clean, each time |
 | mutants | three drivers; each refuses unless exactly one anchor matched | **67 applied, 67 killed** (pass A 6, B 15, C 26, E 7, S 13), 0 survived, 0 invalid, 0 refused (after re-expression) |
@@ -1553,3 +1554,446 @@ The rest is unchanged: 286 / 0 / 7 on both toolchains, lint and rustdoc 0, four 
 
 What is still not claimed is in §16.10: the rule sees tokens. A proc-macro crate among the assumed registry
 packages — the ones the guard *assumes* about — can emit any name at all, and that is the assumption's cost, stated.
+
+## 17. Round 8 (2026-12-11) — seven P1, one P2, two P3: a rule that read text, asked what only the compiler knows
+
+The reviewer's moment `audit-karpal-optics-r8` (gpt-6.1-sol) ran against docs `1f938604` / code `32218de`. It died
+once on the provider's content filter, was resumed once, and finished after 775 minutes: **7 P1 / 1 P2 / 2 P3 — not converged.** All ten findings were reproduced before one was adopted — on a copy
+of the reviewed checkout, with fences and dependency sources compiled by cargo — and all ten were adopted; none was
+refuted. Five of the seven P1s are one finding in five shapes, and the answer to it is not a sixth text rule: the guard
+now **asks the compiler**. The code is `324e3c0`; then `48bdfea`, for what its own evidence run showed; then `3723842`,
+for two allowances its lint no longer needed (§17.9).
+
+### 17.1 Findings and dispositions
+
+| Id | Sev | The finding | Reproduced as | The disposition |
+|---|---|---|---|---|
+| R8-1 | P1 | `$ {concat(karpal_, optics)}` in a dependency's source — a space between `$` and `{` — passed the adjacent-characters rule | guard 52 / 0, the caller fence omitted; doctests 39 / 0 with it copied by hand, 38 / 1 without the supplied macro | **Adopted; fixed by replacement.** The rule is deleted. The caller fence compiles only when this crate's name is given, so the compiler judges it an optics example and the guard demands it in the copy (§17.3) |
+| R8-2 | P1 | `#[cfg_attr(all(), path = "../secret.rs")]` and `# [path = "../secret.rs"]` carry a file past `has_a_path_attribute`; a comment said rustc rejects the second | both compiled by cargo; 52 / 0; 39 / 0; 38 / 1 | Adopted; fixed by replacement: the fence is judged by the compiler and demanded. A path attribute is looked for nowhere now; the comment went with the rule that wrote it |
+| R8-3 | P1 | a macro that receives `include` as a metavariable carries a file in with no `include!` in its own text | 52 / 0; 39 / 0; 38 / 1 | Adopted; fixed by replacement. Nothing is claimed any more about a dependency's macros: the **fence** is judged, not the source |
+| R8-4 | P1 | `[lib] path = "src/root.txt"`: the library file was skipped by its extension | cargo compiles the dependency; 52 / 0; 39 / 0; 38 / 1 | Adopted; fixed by replacement: no dependency's library file is located or read |
+| R8-5 | P1 | `r8-bridge.workspace = true`: the closure read a same-name directory at the root; cargo used `vendor/bridge` | 52 / 0, reporting the wrong directory as checked; 39 / 0; 38 / 1 | Adopted; fixed by replacement: no dependency is located. The requested fix — resolve inheritance as cargo does — is what a reader cannot finish doing |
+| R8-6 | P1 | seven ways up that passed the scanner: bytes `[46, 46]`, `from_iter`, `current_dir()`, `var_os` with `concat!`, `concat!(".", ".")`, `option_env!` with a split name, `concat_bytes!` | each 1 / 0; the `.parent()` control fails naming its line | **Adopted.** Rewritten as what it can be (§17.5): a named lint over **both** guard files, thirteen forms, each shown to fail naming its line — "a source lint, not a proof" |
+| R8-7 | P1 | `[lib] proc-macro = true` with `crate-type = ["lib"]`: cargo builds an ordinary library; the predicate OR-ed the fields and refused it | the reviewer's `cargo check` of an ordinary function in that target | Adopted; fixed by removal: the predicate and the closure it served are deleted (§17.6) |
+| R8-8 | P2 | the dependency-source read refusal had no exercising regression; the empty-fallback mutation left 52 / 0 | the mutation applied | Adopted; fixed by removal: no dependency source is read (§17.6). Its mirror in the new rule — a compile whose outcome cannot be read — has a test, and was my own finding first (§17.9) |
+| R8-9 | P3 | §16.2 called toml "a pure library, no macros"; it exports `toml!` and `toml_internal!` | a doctest calling `toml!` compiles and runs | Adopted: struck through in §16.2 with the correction; the assumption in `karpal-optics/Cargo.toml` now says what is measured |
+| R8-10 | P3 | migration row 4 gave round 3's inventory (11 pages / 32 bodies) as current; §16.9's copy size named no revision | `inventory: 35 … 12 page(s)`; 42,408 bytes | Adopted: row 4 rewritten from the guard's own line (§17.7); §16.9's row scoped by commit |
+
+The five P1s' reproductions share one shape. A book page, `book/src/r8-probe.md`, whose only runnable fence is
+`karpal_core::r8_optic!();` (R8-5: `r8_bridge::r8_optic!();`); the macro supplied by the dependency; its body
+constructs a `karpal_optics::SimpleLens` and asserts on it. The guard passed **52 / 0** — by every rule it had, the
+fence was no optics example. Copied by hand into the copy, **`cargo test --doc` passed 39 / 0**: the fence is a real
+optics example. With the supplied macro removed, **38 / 1**: the control that shows the fence reaches this crate
+through that dependency and nowhere else.
+
+### 17.2 Why the five are one finding
+
+The reviewer's requested fixes are five more rules, each right about its construct: trivia-aware tokens in a
+dependency's sources; path attributes behind `cfg_attr` and with separated tokens; macro indirection, or a
+restriction on which macros a dependency may export; the library file read by its manifest whatever its extension;
+workspace inheritance resolved as cargo resolves it. Each is a rule that reads text to decide what a macro computes.
+
+Rounds 4 to 7 had added one such rule per round, and each round's review found the next: tokens in the fence (round
+4), a metavariable continued by a combining mark (round 6), a `crate-type` list and a macro that receives its own
+`include` (round 7), and now a space, a conditional attribute, a helper macro, an extension, an inherited path. The
+sequence does not converge, because the question the rules were answering — *does this fence reach the crate?* — is
+not a fact about the fence's text or about any dependency's text. It is a fact about what the fence becomes. Only its
+compiled form knows, and macros compute tokens.
+
+What the five make plain is that the guard already had the better instrument and was not using it for this question.
+The copy is compiled by rustdoc, in an environment cargo builds; the guard could read that environment and compile
+each fence in it, twice. §17.3 is that rule. It has **no text rule for reaching the crate at all**, so there is no
+construct for a next round to find: a fence that reaches the crate by any means compiles with its name and fails
+without, and that difference is what is judged.
+
+**Replayed on the new guard**, each driver unchanged in substance, in a copy of `3723842`. All five constructs — the
+spaced `${concat}`, the path attribute behind `cfg_attr`, the helper macro, the non-`.rs` library, the redirected
+dependency — and the reviewer's own R8-5 driver: the guard **50 passed / 1 failed**, saying *"1 runnable book
+example(s) are missing from karpal-optics/book-examples.md: 1. book/src/r8-probe.md line 1 (starting
+`karpal_core::r8_optic!();`) compiles only when `karpal_optics` is nameable -- the compiler says it needs this crate
+-- but is not copied into karpal-optics/book-examples.md -- copy it over so `cargo test --doc` compiles it"*. With the
+fence copied by hand, `cargo test --doc` is **39 / 0**; with the supplied macro removed, **38 / 1**. The separated
+attribute form of R8-2 (`# [path = …]`) and the `cfg_attr` form: refused, with the compiler's reason. Each step is
+printed with its log's refusal line and its test line, and each probe asserts the three properties — a refusal, a
+compile, a failure — so that an exit code cannot stand in for a verdict (error 75).
+
+### 17.3 The rule: ask the compiler, in cargo's own arguments
+
+`karpal-optics/tests/guard/reach.rs` is the instrument; `tests/book_examples_reach.rs` its 25 tests; the sync tests
+call it through one entry point.
+
+- **The environment is cargo's, read from cargo — not reconstructed.** The guard runs `cargo test --workspace
+  --all-features --doc` with `RUSTDOC` set to a script that records its arguments and runs nothing
+  ([`RECORDER`]). Cargo therefore builds everything those doctests need and hands over the exact arguments it gives
+  rustdoc for this crate — the widest environment this workspace ever gives them. Measured lines, from the guard's
+  own print: on nightly 1.102, *"--edition=2024; 14 --extern entries, 2 of them this crate; 41 search directories;
+  0 --cfg"*; on stable 1.98, *"7 --extern entries, 1 of them this crate; 1 search directories; 0 --cfg"*.
+- **Without the crate** ([`DoctestEnvironment::cut`]): the same list, with `--extern karpal_optics=…` made to name
+  a library that exists on no machine ([`library_that_is_not_there`]). Every search directory stays. The first form
+  of this cut removed the directory holding this crate, which on cargo 1.98 is the one directory holding *every*
+  crate: the environment said to lack this crate lacked `karpal_profunctor` too, and seven profunctor fences were
+  judged to need this crate — on stable only (§17.9).
+- **The instrument checks itself before it is trusted** ([`DoctestEnvironment::calibrate`]). Three probes, each a
+  compile: a fence naming this crate compiles with its name and fails without it; a fence loading `karpal_core`
+  compiles without this crate; and every other crate the environment names still loads without this one. An
+  environment that fails any is refused — "the two environments do not differ by exactly this crate: …" — and no
+  fence is judged.
+- **How a fence is compiled** ([`DoctestEnvironment::reach_of`]). As rustdoc would compile it, in the two shapes
+  rustdoc uses: the text with its hidden lines unmarked ([`unhidden`]); then, should that not compile, the same
+  wrapped in a generated `main` ([`wrapped_in_main`]). Each goes to `rustc` on standard input, in an empty directory,
+  as a library whose metadata alone is emitted, under a time limit of 240 s; eight compile at a time.
+- **Three outcomes** ([`Reach`]). *Compiles without the crate* — nothing in it resolves to this crate: whatever it
+  is an example of, it is not this crate's. *Needs the crate* — it compiles only when `karpal_optics` is nameable:
+  it is an optics example, and the guard demands it in the copy, where rustdoc then compiles it for real. *Compiles
+  neither way* — an example of a crate this environment does not have, or not valid Rust here.
+- **Why it is sound.** A doctest can use an item of this crate only by a path that resolves to it — in its own tokens
+  or in tokens a macro expands to at that call site — or through an impl the crate defines for a type that exists
+  without it. A path that resolved to this crate fails to resolve without it. An impl changes a compile's outcome only
+  where method resolution had failed (inherent methods come first, and two crates cannot both implement one trait for
+  one type), and a fence that compiled without the crate had resolved everything it uses. So a fence that compiles
+  without it cannot be using it with it.
+- **A second question, of the examples: do they stand on their own text?** ([`Reach::stands_alone`].) A fence that
+  names the crate is an example by convention and is copied; the guard asks instead whether it compiles from an empty
+  directory with its text handed to the compiler directly. A source that is no file can resolve no relative path, so
+  an example that reads one is refused **by the compiler** — *"cannot resolve relative path in non-file source"*
+  — where the old rule refused the word `include`. Found because rustdoc compiles a doctest with the crate root as
+  its working directory: `include_str!("src/lib.rs")` in a fence reads a file of this crate, and would have in the
+  copy too. A plain `mod x;` needed no successor: rustdoc wraps a fence in a block, where a file module is an error.
+- **One rule for every caller.** `check()` obtains the real environment ([`real_reach`], learned once per process);
+  `check_with` takes a scripted one, for tests of the guard's own branches. Before this, `check()`'s default closure
+  answered for the compiler in 35 fixtures (§17.9).
+- **What is discovered.** Every page with a runnable fence is kept by the walk, and each fence is judged. The
+  guard's line: *"inventory: 35 distinct runnable examples on 12 page(s) that carry one, of 97 walked; copy: 35
+  fences"*; and *"compiler: 554 distinct runnable fence(s) that name no crate were compiled … with and without its
+  name: 93 compile without it, 0 need it, 461 compile neither way"*. The same 93 / 0 / 461 on stable 1.98.0.
+
+[`RECORDER`], [`DoctestEnvironment`], [`library_that_is_not_there`], [`unhidden`], [`wrapped_in_main`] and [`Reach`]
+are in `karpal-optics/tests/guard/reach.rs`; [`real_reach`] in `karpal-optics/tests/book_examples_sync.rs`, at
+`3723842`.
+
+### 17.4 What the rule does not claim
+
+Stated in the module's own header and repeated here so that the next contract can test it: (1) a fence that needs
+the crate and does not compile *with* it either — an indirect example with a typo — is classed as compiling nowhere,
+and is demanded only if it names the crate, in which case the copy compiles it for real and fails there. (1b) An
+example that reads a file by an **absolute** path is read by this compile as by rustdoc's; only relative reads are
+refused. (1c) This compile emits a library's metadata, not a test binary: whether an example *runs* is rustdoc's to
+say, in the copy. (2) The environment is the one cargo gives under `--workspace --all-features`; a doctest
+environment with other features has other items. (3) The guard writes a shell script and runs `sh`; where there is
+none it refuses rather than skips. (4) Paths are compared as text. (5) Rustdoc's handling of a fence's info string is
+followed for `edition…` tokens alone. (6) The environment is read through cargo's `RUSTDOC` variable, which this
+toolchain honours; `RUSTDOC_WRAPPER` it does not — measured. A cargo that gives rustdoc no edition, or no `--extern
+karpal_optics=…`, is refused, not guessed at. (7) Should a dependency ever depend on this crate, the environment
+without it could not load that dependency either: the third probe would refuse the environment, and no fence would be
+judged.
+
+### 17.5 The scanner is what a lint can be (R8-6)
+
+The old scanner asserted that every path in the guard's source came from `GuardPaths`, and the reviewer compiled seven
+functions that obtained one otherwise. A list of tokens cannot establish that claim, and the claim is withdrawn. What
+replaces it says what it is:
+
+- **A named list** ([`WAYS_UP`], thirteen) and one rule beside it: `..` inside a string literal; `.parent()`,
+  `.ancestors()`, `.pop()` on a path, `Component::ParentDir`, `CARGO_MANIFEST`, `current_dir()`, `from_iter(`,
+  `env::var`, `option_env!`, `concat!`, `concat_bytes!`, `from_utf8(`, `from_vec(`. Seven of them are the forms the
+  reviewer compiled.
+- **Over both files.** The old test read `book_examples_sync.rs` alone while the new rule put two programs in
+  `guard/reach.rs`; both are read now, by `include_str!`, and the test fails if the list sees nothing in either.
+- **Allowed only where named.** In this file: inside `GuardPaths::repository`, inside the fixture writer
+  `write_under`, on the one line that reads the copy from inside the crate, and inside the lint itself. In
+  `guard/reach.rs`: four lines — the two programs cargo runs, read from the variables cargo itself reads, and an
+  argument's bytes read back as bytes or as text ([`ALLOWED_IN_REACH`]). A line carrying a form anywhere else fails
+  the test **naming the file, the line and the text**.
+- **An allowance that answers no line is refused** (`3723842`). The lint counts the lines each allowance answers;
+  one that answers none is a leftover, and is named with its file and rule. The rule was shown red against the two
+  leftovers round 8 had left in it, then green with them gone; and since nothing is left to refuse, the lint is a
+  function of the two files' text ([`the_lint`]) that takes further allowances as a parameter, and
+  `an_allowance_that_answers_no_line_is_refused` passes one that exists in neither file.
+- **Proven to see.** Each form on the list is asserted to be seen, and six lines that merely look like one are
+  asserted not to be; in the first run eight forms were injected into each file in turn — sixteen refusals, each
+  naming its line — with a clean control passing.
+
+It is still a source lint, not a proof: a way up written in a form that is not on the list passes it. That is now
+what the test says of itself.
+
+### 17.6 What was deleted, and with it three findings
+
+`book_examples_sync.rs` went from **4,967 to 3,550 lines**. Gone, with every test that existed only to exercise it:
+
+- the token rule for dependency sources, in all its forms (R8-1, R8-2, R8-3): `${` and `$$`, names in ASCII, a
+  non-ASCII character beside a name, `include!`, a path attribute;
+- the location and reading of dependencies (R8-4, R8-5): the library file by its manifest, the directory walk, the
+  workspace-inherited path, "where a dependency's sources are";
+- the proc-macro predicate (R8-7) and the dependency-source read refusal (R8-8), with `dependency_closure`,
+  `can_assemble_a_name`, `has_a_path_attribute`, `includes_another_file`, `declares_proc_macro`,
+  `check_dependency_sources`, `optics_examples`, and the file-read refusal that had no regression;
+- the discovery filter that kept only pages mentioning an optic, and the per-fixture closures that stood in for the
+  compiler.
+
+Kept, because they answer questions that are about text: [`GuardPaths`] — where the guard finds its own pages, copy
+and deployment file, a package's root being the crate (round 7, R7-2); the parser of **this crate's own** manifest,
+which tells a package from a checkout by the marker cargo leaves (R7-3, R7-5); the two mdBook renderers; the
+regenerator; the walk that keeps every page carrying a runnable fence.
+
+Three assumptions are carried, and the registry assumption is smaller than it was. `proptest`, `pulldown-cmark`
+(two releases) and `toml` are dev-dependencies of the crate, used by its tests, and nothing here audits what they
+export; `toml` is used to parse this crate's own manifest. The old claim that they are assumed *not to reach this
+crate from a dependency's source* is gone with the sources: a dependency of this crate, proc-macro or not, is now
+simply whatever cargo compiled, and what it exports can only make a fence compile — which is the question asked.
+
+### 17.7 Prose (R8-9, R8-10)
+
+- **R8-9.** §16.2's "a pure library, no macros" is struck through with the correction beside it: a library whose
+  target is `lib`, exporting the declarative macros `toml!` and `toml_internal!`, and no procedural macro. The same
+  sentence, measured, is the assumption in `karpal-optics/Cargo.toml`.
+- **R8-10.** Migration row 4 is rewritten from what the guard prints, with its command implied by its source: 35
+  distinct examples on 12 pages (the crate's README, the workspace README and ten book pages), round 3's 11 / 32
+  labelled as round 3's; of 554 other runnable fences, 93 / 0 / 461. §16.9's copy row names its commits:
+  42,266 bytes at `a7e2ac14` and `1ae63a1`, 42,408 at `32218de`. At `324e3c0` the copy's header was rewritten —
+  it had described the token rules — and the copy is **41,985 bytes**, byte-identical to its regenerator's output.
+- The sync header and the copy's header now say what the rule is. The copy's header's last text rule is named as a
+  convention: "One token rule is left, the naming convention".
+- `karpal-optics/src/book_examples.rs`, the module that makes rustdoc collect the copy, described the rule as it
+  stood before round 3: four pages; every fence copied. It now says what an optics example is — names the crate,
+  or compiles only when its name is available, decided by compiling — and that the guard prints the count on every
+  run, so that no count goes stale in it (error 80).
+- `argument_bytes` — the function that turns what the recorder wrote into an argument — was first named
+  `from_bytes`, a name the scanner's list shares with a way of assembling a path; renamed, so that the list's
+  `from_utf8(` / `from_vec(` entries are not confused with it.
+
+### 17.8 My errors this round (52–81)
+
+52. **A slice between two markers, cut without reading what lay between.** An edit that replaced a region from one
+    marker to the next deleted two helper functions that happened to lie inside it. They were noticed by a compile
+    error, not by the diff. The rule now: print the region first.
+53. **`include_str!` is `&str`.** A compile error of mine, written from memory of `fs::read`.
+54. **`#![feature]` in a module file.** An inner attribute belongs at the crate root; the fix moved the feature
+    attribute to the test target's root — after asking the compiler where it goes.
+55. **A filter that matched nothing, read as a result — twice.** A mutant's verdict line read "SURVIVED … 0 passed; 0
+    failed; 20 filtered out": the filter named a test that had been deleted. A replay driver filtering on an old test
+    name ran nothing, and "all probes read 0" — **including the control** — was nearly filed as a clean result. An
+    instrument whose control reads zero has measured nothing; that is now the first line looked at.
+56. **`git archive HEAD` is not the working tree.** An evidence run snapshotted the commit while the edits under
+    test were uncommitted beside it, and measured the commit. Every run since snapshots and then asserts the worktree
+    is clean; the snapshot's hash is the first line of the log.
+57. **A byte-concatenation compile error read as a scanner hit.** The injected `concat_bytes!` form did not compile
+    on that toolchain; the scanner test "failed naming the line" because nothing compiled. A refusal is a hit only
+    when the line it names is the lint's message and the file otherwise compiles.
+58. **Write-then-run in one parallel block — again.** The harness ran the run before the write landed: "script not
+    there", and a second time a run that measured the unedited file. Listed as error 15 in an earlier round; it
+    repeated. Sequence them.
+59. **A fixture body mistyped by hand.** A control's fence copied from a log rather than from the file differed by a
+    character, and its "does not compile" was the typo's. Fixtures are copied by program.
+60. **A control that left a dangling `use`.** The negative control compiled a `use` of an item the mutation had
+    removed; the control failed for a reason of its own. The pristine-control line exists for this.
+61. **Two guesses at what wrapping a fence in `main` breaks — both wrong.** I wrote the test's expectations from a
+    reading of the rustbook; asked of the compiler, `#[macro_use] extern crate` and `#[macro_export]` compile
+    inside `fn main`, and what breaks is a `crate::` path to a module declared in the fence. The test
+    `a_fence_that_compiles_only_as_written_is_judged_as_written` asserts what compiled.
+62. **A test deleted to make a point.** The signal test was removed in a refactor of `compile` and its mutant then
+    reported against a test that no longer existed (error 55's first form). Restored; its mutant kills.
+63. **An evidence script that mutated the worktree, not the artifact.** Three "package variants" wrote through
+    relative paths into the checkout — and corrupted its manifest (a duplicate key in the next run). The "retained"
+    counts of that section read 0 and should have stopped it there. The script now `cd`s into the package copy and
+    the worktree's cleanliness is asserted after the section.
+64. **`///` for `//!`, and a fixer too greedy.** A module-doc anchor was reflowed by rustfmt; the replacement landed
+    `///` lines inside a `//!` block and `//!` lines mid-file — E0753, "expected outer doc comment". Then, repairing
+    it, I fixed the *anchor* to `//!` and left the replacement text `///` — the same error, twice, in two minutes.
+    Read the exact lines after every `cargo fmt`.
+65. **An edit script that wrote only at its end.** Twice a multi-replacement script asserted on its last anchor and
+    wrote nothing, after four successful replacements — and the run that followed measured the unedited file. A
+    script writes after each replacement.
+66. **A package is a stable-compiler environment, and I had not asked.** The test that assembles the crate's name in
+    its own macro needs `${concat(..)}`; in every real package it failed, because a package carries no toolchain
+    file and this machine's default compiler is stable 1.98.0. Every gate had been run on nightlies alone.
+67. **A cut that assumed cargo's layout.** Removing "this crate's search directory" is right where each crate has one
+    and wrong where all share one. The difference was invisible on three nightlies and showed on stable as seven
+    wrong verdicts. No environment cut may assume where cargo puts a library.
+68. **`pkill -f` killed the shell running it.** The pattern was the script's name, which was also in my own command
+    line. Exit 143, no output.
+69. **A mutant that died of the wrong cause.** M1's first form, "this crate's `--extern` is dropped", also left
+    `replaced` unset — so `cut` refused every environment and every test failed at the source. It was reported
+    KILLED. A kill is evidence only when the failure is the one the mutant's name says; the driver's kept log is
+    read for the panic's sentence.
+70. **A mutant that did not do what its label said.** M1's second form kept one entry of this crate real; on a
+    nightly cargo there are two, the second was dropped, and the crate stayed unreachable — SURVIVED, correctly,
+    for a mutant that had not made the crate reachable. Rewritten to make the two environments identical; killed on
+    both toolchains by calibration, in calibration's words.
+71. **A test's instrument carrying the old rule's blind spot.** The scripted compiler told the two environments apart
+    by whether `karpal_optics=` appeared in the arguments — the cut now puts the name in both. It must look for the
+    library that is not there. The test had the same faith in a token that the rule being replaced had.
+72. **Refusals in the wrong order.** `cut` refused "no edition" before "this crate is not given"; a list with both
+    faults was refused for the less specific one. The specific refusal comes first.
+73. **`-D warnings` was right: the items were dead.** Four items used only by the reach tests were dead code to the
+    sync tests, because each test target compiles its own copy of the module. One became used by `cut`; the others
+    carry `allow(dead_code, reason = …)` saying so, rather than silence.
+74. **"Text file busy" — the cause was never reproduced.** Seen once, in a real package; not again in ten runs. What
+    is adopted is bounded, reported waits, with tests that inject the wait — not a claim to have found it.
+75. **An exit code read as a refusal.** My own probe of R8-5 ("workspace-redirect") printed `[101, 101, 101]`, and
+    the first run on `324e3c0` was summarised as "all `[101, …]`". Its three logs held one cargo error three times —
+    *"failed to find a workspace root"* — and not a single refusal line: the probe had excluded `karpal-core` from
+    the workspace while twelve manifests still named its old path. The reviewer's own driver for the construct was
+    sound throughout (101 / 0 / 101). Mine is repaired, and asserts the three properties it claims.
+76. **A package variant that did not carry its form.** The four-quote mutation lost the string's closing quote to
+    shell escaping: the "fourquote" package held an ordinary multi-line string, and the line that counts four-quote
+    endings read **0 inside a passing section**. The count now says whether the form was carried and marks the
+    section VOID when it was not. With a string whose *content* ends in a quote, the packaged manifest ends it with
+    four and the package is 309 / 0 / 7 at `48bdfea` (310 at `3723842`).
+77. **An instrument that overwrote its own precondition — and, once repaired, broke the steps after it.** The replay
+    wrote `#![feature(concat_bytes)]` into a file and then overwrote that same file with the injection: the form did
+    not compile, and the step read NOT SEEN (15 of 16) instead of a hit — the fix for error 57 working. After that
+    repair, my redirect probe left twelve manifests rewritten for the rest of the script: 0 of 16 and a clean tree at
+    101. Both faults are gone: 16 of 16, clean tree 0. A repair is a change, and gets the run the original got.
+78. **A bisection with its test inverted.** Hunting the stable-only rustdoc failure (§17.12) I ran three bisections
+    whose step read *dropping this half still fails, so the trigger is in this half*. It is in the other half. Each
+    ended in an assertion that the file "did not reproduce", and one conclusion — the crate doc comment is the
+    trigger — was written down until a direct test contradicted it. The five-line reproducer came from reading the
+    one difference between two files, of which one failed and one did not, not from the bisection.
+79. **A status line that could not report failure.** `echo "$(date +%T) … exit=$?"` prints 0 whatever ran: the
+    command substitution resets `$?` before it is expanded. **Ninety `exit=` numbers in the first run on `48bdfea`
+    were that** — among them `stable_doc5: exit=0` beside two unresolved links and `error: could not document`. The
+    test counts printed beside them are read from the logs and stand; no exit code in that log does, and none is
+    cited. The same line shape is in this round's two earlier scripts (`r8-verify.sh`, `r8-final.sh`: four and ten
+    lines); round 7's script does not have it, and §16.9's exit codes stand. Every status line now captures the
+    status first, and the log of record opens with a control that must print 101.
+80. **A file I had stopped reading.** `karpal-optics/src/book_examples.rs` — a module compiled only under `--doc` —
+    said *"Four pages ship examples"* and that every fence is copied verbatim. False since round 3 measured eleven
+    pages, and more false once the rule became the compiler's. Eight rounds of "the library source is unchanged"
+    had made the directory invisible; the comment was found by searching the crate for the guard's description,
+    not by reading it. Corrected in the docs commit (§17.7); the contract's "source unchanged" line now names
+    the one file that differs.
+81. **A deletion that left its permissions behind.** Removing the walk and the byte-written fence removed what two of
+    the lint's allowances admitted, and not the allowances: "five lines" in `reach.rs`, one of which no form ever
+    matched; `to_visit.pop()` allowed for a worklist that no longer existed. Found by asking, of each allowed line,
+    which form sees it — a question the lint now asks itself on every run.
+
+### 17.9 Own findings, before round 9 was dispatched (`324e3c0`, `48bdfea`, `3723842`)
+
+Doctrine 38 — a fix is not reviewed until its author has looked for its mirror — applied to my own rule:
+
+- **A compiler that ends by a signal was read as "does not compile"** — and "does not compile without the crate" is
+  the verdict *needs the crate*. The mirror of R8-8 (an unreadable outcome taken for an answer), in the new code, on
+  its first day. `status.code()` is the verdict; a signal is `Err` — "the compiler ended by a signal (…), with
+  no exit status: its verdict cannot be read". `a_compiler_that_ends_by_a_signal_gives_no_verdict`; the mutant that read the signal as a failure gave
+  `Ok(NeedsTheCrate)` and was caught. One unjudgeable fence among judged ones refuses the whole question, and so does
+  a timeout.
+- **Thirty-five fixtures answered for the compiler.** `check()` took a closure that decided reach, and its default
+  was a fixture's guess. The default is gone: `check()` uses the real rule; `check_with` is for tests of the guard's
+  own branches, and says which. One fixture's guess was false — it asserted a fence judged "without" that is judged
+  "nowhere"; corrected to the compiler's answer.
+- **The inventory counted by name alone.** With the rule deciding, a fence that needs the crate without naming it is
+  an example too; the inventory now asks the verdict ([`inventory`], [`Verdicts`]). And its line mislabelled its
+  own numbers — "on 12 pages, of 97 walked" said 97 pages carried examples; 97 are walked and 12 carry one.
+- **Nothing stood between an example and a file of this crate.** The stands-alone rule (§17.3), found by asking what
+  rustdoc's working directory is. Its mirror is in the header: absolute paths are not claimed.
+- **The crate reached by `extern crate`.** Four forms (`extern crate karpal_optics;`, renamed, a `use` through the
+  rename) are judged needing the crate — by the compiler, with the dangling `--extern` — where a rule about paths
+  would have had to remember them.
+- **A compiler that answers everything the same way is refused by calibration** — the liar form, of which the
+  stable-layout cut was an unwitting instance.
+- **`48bdfea`, from the evidence run on `324e3c0`:** the package's compiler (error 66) — the feature test now asks
+  the compiler whether it accepts a feature and skips, saying so, where it does not; `the_compiler_is_asked_whether_
+  it_accepts_a_feature` asserts the answer per compiler. The layout hole (error 67) — the dangling `--extern`, no
+  search directory removed, and the third calibration probe: *every other crate must still load without this one*,
+  which the first two probes could not see. The busy file (error 74) — waits of 20, 60 and 200 ms, reported on
+  stderr when taken, with the waits injected in a test.
+- **What the tests had to unlearn** (errors 71–73): the scripted compiler's token; the order of two refusals; four
+  items dead to one target.
+- **Two allowances that allowed nothing** (`3723842`; error 81). The lint's list said five lines in `reach.rs`; one
+  matched no form. And one receiver in this file's list was the old walk's. Both removed, and the lint now refuses an
+  allowance that answers no line — with a test that hands it one, so that the rule has a kill once no leftover
+  remains (M25).
+
+### 17.10 Mutants this round — 25 applied, 25 killed by a named test; the 3 observable on stable, killed there too
+
+The code of this round is new, so the driver is new (`mutants_r8.py`); its labels are its own. A mutant is applied
+only if exactly one anchor matched, and is given a verdict only when it **applied and compiled** — one that did not
+is invalid, not a kill. On the code of `324e3c0`: 20 applied, 20 killed; three survivors of the first pass (M5b, M9,
+M19) were killed by tests written for them (`a_fence_that_compiles_only_as_written_is_judged_as_written`,
+`what_the_trait_reports_is_the_verdict`, `one_unjudgeable_fence_among_judged_ones_refuses_the_whole_question`).
+
+On `48bdfea`, on the repository's nightly: **M1, M3–M10, M5a, M5b, M11–M24 — 24 applied, 24 killed**
+(`/tmp/r8-final3.out`). On `3723842` (`/tmp/r8-final4.out`): **M25 added, 25 applied, 25 killed**, M16 re-expressed for the lint's new
+shape (it had read a line that no longer exists, and would have been *not applied*, not a kill), both pristine
+controls green, the source restored and compared identical. In brief: this crate's real library left in the
+environment said to lack it · a compiler ended by a signal read as a failure · the crate's environment asked first ·
+a fence never compiled as written (two forms) · hidden lines keeping their marker · a fence's edition ignored ·
+calibration accepting any environment · the verdicts reported the other way round · a compilation not waited for ·
+stand-alone: the real rule vouching for every example · the verdict read inverted · the copy's fences not asked
+about · the inventory by name alone · the scanner's list without `concat!` · the scanner not reading `reach.rs` ·
+`check()` answering for the compiler · discovery keeping only pages that mention an optic · a compile that cannot be
+read taken as a pass · calibration not loading the other crates without this one · the feature probe accepting
+everything · the feature probe refusing everything · a busy file not waited for (two places) · an allowance that
+answers no line accepted.
+
+M1 is the lesson of the round (errors 69, 70). Its final form makes the environment said to lack this crate identical
+to the one that has it, and it is killed — on nightly and on stable — with calibration's sentence: *"the two
+environments do not differ by exactly this crate: a fence naming it compiles with its name: Ok((true, "")); without:
+Ok((true, "")); a fence loading karpal_core compiles without it: Ok((true, ""))"*.
+
+The three mutants observable on a stable compiler — M1, M21, M22 — were run on stable 1.98.0 as well: killed there.
+
+### 17.11 Gates after the round-8 fixes (`324e3c0`, `48bdfea`, `3723842`)
+
+**The log of record is the run on `3723842`** (`/tmp/r8-final4.out`: a detached worktree at that commit, clean
+before and after). Every status line in it captures the command's exit status before anything else runs, and the log
+opens with a control that must print 101. Of its 59 status lines, one gate is non-zero: stable's rustdoc, below. The
+run on `48bdfea` with the same instrument (`/tmp/r8-final3.out`) agrees with it line for line except where
+`3723842` adds one sync test. An earlier run on `48bdfea` (`/tmp/r8-final2.out`) printed **90 `exit=` numbers, all 0
+whatever ran** (error 79); its *counts* were read from logs, and no exit code of it is cited. Its four-quote package
+and one of its probes were void (errors 75, 76). The first run, on `324e3c0` (`/tmp/r8-final/`), is of a commit
+whose package and replay sections were void and whose exit codes were unmeasured; nothing from it is cited.
+
+**Four toolchains**, each row run on all: CI's nightly today (`nightly-2026-12-11`, 1.102.0-nightly, e25a27c33);
+CI's nightly on 10 December (`nightly-2026-12-10`, 1.102.0-nightly, 4d56d8a17); the repository's
+(`1.101.0-nightly`, the one `rust-toolchain.toml` resolves); and **stable 1.98.0** (88d9e12ae), a package's compiler.
+
+| Gate | Command | Result |
+|---|---|---|
+| karpal-optics, four | `cargo test -p karpal-optics` | **310 / 0 / 7 ignored** on each, exit 0 = 196 lib + **25 reach** + 51 sync (+1 ignored regenerator) + 38 doctests (37 + 1) |
+| workspace, features on, four | `cargo test --workspace --all-features` | **1,722 / 0 / 12** on each |
+| workspace, CI's line, four | `cargo test --workspace` | **1,682 / 0 / 12** on each |
+| discovery + lonis, four | `cargo test -p karpal-discovery --features lonis` | 150 / 0 on each |
+| Clippy, CI's two lines, four | `cargo clippy --workspace -- -D warnings`; the five-crate all-targets line | exit 0, exit 0, on each — after four dead-code errors in the new code were read and answered (error 73) |
+| fmt, four | `cargo fmt --all --check` | exit 0 on each |
+| rustdoc, CI's line, four | `RUSTDOCFLAGS='-D warnings -D missing-docs' cargo doc -p karpal-core -p karpal-algebra -p karpal-profunctor -p karpal-free -p karpal-optics --no-deps` | exit 0 and **0 unresolved** on the three nightlies; **exit 101, 2 unresolved on stable** — in `karpal-core` and `karpal-profunctor`, neither touched by this branch (§17.12) |
+| no_std, four | `cargo build --no-default-features -p karpal-core -p karpal-profunctor -p karpal-topos` | exit 0 on each |
+| mdBook 0.5.3 | `mdbook build book`, `mdbook build book-ja` | exit 0, 0 warning or error lines each |
+| property, four | `PROPTEST_CASES=4096 cargo test -p karpal-optics` | 310 / 0 / 7 on each; 0 `proptest-regressions/` |
+| the books | `inventory.py` | 98 pages, 823 fences, **667 runnable rust**, 0 `mod`, 0 `include`, 0 `path =`, 1 `$` (`reference/arrow-family.md`) |
+| the copy | the ignored regenerator, then `cmp` against a non-empty before-file | "already in step with the pages"; exit 0, **41,985 bytes** |
+| the tree, by the guard | `cargo test -p karpal-optics --test book_examples_sync every_runnable_book_example_is_compiled -- --nocapture` | *"inventory: 35 distinct runnable examples on 12 page(s) that carry one, of 97 walked; copy: 35 fences"*; *"--edition=2024; 14 --extern entries, 2 of them this crate; 41 search directories; 0 --cfg"*; *"554 … 93 compile without it, 0 need it, 461 compile neither way"* |
+| five real packages | `cargo package -p karpal-optics`, each unpacked into a **fresh** directory: plain; beside a foreign `netlify.toml`; a description saying `.workspace`; a metadata `workspace` key; a string whose content ends in a quote | **310 / 0 / 7 each**, exit 0, published `karpal-core` 0.9.1; beside the foreign file the whole guard is 51 / 0 / 1; the four-quote ending is in the packaged manifest, 1 line |
+| a package on stable | the plain package; `cargo test -p karpal-optics --test book_examples_reach a_fence_assembling … -- --nocapture`, stable 1.98.0 | exit 0; *"skip: this compiler refuses the feature the fence needs -- <anon>:1:1: error[E0554]: `#![feature]` may not be used on the stable release channel"* |
+| the reviewed inputs, replayed | the reviewer's drivers and mine, unchanged in substance, on a copy of the snapshot | the five constructs: guard **50 / 1**, *"1 runnable book example(s) are missing … book/src/r8-probe.md line 1 … compiles only when `karpal_optics` is nameable"*; copied by hand **39 / 0**; without the supplied macro **38 / 1**; the workspace loaded in every step. R8-2's two attribute forms: refused with the compiler's reason |
+| the scanner | eight forms × two files, injected one at a time; then the clean tree | **16 of 16** refused naming the line; clean tree exit 0; restored |
+| mutants | `mutants_r8.py`; a verdict only when applied and compiled | **25 applied, 25 killed** on the repository's nightly, both pristine controls green (51 / 0 / 1 and 25 / 0), source restored; **M1, M21, M22 again on stable: killed** |
+| CI on the fixing SHAs | read after completion | see the triage comment on PR #189 |
+
+### 17.12 What is not claimed
+
+The rule is sound for the environment it is given, and that environment is one: `--workspace --all-features`, on
+the toolchain that compiles it. It does not say a fence is a *good* example, only which crate it needs. It does not
+run an example (1c), and it does not see an absolute path (1b). The scanner is a lint over thirteen named forms
+(§17.5). The registry dev-dependencies of the guard itself are not audited. The guard refuses where it cannot read
+an outcome; a machine with no `sh` cannot run it. And the compiler is asked on every run: the guard's sync target
+takes about ten seconds, in which 554 fences are each compiled twice.
+
+**Found while adding a stable compiler to the gates; not this crate's, and not caused by this branch.** With CI's
+rustdoc flags (`RUSTDOCFLAGS='-D warnings -D missing-docs'`), `cargo doc -p karpal-core -p karpal-algebra -p
+karpal-profunctor -p karpal-free -p karpal-optics --no-deps` reports **2 unresolved links on stable 1.98.0** and 0
+on the three nightlies: `karpal-core/src/contravariant_lt.rs:22` (`[`ContravariantLt`]`) and
+`karpal-profunctor/src/forget.rs:5` (`[`Monoid`]`). Neither crate's source differs from `develop` on this branch.
+Reduced to five lines and compiled on four toolchains, with a control: when a `mod` declaration in the crate root
+carries a doc comment of its own (`/// …` above `pub mod contravariant_lt;` and `pub mod forget;` — as both do),
+**stable 1.98's rustdoc resolves the file's inner-doc links at the declaration**, where the module's own items are not
+in scope; the nightlies resolve them in the module. Without the declaration's comment all four resolve. CI's doc gate
+runs on nightly and is green. The fix is one line in each of two closed crates — a path
+(`[`ContravariantLt`](crate::contravariant_lt::ContravariantLt)`, `[`Monoid`](karpal_core::Monoid)`) — and belongs to
+those crates' records: **forwarded to karpal-core and karpal-profunctor.** The stable rustdoc row in §17.11 is red
+for that reason alone.
+
+Forwarded unchanged: the floating nightly; **74** runnable `karpal_std` fences in the books that no test in this
+repository compiles (crate 16 / Phase 17); the karpal-verify feature guide versus CI's `--no-default-features`;
+karpal-higher with no CI line; karpal-topos in CI but not in the feature table; the root README omitting topos; the
+mis-fenced `architecture-full.md:139` and `profunctor-family.md:11`.
