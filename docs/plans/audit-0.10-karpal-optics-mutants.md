@@ -627,7 +627,7 @@ classification (the crate's name).
 
 ### 13.5 My errors this round
 
-Running count for this crate: **fifteen → twenty-three**. The first five (§13.8 has the rest):
+Running count for this crate: **fifteen → twenty-four**. The first five (§13.8 has the rest):
 
 16. The round-3 discovery walk was **fail-open in three ways** while its header claimed
     "anywhere in either book" and the round-2 hardening claimed "a skip needs a positive marker"
@@ -720,6 +720,17 @@ writing it down found three defects no reviewer had filed.
     own body — name each doctest after its first line and check that the test count is the
     fence count — or it is a green light with nothing behind it.** Second vacuous check of the
     day, after `assert_eq!((), ())`.
+
+24. **"Downstream" never read the other READMEs.** The round-5 contract was about to ask the
+    reviewer to grep other crates' READMEs for optics claims. Running that grep myself took a
+    minute and found `karpal-profunctor/README.md` asserting that `ForgetF` is "used by `Getter`,
+    `Fold`, and read-only optics" and `TaggedF` "used by `Review`" — false at 0.9.1 as well as
+    on this branch (no optic is built on a profunctor; optics uses `ForgetF` in its own tests to
+    read through an `Iso`, `Prism` or `Traversal`). Fixed in `karpal-profunctor/README.md`;
+    migration §6 row 3b. The books' `profunctor-family.md` hedge ("conceptually") and stand.
+    **Lesson: a check I can run in a minute is not the reviewer's to run.** Four rounds of
+    "Part F — downstream" missed the front page and this file because Part F was a reading of
+    the diff, not a search of the repository for the claims this PR can falsify.
 
 Forwarded, not fixed here: **74 runnable fences in the two books (37 per language) use
 `karpal_std`** (`getting-started`, `functor-family`, `macros`, …). This crate cannot compile them
