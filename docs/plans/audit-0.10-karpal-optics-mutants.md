@@ -750,3 +750,212 @@ zero warning lines (the first run of the round-4 gate script passed `-q`, which 
 argument error and the script counted `1`. It would have been written down as a number had `1` not differed from
 `0`. Gate scripts check exit codes.), `PROPTEST_CASES=4096` 267 / 0, packaged suite **267** against the published
 `karpal-core` 0.9.1. The copy carries **35** bodies from **12** pages.
+
+
+## 14. Round 5 (2026-12-11) — a substring rule, a predicate that cannot say "cannot tell", and a layout guessed instead of read
+
+The reviewer returned **3 P1 / 2 P2 / 1 P3 — NOT CONVERGED** at `a93f507` (code `6e2a927`). All six were
+reproduced on the real checkout before any was adopted; none was refuted. All six sat in code the round-4
+own-findings commit added, or in the token rule round 4 wrote. Fixes: `9863c58`, `baade95`.
+
+### 14.1 A substring is not a token (R5-1)
+
+`fn main() { include /* token separator */ ! ("…"); }` on a newly discovered page. The guard passed, 34 / 34.
+Round 4 had refused three *substrings* — `${`, `#[path`, `include!` — and called the boundary "enforced".
+
+Patching spellings one at a time loses, and the reason is structural: `include!` is two tokens, and Rust puts
+whitespace and comments freely between tokens. So the question became not "which spellings" but "which tokens
+does every such route need". Probes — the routes were each compiled as doctests of a scratch crate depending on this one (four
+before the fix, the reviewer's before its report, all seven together afterwards:
+`/tmp/optics-r4-fix/spellings_lib.rs`); the test's bodies are those routes with unresolvable paths, since the
+guard reads text:
+
+| Probe (compiles) | What it got past |
+|---|---|
+| `include /* … */ ! (…)` and `include` ⏎ `! (…)` | the `include!` substring |
+| `use $ { concat($a, $b) } ::SimpleLens;` | the `${` substring |
+| `macro_rules! call { ($m:ident) => { $m!("/x.rs"); } } call!(include);` | both — the fence contains no refused text at all, only a macro whose *name* is a metavariable |
+| `#[cfg_attr(all(), path = "/elsewhere/hidden.rs")] mod hidden;` | the `#[path` substring |
+
+Every route needs one of: a macro metavariable (to assemble a name, or to invoke a macro through one), the
+`include` token, or the path attribute. Those are now what is refused, on raw text, wherever the walk finds
+them: `$ {`, `$m!(`, `include`, `path =`. A metavariable **on its own is allowed** — without `${…}`, the body of
+a `macro_rules!` is fixed text, so anything it brings in is written in the fence — and three book pages teach
+macros. That last point is why a blanket refusal of `$` was rejected: by script, the two books carry **667
+runnable `rust` fences on 81 pages**; **0** contain one of the four tokens, and exactly **1** contains a `$` at
+all (a plain metavariable, in a macro lesson). The rule costs nothing on real content and does not make the
+optics guard the books' macro police.
+
+The argument, in one sentence, is now written beside the table in the guard: a fence using none of those
+tokens can obtain items only through `use` and `extern crate` paths, which name the crate they reach — and
+nothing this crate depends on can mention it, because a dependency of a dependency of `karpal-optics` that
+named it would be a cycle. The first half is a convention on the books. The second half is read, not argued:
+`dependencies_do_not_reexport_this_crate` parses the crate's `[dependencies]`, walks each one's `src` in the
+repository, and fails on any file containing `karpal_optics`. **It is still not a parser of Rust and not
+claimed as one.** The failure message says the test is on raw text and what to do about a false positive
+(`$ {` in a string, a binding named `include`): reword, or mark a schematic `ignore` — the reviewer's note that
+"write the import out" is no remedy for a string literal.
+
+### 14.2 "No" is not "cannot tell" (R5-2)
+
+The README walk asked `is_file()` and `is_dir()`. Both answer `false` to a path they cannot classify. A crate
+directory in mode `000` holding an optics README was therefore *not a candidate* — inventory 35 / 12, green.
+One commit after writing "the walk is fail-closed" for the books, I had written a sibling walk that was not.
+
+Every filesystem question in that walk is now asked fallibly (`classify`, `readme_at`), and there are four
+answers, not two: absent, a page, a directory where the page should be, and cannot-classify. The last two fail
+the guard and name the path. On the real checkout: `karpal-r5locked/README.md: cannot be classified (Permission
+denied (os error 13))`, and `…/karpal-zzr5/README.md is a directory, not a page`.
+
+One arm needed a fixture I did not expect to need: `metadata` on a directory one may not *list* still
+succeeds, so the locked directory never reaches the "entry cannot be classified" arm at all. A symbolic link
+that points at itself does (`ELOOP`). That is `an_entry_that_cannot_be_classified_is_a_failure`.
+
+### 14.3 Read the marker first (R5-3) — and the bug the fix brought with it
+
+Discovery chose the packaged layout by "a book root exists beside me". A package unpacked inside a checkout
+— beside an empty `book/src/` — failed claiming ten missing pages. That was belief (c) of my own round-5
+contract, and I had never attacked it; the reviewer did, with a real `cargo package`.
+
+`Cargo.toml.orig` is now read before either discovery, and decides everything: with it, nothing beside the
+crate is looked at. A marker beside a real book page is refused as the contradiction it is, rather than
+resolved in favour of either.
+
+**The first version of this fix was wrong, and only a real package showed it.** I rebuilt
+`GuardPaths::repository()` on the new helper `at()`, which computes the crate directory as
+`root.join("karpal-optics")`. Every unpacked package is named `karpal-optics-<version>`. So in a genuine
+package the guard looked for the README and the marker in a directory that did not exist, missed the marker,
+and walked the parent — the reported bug, re-entered through a helper. The guard suite in the repository
+passed, 40 / 40, because no test there can change `CARGO_MANIFEST_DIR`. Running the guard in a real package
+failed with a message naming the wrong directory. The crate directory is now taken from the manifest, and
+`a_package_in_a_versioned_directory_is_recognised_by_its_marker` holds the shape. The real package passes in
+both layouts — `karpal-optics-0.9.1/` and `karpal-optics/` — with a book root, a workspace README and a crate
+README beside it: **40 / 0** each.
+
+**And the fix left the symmetric hole open.** Writing the round-6 contract, I attacked my own belief "the
+marker decides everything" on the real checkout: a stray `Cargo.toml.orig` in the crate directory, with the ten
+known pages hidden, printed the packaged-layout skip line and **passed**. The marker alone turned the books off.
+
+A package is two facts: the marker, *and* a manifest `cargo package` wrote — no `.workspace` key left (the
+packaged manifest carries **0**; the checkout's **11**). `is_package` now requires both, and a marker without
+the second is refused before anything is read — books present, books removed, or manifest missing ("cannot
+tell" is not "package"). On the real checkout both stray-marker shapes fail naming the workspace keys; the real
+package, whose manifest satisfies the second fact, passes beside a book root and README. `baade95`.
+
+### 14.4 Corners (R5-4)
+
+`BadMonoid` and the Setter composition witness were made wrapping in round 4, and no corner was asserted.
+Restoring checked arithmetic survived both — 195 / 0, twice. The corners are now asserted through the fixtures
+themselves: `BadMonoid` at `MAX·MAX`, `MIN·−1`, `MIN·MAX` and three associativity pairs that wrap; the Setter
+at six `(s, f)` pairs. Both mutants die with `attempt to multiply with overflow`, in
+`bad_monoid_corners_wrap_as_claimed` and `setter::…::composition_violator_is_caught`.
+
+### 14.5 CI was red, and I had not looked (R5-5)
+
+Three `labels.contains(&"…".to_string())` calls, in code `6e2a927` added. CI's Clippy line —
+`cargo clippy -p karpal-core -p karpal-algebra -p karpal-profunctor -p karpal-free -p karpal-optics
+--all-targets --all-features -- -D warnings` — was red on both runs for that SHA. I pushed without running it.
+
+The calls are gone. But the reviewer's sharper point stands and is forwarded, not fixed:
+`rust-toolchain.toml` says `channel = "nightly"` — a **floating** nightly. The installed one is
+`rustc 1.101.0-nightly (0abfedbc7 2026-10-02)`; the CI run on the fixing SHA used
+`rustc 1.102.0-nightly (e25a27c33 2026-12-10)`, which lints three things the installed one does not.
+**A local Clippy green is therefore not evidence about CI.** The evidence for R5-5 is CI's: runs
+`48702503840` and `48702494549` on `9863c58`, both `success`, read after they finished — not before.
+
+### 14.6 One sentence, once (R5-6)
+
+The copy's header said the unreadable-page guarantee twice. Once now, and wider: a page, a directory or a
+README the guard cannot read — *or cannot even classify as present or absent* — is a failure. The copy was
+regenerated from its generator; the diff is the header, no fence line.
+
+### 14.7 Mutants this round
+
+All applied alone, compiled, and restored. A kill is a named failing test.
+
+| # | Mutant | Killed by |
+|---|---|---|
+| M1 | no `$ {` matcher | `code_that_reaches_the_crate_without_naming_it_is_refused` |
+| M2 | no `$m!(` matcher | same |
+| M3 | no `include` matcher | same |
+| M4 | no `path =` matcher | same |
+| M5 | `skip_trivia` does not skip `//` comments | same — **after** a line-comment assertion was added; survived first |
+| M6 | package: discover anyway | `in_a_package_nothing_beside_the_crate_is_walked` (now with a neighbouring book root) |
+| M7 | marker / book-page contradiction not checked | `a_package_with_a_checkout_s_book_beside_it_is_refused_as_ambiguous` |
+| M8 | unreadable README = absent | `an_unreadable_crate_directory_with_a_readme_is_a_failure` |
+| M9 | directory in place of a README = page | `a_readme_that_is_a_directory_is_a_failure` |
+| M10 | unclassifiable entry = skipped | `an_entry_that_cannot_be_classified_is_a_failure` — **after** that test was written; survived first |
+| M11 | marker looked up at `root/karpal-optics` | `a_package_in_a_versioned_directory_is_recognised_by_its_marker` |
+| M12 | the marker alone makes a package | `a_stray_marker_in_a_checkout_does_not_turn_the_books_off` |
+| M13 | no stray-marker refusal | same |
+| M14 | the "normalised manifest" test inverted | `in_a_package_nothing_beside_the_crate_is_walked` |
+| M15 | marker / book-page contradiction not checked (two-fact form) | `a_package_with_a_checkout_s_book_beside_it_is_refused_as_ambiguous` |
+| M16 | an unreadable manifest counted as a package | same as M12 — **after** its "manifest missing" shape was added; survived first |
+| F1 | `BadMonoid` with checked `*`, `+` | `bad_monoid_corners_wrap_as_claimed` (overflow) |
+| F2 | Setter witness with checked `+ − *` | `setter::tests::law_teeth::composition_violator_is_caught` (overflow) |
+
+Two runs of M8 and one of M11 were **invalid, not kills**: the mutation pattern did not apply (and the script
+printed a passing test beside its own traceback), and M11 was first run with `--lib`, which cannot see an
+integration test — "0 passed; 0 failed" beside a mutant that was applied. They were re-run properly before
+being written here. The driver now refuses to print anything unless it has confirmed the mutant applied —
+and said so twice more while writing §14.3's second half (two anchors rustfmt had reflowed).
+
+### 14.8 My errors this round (25–31)
+
+25. **I refused two tokens as if they were one.** Round 4 refused `include!` — two tokens — in the same
+    commit that refused `${` *because* "whitespace cannot split it". Lesson: refuse what cannot be split; a
+    phrase can always be.
+26. **A doctrine I had just written did not reach the next function.** Fail-closed went into the book walk
+    (R4-2) and, one commit later, not into the README walk. When adding a second of a thing, re-read the
+    first one's error handling.
+27. **"Independent of parent contents", tested with nothing beside it.** A claim of independence needs the
+    dependent thing present. The discriminator was a belief in my own contract that I listed for the reviewer
+    to attack and never attacked myself.
+28. **"Corners asserted" written of three fixtures, done for one.** Doctrine 33 was coined in round 4 for
+    `put_put_only_violator`; the two fixtures repaired in the same commit got none, and the triage said
+    they did.
+29. **Pushed red.** `6e2a927` went out without the all-targets Clippy line CI runs; its three new lints were
+    in that commit's own code. Run *and read* before push was applied to tests and not to Clippy. And local
+    green on a floating toolchain is not CI green.
+30. **Two in this pass.** (a) A fix rebuilt on a helper with a hidden assumption — the crate directory is
+    always named `karpal-optics` — that nothing in the repository could falsify; a real package did, in one
+    run.    (b) Three mutation runs produced output that read as results and were not (two unapplied patterns,
+    one wrong test target). They were caught only because I read the tracebacks beside the "ok" lines.
+31. **The fix closed the reported hole and left its mirror image open.** R5-3 said "the wrong fact chose
+    the layout"; the fix made the marker that fact. A marker *alone* could then silence a checkout's books.
+    Found only because the next contract's belief list is written to be attacked by its author first.
+
+Orchestrator errors on this crate: **24 → 31**. The pattern from §13.5 holds: the compiled facts are right;
+the prose around them, the instruments that measure them, and — this round — the act of *looking* are what
+fail.
+
+### 14.9 Gates after the round-5 fixes (`baade95`; `9863c58` for everything but the two-fact rule)
+
+| Gate | Command | Result |
+|---|---|---|
+| karpal-optics | `cargo test -p karpal-optics` | **275** passed / 0 failed / 7 ignored, 4 suites = 196 lib + 41 guard + 38 doctests (267 + 1 + 7) |
+| workspace | `cargo test --workspace --all-features` | **1,687 / 0 / 12 ignored / 75 suites** (1,679 + 8) |
+| discovery + lonis | `cargo test -p karpal-discovery --features lonis` | 150 / 0, 24 suites |
+| clippy, both CI lines | `cargo clippy --workspace -- -D warnings`; the five-crate all-targets line above | exit 0, exit 0 on the installed nightly — which proves nothing about CI (§14.5). **CI on `9863c58`: both runs `success`** on `1.102.0-nightly (2026-12-10)`; on `baade95`: runs `48703918089` and `48703908814`, both `success` |
+| fmt | `cargo fmt --all --check` | exit 0 |
+| rustdoc | `cargo doc --all-features --no-deps` | exit 0, 0 unresolved |
+| no_std | `cargo build --no-default-features -p karpal-core -p karpal-profunctor -p karpal-topos` | exit 0 |
+| mdBook 0.5.3 | `mdbook build book`, `mdbook build book-ja` | exit 0, 0 warning/error lines each; books untouched (`git diff --stat bd7285f -- book book-ja`: 0 lines) |
+| property | `PROPTEST_CASES=4096 cargo test -p karpal-optics` | 274 / 0 at `9863c58`; no `proptest-regressions/` |
+| packaged suite | `cargo test -p karpal-optics` in an unpacked `cargo package` | **274 / 0** at `9863c58`; **275 / 0** at `baade95` (that run beside a book root and a workspace README) — against the published `karpal-core` 0.9.1 from the registry |
+| committed snapshots | the crate tests and the Clippy line in a detached worktree | `9863c58`: 274 / 0, exit 0. `baade95`: 275 / 0, exit 0 |
+| guard in a real package | the guard alone, package beside a book root and two READMEs | 40 / 0 at `9863c58`, in both directory layouts (`karpal-optics-0.9.1/`, `karpal-optics/`) |
+
+Counts are sums of `test result:` rows by script. The reviewer could not run mdBook in their environment; the
+line above is one measurement, mine.
+
+### 14.10 What is not claimed
+
+The token rule is a convention with an argument, not a proof that no route exists; what is claimed is that no
+route exists *without one of four unsplittable tokens*, given that `use` paths name their crate and nothing
+this crate depends on can name it back. Raw-text matching over-refuses and says so. The filesystem work was
+exercised on Linux as uid 1000 — not on Windows, not as root, and not under arbitrary concurrent mutation
+(the vanished-file branch is tested deterministically). The floating nightly is forwarded: it is a
+repository-wide toolchain decision, and this crate's audit is not where to make it. Still forwarded from
+§13.8: **74** runnable `karpal_std` fences in the books (37 per language) that no test in this repository
+compiles.
