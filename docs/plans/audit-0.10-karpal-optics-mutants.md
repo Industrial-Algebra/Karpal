@@ -1977,8 +1977,8 @@ the toolchain that compiles it. It does not say a fence is a *good* example, onl
 run an example (1c), and it does not see an absolute path (1b). The scanner is a lint over thirteen named forms
 (§17.5). The registry dev-dependencies of the guard itself are not audited. The guard refuses where it cannot read
 an outcome; a machine with no `sh` cannot run it. And the compiler is asked on every run: the guard's sync target
-takes about ten seconds, in which 554 fences are compiled in the `with_crate` environment (up to three rustdoc
-shapes) and, only when they compile there, again in `without_crate`.
+takes about ten seconds, in which 554 fences are compiled in `without_crate` first (up to three rustdoc shapes),
+short-circuiting on success, and in `with_crate` only when `without_crate` fails.
 
 **Found while adding a stable compiler to the gates; not this crate's, and not caused by this branch.** With CI's
 rustdoc flags (`RUSTDOCFLAGS='-D warnings -D missing-docs'`), `cargo doc -p karpal-core -p karpal-algebra -p

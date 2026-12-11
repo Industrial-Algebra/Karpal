@@ -724,9 +724,15 @@ fn indented_hidden_lines_are_unhidden_as_rustdoc_does() {
     let body = "    # use karpal_optics::SimpleLens;\nlet l = SimpleLens::new(|s: &i32| *s, |_, b: i32| b);\nassert_eq!(l.get(&7), 7);\n";
     assert_eq!(reach_of(body), Verdict::NeedsTheCrate);
     assert_eq!(environment().stands_alone("rust", body).unwrap(), None);
+    let unicode_body = "\u{00a0}# use karpal_optics::SimpleLens;\nlet l = SimpleLens::new(|s: &i32| *s, |_, b: i32| b);\nassert_eq!(l.get(&7), 7);\n";
+    assert_eq!(reach_of(unicode_body), Verdict::NeedsTheCrate);
     assert_eq!(
-        guard::reach::unhidden("    ##[allow(dead_code)]\n    # let x = 1;\n"),
-        "    #[allow(dead_code)]\n let x = 1;\n\n"
+        environment().stands_alone("rust", unicode_body).unwrap(),
+        None
+    );
+    assert_eq!(
+        guard::reach::unhidden("    ##[allow(dead_code)]\n    # let x = 1;\r\n#\r\n"),
+        "    #[allow(dead_code)]\n let x = 1;\n\n\n"
     );
 }
 
@@ -735,6 +741,23 @@ fn a_fence_returning_result_with_question_mark_compiles_as_rustdoc_does() {
     let body = "let l = karpal_optics::SimpleLens::new(|s: &i32| *s, |_, b: i32| b);\nlet v: i32 = \"7\".parse()?;\nassert_eq!(l.get(&v), 7);\n# Ok::<(), std::num::ParseIntError>(())\n";
     assert_eq!(reach_of(body), Verdict::NeedsTheCrate);
     assert_eq!(environment().stands_alone("rust", body).unwrap(), None);
+    // Rustdoc rejects non-unit Ok tails and explicit `return` statements in
+    // inferred-Result main; the guard must reject them too.
+    let non_unit = "let _x: i32 = \"7\".parse()?;\nOk::<u32, std::num::ParseIntError>(7)\n";
+    assert!(
+        environment()
+            .stands_alone("rust", non_unit)
+            .unwrap()
+            .is_some()
+    );
+    let explicit_return =
+        "let _x: i32 = \"7\".parse()?;\nreturn Ok::<(), std::num::ParseIntError>(());\n";
+    assert!(
+        environment()
+            .stands_alone("rust", explicit_return)
+            .unwrap()
+            .is_some()
+    );
 }
 
 #[cfg(unix)]

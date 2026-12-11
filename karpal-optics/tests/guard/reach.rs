@@ -785,7 +785,8 @@ fn compiles_in(
     body: &str,
     attempt: &Compilation<'_>,
 ) -> Result<(bool, String), String> {
-    let (first, why) = attempt(arguments, &unhidden(body))?;
+    let shown = unhidden(body);
+    let (first, why) = attempt(arguments, &shown)?;
     if first {
         return Ok((true, String::new()));
     }
@@ -794,17 +795,33 @@ fn compiles_in(
         return Ok((true, String::new()));
     }
     let why = if why2.is_empty() { why } else { why2 };
+    if !has_tail_expression(&shown) {
+        return Ok((false, why));
+    }
     attempt(arguments, &wrapped_in_result_main(body))
         .map(|(third, why3)| (third, if why3.is_empty() { why } else { why3 }))
 }
 
-/// The text rustdoc compiles for a fence: a line whose first non-space/tab
+/// Does `shown` end with a tail expression (not a `;`-terminated statement),
+/// ignoring trailing blank lines and `//` line comments? Rustdoc only infers a
+/// `Result<(), _>` return type for `main` when the body ends with an expression.
+fn has_tail_expression(shown: &str) -> bool {
+    shown
+        .lines()
+        .rev()
+        .map(str::trim)
+        .find(|line| !line.is_empty() && !line.starts_with("//"))
+        .is_some_and(|line| !line.ends_with(';'))
+}
+
+/// The text rustdoc compiles for a fence: a line whose first non-whitespace
 /// character is `#` followed by end-of-line or space is hidden from the reader
 /// and loses its marker; `##` loses one `#` while keeping leading whitespace.
 pub fn unhidden(body: &str) -> String {
     let mut out = String::with_capacity(body.len() + 1);
-    for line in body.split('\n') {
-        let trimmed = line.trim_start_matches([' ', '\t']);
+    for raw_line in body.split('\n') {
+        let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
+        let trimmed = line.trim_start();
         let indent = &line[..line.len() - trimmed.len()];
         match trimmed.strip_prefix('#') {
             Some(rest) if rest.is_empty() || rest.starts_with(' ') => {
@@ -830,13 +847,13 @@ pub fn wrapped_in_main(body: &str) -> String {
 }
 
 /// The text rustdoc compiles for a fence with no `main` whose body uses `?`
-/// and returns a `Result`: the inner attributes that open it, then the rest
-/// inside an inferred-`Result` closure in `main`.
+/// and returns `Result<(), _>`: the inner attributes that open it, then the
+/// rest inside an inferred-`Result<(), _>` closure in `main`.
 pub fn wrapped_in_result_main(body: &str) -> String {
     let (attributes, rest) = leading_inner_attributes(&unhidden(body));
     let rest = rest.trim_end_matches(['\n', '\r']);
     format!(
-        "{attributes}fn main() {{ let _ = (|| -> ::core::result::Result<_, _> {{\n{rest}\n}})(); }}\n"
+        "{attributes}fn main() {{ let _ = (|| -> ::core::result::Result<(), _> {{\n{rest}\n}})(); }}\n"
     )
 }
 
