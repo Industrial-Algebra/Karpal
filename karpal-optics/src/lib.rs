@@ -38,14 +38,18 @@
 //! This is exact wherever the join has a name: `Lens ∘ Getter = Getter`
 //! (`lens.to_getter().then(g)`), `Lens ∘ Fold = Fold`, `Lens ∘ Setter = Setter`,
 //! `Prism ∘ Review = Review` (`prism.to_review().then(r)`), `Iso ∘ X = X` and
-//! `X ∘ Iso = X` (an `Iso` converts into every family). `Traversal ∘ Getter =
-//! Fold` and `Prism ∘ Getter = Fold`.
+//! `X ∘ Iso = X` (an `Iso` converts into every family), and `Traversal ∘ Getter =
+//! Fold`.
 //!
 //! For `Lens ∘ Prism` and `Prism ∘ Lens` the exact join is an **affine
-//! traversal** (at most one focus; `Strong + Choice`) — a family this crate does
-//! not name — so those compose through [`Traversal`], a *deliberate weakening*:
-//! `lens.to_traversal().then(prism)`. `Traversal` is not "the join" of `Lens` and
-//! `Prism`; it is the family we have that can express the composite.
+//! traversal** (at most one focus; `Strong + Choice`); for `Prism ∘ Getter` and
+//! `Getter ∘ Prism` it is an **affine fold** (at most one focus, read-only).
+//! Both are families this crate does not name, so those compose through
+//! [`Traversal`] and [`Fold`] — a *deliberate weakening*:
+//! `lens.to_traversal().then(prism)`, `prism.to_fold().then(getter.to_fold())`.
+//! `Traversal` is not "the join" of `Lens` and `Prism`, nor `Fold` the join of
+//! `Prism` and `Getter`; they are the families we have that can express the
+//! composites, at the cost of the "at most one focus" information.
 //!
 //! Rows are the outer optic and columns the inner one. `A` marks an affine
 //! traversal and `Q` an affine fold (both unnamed here); `—` marks no meaningful

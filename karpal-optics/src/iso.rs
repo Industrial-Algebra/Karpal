@@ -35,7 +35,13 @@ use karpal_profunctor::Profunctor;
 /// 2. `iso.get(&iso.review(a)) == a`
 ///
 /// A polymorphic iso (`S ≠ T`, `A ≠ B`) must be one coherent family of isomorphisms: every
-/// instantiation at `S == T`, `A == B` satisfies both equations. `set`, `over` and `transform`
+/// instantiation at `S == T`, `A == B` satisfies both equations.
+///
+/// **Scope.** The equations are stated per simple instantiation. Coherence of the *mixed*
+/// instantiations is a further obligation: it holds for a parametric family — callbacks that
+/// never inspect their type parameters — and is not enforced (with `'static` type parameters
+/// a callback can read `TypeId`; [`Lens`]'s laws carry a compiled demonstration).
+/// The crate neither states equations for mixed instantiations nor tests them. `set`, `over` and `transform`
 /// are defined from `get`/`review` and inherit them. The representation enforces neither
 /// equation — `new` trusts its caller.
 pub struct Iso<S, T, A, B> {
@@ -183,8 +189,10 @@ impl<S, T, A, B> Iso<S, T, A, B> {
 
     /// Convert to a [`Prism`] that always matches.
     ///
-    /// Lawful: `preview(review(b)) = Some(forward(backward(b))) = Some(b)` by
-    /// law 1, and `review(a) = backward(a) = backward(forward(s)) = s` by law 2.
+    /// Lawful at every simple instantiation: `preview(review(b)) =
+    /// Some(forward(backward(b))) = Some(b)` by law 2, and `review(a) =
+    /// backward(a) = backward(forward(s)) = s` by law 1. It always matches, so
+    /// failure preservation is vacuous.
     pub fn to_prism(&self) -> Prism<S, T, A, B>
     where
         // Required by the `From` edge this delegates to.
@@ -605,28 +613,37 @@ mod tests {
             }
         }
 
-        /// A one-law-only violator is impossible for a *total* iso: the two
-        /// equations are converses, so breaking one at a point breaks the other
-        /// at the pre-image. Restricting the domain is the only way to separate
-        /// them, which is why the tooth above asserts both directions.
+        /// The two laws are separable, even for total callbacks — across types
+        /// of different cardinality. `Iso<(), bool>` (forward `false`, backward
+        /// `()`) satisfies law 1 universally and fails law 2 at `true`;
+        /// `Iso<bool, ()>` does the reverse. (An earlier comment here called the
+        /// equations "converses" and one-law-only violators "impossible"; that was
+        /// false — found in round 2.)
         #[test]
-        fn the_two_roundtrip_laws_are_converses() {
-            let iso = Iso::new(|n: &u8| n.wrapping_add(1), |n: u8| n.wrapping_add(2));
-            // Law 1 fails everywhere; law 2 therefore fails at the pre-image.
-            let n = 7u8;
-            let a = iso.get(&n);
-            assert_ne!(iso.review(a), n);
-            assert_ne!(iso.get(&iso.review(a)), a);
+        // The focus type is `unit`: passing that value through is the witness.
+        #[allow(clippy::unit_arg)]
+        fn the_two_roundtrip_laws_are_independent() {
+            let law1_only: SimpleIso<(), bool> = Iso::new(|_: &()| false, |_: bool| ());
+            assert_eq!(law1_only.review(law1_only.get(&())), ()); // law 1 holds
+            assert!(!(law1_only.get(&law1_only.review(true)))); // law 2 fails ...
+            assert!(!(law1_only.get(&law1_only.review(false)))); // ... at `true` only
+
+            let law2_only: SimpleIso<bool, ()> = Iso::new(|_: &bool| (), |_: ()| false);
+            assert_eq!(law2_only.get(&law2_only.review(())), ()); // law 2 holds
+            assert!(!law2_only.review(law2_only.get(&true))); // law 1 fails
         }
     }
 
-    // --- Assertion-rate probe (F12) ---
+    // --- Evaluation-count probe (F12) ---
 
-    /// Measurement probe, not a gate: `cargo test -p karpal-optics --lib -- --ignored
-    /// law_assertion_rate_report --nocapture`. Every rate must be ≥ 99%.
+    /// Evaluation-count probe, not a gate: `cargo test -p karpal-optics --lib -- --ignored
+    /// law_evaluation_count_report --nocapture`. It counts the inputs each law body below
+    /// *evaluates* — these are inline copies, not the real law tests (which contain no
+    /// conditional skips, so evaluation = assertion today). 100% is expected; it is a
+    /// regeneration check, not a coverage measure.
     #[test]
     #[ignore = "measurement probe; run with --ignored --nocapture"]
-    fn law_assertion_rate_report() {
+    fn law_evaluation_count_report() {
         use proptest::test_runner::{Config, TestRunner};
         use std::cell::Cell;
 
@@ -648,7 +665,7 @@ mod tests {
             });
             let rate = 100.0 * f64::from(asserted.get()) / f64::from(cases.get());
             println!(
-                "{name}: {}/{} asserted = {rate:.1}%",
+                "{name}: {}/{} evaluated = {rate:.1}%",
                 asserted.get(),
                 cases.get()
             );

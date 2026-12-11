@@ -243,7 +243,9 @@ optic to the result family, then composes same-family**: `lens.to_getter().then(
 is a `Getter`, `prism.to_review().then(r)` is a `Review`, `lens.to_fold().then(f)`
 is a `Fold`, and an `Iso` converts into every family, so it composes anywhere.
 `Lens ∘ Prism` has no name in this crate — the exact join is an affine traversal
-— so it weakens deliberately: `lens.to_traversal().then(prism)`. The crate docs
+— so it weakens deliberately: `lens.to_traversal().then(prism)`. Likewise
+`Prism ∘ Getter` and `Getter ∘ Prism`, whose exact join is an affine fold:
+`prism.to_fold().then(getter.to_fold())`. The crate docs
 carry the full composition table.
 
 ## License

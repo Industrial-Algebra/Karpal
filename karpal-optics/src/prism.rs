@@ -31,12 +31,19 @@ use karpal_profunctor::choice::Choice;
 /// 1. ReviewPreview: `prism.preview(&prism.review(a)) == Some(a)`  (`m(build(a)) == Ok(a)`)
 /// 2. PreviewReview: `prism.preview(&s) == Some(a) ⟹ prism.review(a) == s`
 /// 3. Failure preservation: the matcher's residual is the source itself — for a simple prism,
-///    `m(s) == Err(t) ⟹ t == s`.
+///    `m(s) == Err(t) ⟹ t == s`. For a polymorphic prism (`S ≠ T`) the residual cannot
+///    literally be `s`; the obligation is that the matcher carries the source through
+///    *unchanged*: every simple instantiation satisfies the equation, and a parametric family
+///    satisfies it at all of them or none.
 ///
 /// Law 3 is what makes `set` and `over` pass an unmatched source through *unchanged*: they
 /// return the `Err` residual, and only law 3 says that residual is `s`. A matcher such as
 /// `|s: Option<i32>| s.ok_or(Some(99))` satisfies laws 1–2 and violates law 3 — `over(None,
 /// |x| x)` would return `Some(99)`. None of the three is enforced.
+///
+/// **Scope.** The laws are stated per simple instantiation. Coherence of the mixed
+/// instantiations of a polymorphic prism is a further obligation — it holds for a
+/// parametric family and is not enforced (see [`Lens`](crate::Lens)'s laws).
 pub struct Prism<S, T, A, B> {
     /// Attempt to match. `Ok(a)` = matched, `Err(t)` = didn't match (the residual; must be `s` itself — see Laws).
     match_: Arc<dyn Fn(S) -> Result<A, T> + Send + Sync>,
@@ -792,12 +799,14 @@ mod tests {
         }
     }
 
-    // --- Assertion-rate probe (F12) ---
+    // --- Evaluation-count probe (F12) ---
 
-    /// Measurement probe, not a gate. Every rate must be ≥ 99%.
+    /// Evaluation-count probe, not a gate: counts the inputs each inline law body below
+    /// *evaluates* — not the real law tests (which contain no conditional skips, so
+    /// evaluation = assertion today). 100% is expected; a regeneration check, not coverage.
     #[test]
     #[ignore = "measurement probe; run with --ignored --nocapture"]
-    fn law_assertion_rate_report() {
+    fn law_evaluation_count_report() {
         use proptest::test_runner::{Config, TestRunner};
         use std::cell::Cell;
 
@@ -819,7 +828,7 @@ mod tests {
             });
             let rate = 100.0 * f64::from(asserted.get()) / f64::from(cases.get());
             println!(
-                "{name}: {}/{} asserted = {rate:.1}%",
+                "{name}: {}/{} evaluated = {rate:.1}%",
                 asserted.get(),
                 cases.get()
             );

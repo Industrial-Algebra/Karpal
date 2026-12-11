@@ -108,6 +108,8 @@ impl<S, T, A, B> Iso<S, T, A, B> {
 
 多相同型 (`S ≠ T`、`A ≠ B`) はひとつの整合した同型族でなければなりません: `S == T`、`A == B` に具体化したすべてのインスタンスが両方の等式を満たします。`set`、`over`、`transform` は `get`/`review` から定義され、両法則を継承します。表現はどちらの等式も強制しません — `new` は呼び出し側を信頼します。
 
+**適用範囲。** これらの等式は単純な具体化ごとに述べられています。*混合*した具体化の整合性はさらに別の義務です -- パラメトリックなファミリー (型パラメータを決して調べないコールバック) では成り立ち、強制はされません (`'static` な型パラメータではコールバックが `TypeId` を読めます。それが何を意味するかは `Lens` の法則にあります)。このクレートは混合した具体化に対する等式もテストも持ちません。
+
 
 #### 例
 
@@ -167,7 +169,7 @@ pub struct Lens<S, T, A, B> {
 pub type SimpleLens<S, A> = Lens<S, S, A, A>;
 ```
 
-四つの型パラメータは **多相更新** をサポートします: 型 `A` のフィールドを型 `B` の値で置き換え、ソースを `S` から `T` に変更できます。実際にはほとんどのレンズは `S == T` かつ `A == B` の *単純* (単相) なレンズで、`SimpleLens` がそのケースをカバーします。レンズは実行時のデータを捕捉できます: 捕捉した `i` を使う `Lens::new(|v: &Vec<i32>| v[i], …)` は `i` 番目の要素に対する lawful なレンズであり、`fn` ポインタ表現では表せません。
+四つの型パラメータは **多相更新** をサポートします: 型 `A` のフィールドを型 `B` の値で置き換え、ソースを `S` から `T` に変更できます。実際にはほとんどのレンズは `S == T` かつ `A == B` の *単純* (単相) なレンズで、`SimpleLens` がそのケースをカバーします。レンズは実行時のデータを捕捉できます: *どのフィールドに焦点を当てるか*を実行時に決められます -- `Lens::new(move |p: &Pair| if first { p.a } else { p.b }, move |mut p: Pair, x| { if first { p.a = x } else { p.b = x }; p })` はどの `first` に対しても lawful なレンズであり、`fn` ポインタ表現では表せません。法則はなおコールバックの全域性を要求します: `Vec` の範囲外を索引する (`v[i]`) ゲッターは `Vec<T>` 上のレンズではありません。
 
 
 #### メソッド
@@ -222,6 +224,8 @@ impl<S, T, A, B> Lens<S, T, A, B> {
 3. PutPut: `lens.set(lens.set(s, a), b) == lens.set(s, b)`
 
 `over(s, f)` は定義により `set(s, f(get(&s)))` です。多相レンズは三法則を満たす単純レンズに制限されなければなりません。三つのいずれも強制されません。
+
+**適用範囲。** 等式は単純な具体化ごとに述べられており、それだけでは多相ファミリーの*混合*した具体化は定まりません。パラメトリックなファミリー (型パラメータを決して調べないコールバック) には、混合した具体化が食い違う余地がなく、その場合には単純な法則が義務のすべてです。表現はパラメトリック性を強制しません: `'static` な型パラメータではコールバックが `TypeId` を読み、具体化ごとに振る舞いを変えられます。このクレートのテストにはそのようなレンズがあります -- すべての対角では lawful であり、`u8 → u16 → u8` による書き込みは `(7, 2)` に、直接の `u8 → u8` による書き込みは `(7, 0)` になります。したがって混合した具体化の整合性はコンストラクタの呼び出し側の義務であり、このクレートはそれに対する等式もテストも持ちません。
 
 
 #### 例
@@ -325,7 +329,7 @@ impl<S, T, A, B> Prism<S, T, A, B> {
 
 1. ReviewPreview: `prism.preview(&prism.review(a)) == Some(a)` (`m(build(a)) == Ok(a)`)
 2. PreviewReview: `prism.preview(&s) == Some(a) ⟹ prism.review(a) == s`
-3. Failure preservation: マッチャの残余はソースそのものです — 単純なプリズムでは `m(s) == Err(t) ⟹ t == s`。
+3. Failure preservation: マッチャの残余はソースそのものです — 単純なプリズムでは `m(s) == Err(t) ⟹ t == s`。多相プリズム (`S ≠ T`) では残余が文字どおり `s` であることはできません; 義務は、マッチャがソースを*そのまま*通すことです: すべての単純な具体化がこの等式を満たし、パラメトリックなファミリーはすべてで満たすかどこでも満たさないかのいずれかです。
 
 法則 3 が、`set` と `over` が不一致のソースを*そのまま*通過させる理由です: 両者は `Err` の残余を返し、その残余が `s` であると言っているのは法則 3 だけです。`|s: Option<i32>| s.ok_or(Some(99))` のようなマッチャは法則 1-2 を満たし法則 3 に違反します — `over(None, |x| x)` は `Some(99)` を返してしまいます。三つのいずれも強制されません。
 
@@ -440,9 +444,13 @@ Rust にはここで使えるランク 2 型がないため両方のコールバ
 
    **(b) 局所性:** `s` を固定すれば、`over(s, k)` は `k` にはそれらの焦点での値を通してのみ依存します: すべての焦点で `k` と `k'` が一致するならば `over(s, k) == over(s, k')`。
 
-どちらも他方を含意しません。すべての焦点で `k` を呼び出してから `s` をそのまま返す `modify_all` は (b) を満たします — `k` にまったく依存しないからです — が (a) には失敗します: その `set` は何もしません。焦点ではない値で `k` を読む残余は (a) を満たして (b) に失敗します。`k` が*呼ばれる*値は法則ではありません: 純粋なコールバックの下では lawful なトラバーサルはどこで `k` を呼んでもよく、退屈なものはちょうど焦点だけで呼ぶこともあります。
+どちらも他方を含意しません。すべての焦点で `k` を呼び出してから `s` をそのまま返す `modify_all` は (b) を満たします — `k` にまったく依存しないからです — が (a) には失敗します: その `set` は何もしません。トラバーサルは列挙していないデータを*更新*することもできます: `(a, [x, y])` 上で `a` だけに焦点を当て、`over` がテーブルにも `k` を写すものは、1、2、(a) を満たして (b) に失敗します (焦点ではない値から残余を単に*設定*するだけでは (b) を孤立させられません: 法則 2 の二回目の適用は、一回目に変更された残余を見るからです)。`k` が*呼ばれる*値は法則ではありません: 純粋なコールバックの下では lawful なトラバーサルはどこで `k` を呼んでもよく、退屈なものはちょうど焦点だけで呼ぶこともあります。
 
-法則 1-2 は `modify_all` だけを制約します: 任意の `get_all` を組にしても両方を満たし、`k` を無視する `modify_all` も同様です。法則 3 は `new` の呼び出し側に対する前提条件です — 型は独立した二つのクロージャを保持し、その一致を強制できません (`Traversing::wander` も同じ前提条件を述べています)。lawful なトラバーサルは安定した*形*です: `s` の焦点数を記録する残余 (`Σₙ Xₙ × Aⁿ`)、順序付けられた焦点、残余と更新後の焦点からの再構築。
+4. **形 (Shape)** -- 前提条件であり、1-3 の帰結では**ありません**。lawful なトラバーサルは安定した形です: `s` は残余と順序付けられた焦点のリスト (`Σₙ Xₙ × Aⁿ`) に分解され、`over(s, k)` は*同じ*残余から、各焦点を `k` による自身の像で置き換えて再構築します -- 焦点は**独立したスロット**です。法則 1-3 はこれを含意しません: 対角 (`get_all = |s| vec![s, s]`、`modify_all = |s, k| k(s)`) は三つすべてを満たすのに、二つの焦点に異なる値を設定できません。法則 3 と同様、`new` の呼び出し側に対する前提条件です -- 型は独立した二つのクロージャを保持し、強制できません (`Traversing::wander` も同じ前提条件を述べています)。このクレートのハーネスは状態を持つ `k` でこれを探ります。
+
+法則 1-2 は `modify_all` だけを制約します: 任意の `get_all` を組にしても両方を満たし、`k` を無視する `modify_all` も同様です。
+
+**適用範囲。** 法則は単純な具体化ごとに述べられています。多相トラバーサルの*混合*した具体化の整合性はさらに別の義務です -- パラメトリックなファミリー (型パラメータを決して調べないコールバック) では成り立ち、強制はされません。`Lens` の法則を参照してください。
 
 
 #### 例
@@ -514,7 +522,7 @@ impl<S, T, A, B> Setter<S, T, A, B> {
 1. Identity: `setter.over(s, |x| x) == s`
 2. Composition: `setter.over(setter.over(s, f), g) == setter.over(s, |x| g(f(x)))`
 
-恒等だけでは足りません — `|s, f| s + 2 * (f(s) - s)` は恒等を満たし、法則 2 に違反します。setter は*変更専用*で、焦点は 0 個でも 1 個でも多数でもかまいません; `Review` は構築専用のオプティクスです。どちらの法則も強制されません。
+法則は単純な具体化ごとに述べられており、多相プリズムの混合した具体化の整合性はさらに別の義務です -- パラメトリックなファミリーでは成り立ち、強制はされません (`Lens` の法則を参照)。
 
 
 #### 例
@@ -747,9 +755,10 @@ let click: SimplePrism<Event, i32> = Prism::new(
 let review: Review<Event, i32> = click.to_review();
 assert_eq!(review.review(3), Event::Click(3));
 
-// Reviews compose with reviews: the inner build runs first.
-let digit: Review<i32, char> = Review::new(|c: char| c.to_digit(10).unwrap() as i32);
-assert_eq!(click.to_review().then(digit).review('7'), Event::Click(7));
+// Reviews compose with reviews: the inner build runs first. The builder must be
+// total -- `char as i32` is the code point, defined for every `char`.
+let code: Review<i32, char> = Review::new(|c: char| c as i32);
+assert_eq!(click.to_review().then(code).review('A'), Event::Click(65));
 ```
 
 
@@ -766,10 +775,10 @@ join に名前がある場合は厳密です:
 - `Lens ∘ Getter = Getter` — `lens.to_getter().then(getter)`
 - `Lens ∘ Fold = Fold`、`Lens ∘ Setter = Setter` — 同様に `to_fold` / `to_setter` 経由
 - `Prism ∘ Review = Review` — `prism.to_review().then(review)`
-- `Traversal ∘ Getter = Fold` (`trav.to_fold().then(getter.to_fold())`)、`Prism ∘ Getter = Fold`
+- `Traversal ∘ Getter = Fold` — `trav.to_fold().then(getter.to_fold())`
 - `Iso ∘ X = X` と `X ∘ Iso = X` — `Iso` はすべてのファミリーに変換できます
 
-`Lens ∘ Prism` と `Prism ∘ Lens` の厳密な join は **affine traversal** (高々ひとつの焦点、`Strong + Choice`) であり、このクレートが名前を持たないファミリーです。これらは `Traversal` を通して合成され、それは*意図的な弱化*であって厳密性の主張ではありません: `lens.to_traversal().then(prism)`。`Traversal` は `Lens` と `Prism` の「join」ではなく、合成を表現できる、このクレートが持つファミリーであり、焦点が高々ひとつであるという情報を失います。
+`Lens ∘ Prism` と `Prism ∘ Lens` の厳密な join は **affine traversal** (高々ひとつの焦点、`Strong + Choice`) であり、`Prism ∘ Getter` と `Getter ∘ Prism` の厳密な join は **affine fold** (高々ひとつの焦点、読み取り専用) です。どちらもこのクレートが名前を持たないファミリーです。これらはそれぞれ `Traversal` と `Fold` を通して合成され、それは*意図的な弱化*であって厳密性の主張ではありません: `lens.to_traversal().then(prism)`、`prism.to_fold().then(getter.to_fold())`。`Traversal` は `Lens` と `Prism` の「join」ではなく、`Fold` も `Prism` と `Getter` の「join」ではなく、合成を表現できる、このクレートが持つファミリーであり、「焦点が高々ひとつ」という情報を失います。
 
 行が外側のオプティクス、列が内側のオプティクスです。`A` は affine traversal、`Q` は affine fold (どちらもここでは無名) を表し、`—` は意味のある合成がないことを表します。
 

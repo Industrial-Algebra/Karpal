@@ -294,7 +294,7 @@ assert_eq!(
 );
 ```
 
-<!-- example 11: book/src/reference/optics.md line 450 -->
+<!-- example 11: book/src/reference/optics.md line 454 -->
 
 ```rust
 use karpal_optics::{SimpleTraversal, Traversal};
@@ -319,7 +319,7 @@ let to_str: Box<dyn Fn(i32) -> String> = Box::new(|x| x.to_string());
 assert_eq!(each.transform::<ForgetF<String>>(to_str)(vec![1, 2, 3]), "123");
 ```
 
-<!-- example 12: book/src/reference/optics.md line 522 -->
+<!-- example 12: book/src/reference/optics.md line 526 -->
 
 ```rust
 use karpal_optics::{Lens, SimpleLens};
@@ -351,7 +351,7 @@ assert_eq!(
 );
 ```
 
-<!-- example 13: book/src/reference/optics.md line 606 -->
+<!-- example 13: book/src/reference/optics.md line 610 -->
 
 ```rust
 use karpal_optics::Fold;
@@ -379,7 +379,7 @@ let flat = nested.then(fold);
 assert_eq!(flat.get_all(&vec![vec![1, 2], vec![3]]), vec![1, 2, 3]);
 ```
 
-<!-- example 14: book/src/reference/optics.md line 669 -->
+<!-- example 14: book/src/reference/optics.md line 673 -->
 
 ```rust
 use karpal_optics::{Getter, Lens, SimpleLens};
@@ -405,7 +405,7 @@ let len: Getter<String, usize> = Getter::new(|s: &String| s.len());
 assert_eq!(host.to_getter().then(len).get(&cfg), 9);
 ```
 
-<!-- example 15: book/src/reference/optics.md line 729 -->
+<!-- example 15: book/src/reference/optics.md line 733 -->
 
 ```rust
 use karpal_optics::{Prism, Review, SimplePrism};
@@ -428,12 +428,13 @@ let click: SimplePrism<Event, i32> = Prism::new(
 let review: Review<Event, i32> = click.to_review();
 assert_eq!(review.review(3), Event::Click(3));
 
-// Reviews compose with reviews: the inner build runs first.
-let digit: Review<i32, char> = Review::new(|c: char| c.to_digit(10).unwrap() as i32);
-assert_eq!(click.to_review().then(digit).review('7'), Event::Click(7));
+// Reviews compose with reviews: the inner build runs first. The builder must be
+// total -- `char as i32` is the code point, defined for every `char`.
+let code: Review<i32, char> = Review::new(|c: char| c as i32);
+assert_eq!(click.to_review().then(code).review('A'), Event::Click(65));
 ```
 
-<!-- example 16: book/src/reference/optics.md line 791 -->
+<!-- example 16: book/src/reference/optics.md line 796 -->
 
 ```rust
 use karpal_optics::{Lens, SimpleLens};
@@ -494,7 +495,7 @@ assert_eq!(
 );
 ```
 
-<!-- example 17: book/src/reference/optics.md line 852 -->
+<!-- example 17: book/src/reference/optics.md line 857 -->
 
 ```rust
 use karpal_optics::{Lens, Prism, SimpleLens, SimplePrism};

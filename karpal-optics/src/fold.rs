@@ -345,15 +345,27 @@ mod tests {
 
     // --- The `fold_map` morphism law, on two instances ---
 
+    /// Every generated value stays within `-1_000..=1_000`, so no `combine` on
+    /// the way can overflow: at most twelve terms, each at most `1_000 * 1_000 +
+    /// 1_000` in magnitude. The bound is deliberate. These two tests are about
+    /// `fold_map`, not about the `Monoid for i32` instance's overflow policy — and
+    /// that policy differs between the published `karpal-core` 0.9.1 (checked
+    /// addition, which panics in a debug build) and the audited branch (wrapping).
+    /// A packaged `karpal-optics` resolves the published core, and with unbounded
+    /// `i32` these two tests fail there for a reason that is not theirs.
+    fn bounded_i32() -> proptest::strategy::BoxedStrategy<i32> {
+        (-1_000i32..=1_000).boxed()
+    }
+
     proptest! {
         /// `fold_map(&s, |a| f(a).combine(g(a)))` is
         /// `fold_map(&s, f).combine(fold_map(&s, g))` — over the additive
         /// monoid on `i32`.
         #[test]
         fn law_fold_map_morphism_i32(
-            v in prop::collection::vec(any::<i32>(), 0..12),
-            add in any::<i32>(),
-            mul in any::<i32>(),
+            v in prop::collection::vec(bounded_i32(), 0..12),
+            add in bounded_i32(),
+            mul in bounded_i32(),
         ) {
             let fold = vec_fold();
             let f = move |x: i32| x.wrapping_mul(mul);
@@ -367,9 +379,9 @@ mod tests {
         /// structure), still over the additive `i32` monoid.
         #[test]
         fn law_fold_map_morphism_composed_fold(
-            v in prop::collection::vec(any::<i32>(), 0..12),
-            add in any::<i32>(),
-            mul in any::<i32>(),
+            v in prop::collection::vec(bounded_i32(), 0..12),
+            add in bounded_i32(),
+            mul in bounded_i32(),
         ) {
             let composed = nested_vec_fold().then(vec_fold());
             let data: Vec<Vec<i32>> = v.chunks(3).map(<[i32]>::to_vec).collect();
@@ -543,10 +555,12 @@ mod tests {
         }
     }
 
-    /// Measurement probe, not a gate. Every rate must be ≥ 99%.
+    /// Evaluation-count probe, not a gate: counts the inputs each inline law body below
+    /// *evaluates* — not the real law tests (which contain no conditional skips, so
+    /// evaluation = assertion today). 100% is expected; a regeneration check, not coverage.
     #[test]
     #[ignore = "measurement probe; run with --ignored --nocapture"]
-    fn law_assertion_rate_report() {
+    fn law_evaluation_count_report() {
         use proptest::test_runner::{Config, TestRunner};
         use std::cell::Cell;
 
@@ -568,7 +582,7 @@ mod tests {
             });
             let rate = 100.0 * f64::from(asserted.get()) / f64::from(cases.get());
             println!(
-                "{name}: {}/{} asserted = {rate:.1}%",
+                "{name}: {}/{} evaluated = {rate:.1}%",
                 asserted.get(),
                 cases.get()
             );

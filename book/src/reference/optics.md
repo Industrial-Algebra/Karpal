@@ -106,7 +106,7 @@ For a simple iso (`SimpleIso<S, A>`), with `s: S`, `a: A`:
 1. `iso.review(iso.get(&s)) == s`
 2. `iso.get(&iso.review(a)) == a`
 
-A polymorphic iso (`S ≠ T`, `A ≠ B`) must be one coherent family of isomorphisms: every instantiation at `S == T`, `A == B` satisfies both equations. `set`, `over` and `transform` are defined from `get`/`review` and inherit them. The representation enforces neither equation -- `new` trusts its caller.
+A polymorphic iso (`S ≠ T`, `A ≠ B`) must be one coherent family of isomorphisms: every instantiation at `S == T`, `A == B` satisfies both equations. `set`, `over` and `transform` are defined from `get`/`review` and inherit them. The representation enforces neither equation -- `new` trusts its caller. **Scope.** Those equations are stated per simple instantiation. Coherence of the *mixed* instantiations is a further obligation: it holds for a parametric family -- callbacks that never inspect their type parameters -- and is not enforced (with `'static` type parameters a callback can read `TypeId`; the `Lens` laws say what that means). The crate neither states equations for mixed instantiations nor tests them.
 
 
 #### Example
@@ -167,7 +167,7 @@ pub struct Lens<S, T, A, B> {
 pub type SimpleLens<S, A> = Lens<S, S, A, A>;
 ```
 
-The four type parameters support **polymorphic update**: you can replace a field of type `A` with a value of type `B`, changing the source from `S` to `T`. In practice most lenses are *simple* (monomorphic), where `S == T` and `A == B`; `SimpleLens` covers that case. A lens may capture run-time data: `Lens::new(|v: &Vec<i32>| v[i], …)` with a captured `i` is a lawful lens over the `i`-th element, which a `fn`-pointer representation cannot express.
+The four type parameters support **polymorphic update**: you can replace a field of type `A` with a value of type `B`, changing the source from `S` to `T`. In practice most lenses are *simple* (monomorphic), where `S == T` and `A == B`; `SimpleLens` covers that case. A lens may capture run-time data: *which field it focuses on* can be decided at run time -- `Lens::new(move |p: &Pair| if first { p.a } else { p.b }, move |mut p: Pair, x| { if first { p.a = x } else { p.b = x }; p })` is a lawful lens for every `first`, which a `fn`-pointer representation cannot express. The laws still demand total callbacks: a getter that indexes a `Vec` out of range (`v[i]`) is not a lens on `Vec<T>`.
 
 
 #### Methods
@@ -221,7 +221,7 @@ For a simple lens (`SimpleLens<S, A>`), with `s: S`, `a, b: A`:
 2. PutGet: `lens.get(&lens.set(s, a)) == a`
 3. PutPut: `lens.set(lens.set(s, a), b) == lens.set(s, b)`
 
-`over(s, f)` is `set(s, f(get(&s)))` by definition. A polymorphic lens must restrict to a simple lens satisfying the three laws. None of the three is enforced.
+`over(s, f)` is `set(s, f(get(&s)))` by definition. A polymorphic lens must restrict to a simple lens satisfying the three laws. None of the three is enforced. **Scope.** The equations are stated per simple instantiation, and they do not by themselves fix the *mixed* instantiations of a polymorphic family. A parametric family -- callbacks that never inspect their type parameters -- has nothing its mixed instantiations could disagree about, so for one of those the simple laws are the whole obligation. The representation does not enforce parametricity: with `'static` type parameters a callback can read `TypeId` and change behaviour per instantiation. The crate's tests include such a lens -- lawful at every diagonal, a write through `u8 → u16 → u8` reaching `(7, 2)` where the direct `u8 → u8` write reaches `(7, 0)`. Coherence of mixed instantiations is therefore an obligation on the constructor's caller; the crate neither states equations for them nor tests them.
 
 
 #### Example
@@ -325,9 +325,9 @@ Let `m` be the constructor's matcher and `build` its builder. For a simple prism
 
 1. ReviewPreview: `prism.preview(&prism.review(a)) == Some(a)` (`m(build(a)) == Ok(a)`)
 2. PreviewReview: `prism.preview(&s) == Some(a) ⟹ prism.review(a) == s`
-3. Failure preservation: the matcher's residual is the source itself -- for a simple prism, `m(s) == Err(t) ⟹ t == s`.
+3. Failure preservation: the matcher's residual is the source itself -- for a simple prism, `m(s) == Err(t) ⟹ t == s`. For a polymorphic prism (`S ≠ T`) the residual cannot literally be `s`; the obligation is that the matcher carries the source through *unchanged*: every simple instantiation satisfies the equation, and a parametric family satisfies it at all of them or none.
 
-Law 3 is what makes `set` and `over` pass an unmatched source through *unchanged*: they return the `Err` residual, and only law 3 says that residual is `s`. A matcher such as `|s: Option<i32>| s.ok_or(Some(99))` satisfies laws 1-2 and violates law 3 -- `over(None, |x| x)` would return `Some(99)`. None of the three is enforced.
+Law 3 is what makes `set` and `over` pass an unmatched source through *unchanged*: they return the `Err` residual, and only law 3 says that residual is `s`. A matcher such as `|s: Option<i32>| s.ok_or(Some(99))` satisfies laws 1-2 and violates law 3 -- `over(None, |x| x)` would return `Some(99)`. None of the three is enforced. The laws are stated per simple instantiation; coherence of the mixed instantiations of a polymorphic prism is a further obligation -- it holds for a parametric family and is not enforced (see the `Lens` laws).
 
 
 #### Example
@@ -440,9 +440,13 @@ Assume pure, total callbacks and observational equality. For a simple traversal 
 
    **(b) locality:** for a fixed `s`, `over(s, k)` depends on `k` only through `k`'s values at those foci: if `k` and `k'` agree on every focus, `over(s, k) == over(s, k')`.
 
-Neither implies the other. A `modify_all` that calls `k` on every focus and returns `s` unchanged satisfies (b) — it does not depend on `k` at all — and fails (a): its `set` is a no-op. A residual that reads `k` at a value which is not a focus satisfies (a) and fails (b). Which values `k` is *called* on is not a law: under pure callbacks a lawful traversal may call `k` anywhere, and a degenerate one may call it on exactly the foci.
+Neither implies the other. A `modify_all` that calls `k` on every focus and returns `s` unchanged satisfies (b) — it does not depend on `k` at all — and fails (a): its `set` is a no-op. A traversal can also *update* unenumerated data: one on `(a, [x, y])` focusing `a` alone, whose `over` maps `k` over the table too, satisfies 1, 2 and (a) and fails (b). (A residual merely *set* from `k` at a non-focus value does not isolate (b): the second pass of law 2 sees the residual the first pass changed.) Which values `k` is *called* on is not a law: under pure callbacks a lawful traversal may call `k` anywhere, and a degenerate one may call it on exactly the foci.
 
-Laws 1-2 constrain `modify_all` alone: a pair with an arbitrary `get_all` satisfies them, and so does a `modify_all` that ignores `k`. Law 3 is a precondition on `new`'s caller -- the type stores two independent closures and cannot enforce their agreement (`Traversing::wander` states the same precondition). A lawful traversal is a stable *shape*: a residual recording how many foci `s` has (`Σₙ Xₙ × Aⁿ`), the foci in order, and a rebuild from the residual and the updated foci.
+4. **Shape** -- a precondition, **not** a consequence of 1-3. A lawful traversal is a stable shape: `s` factors as a residual and an ordered list of foci (`Σₙ Xₙ × Aⁿ`), and `over(s, k)` rebuilds from the *same* residual with each focus replaced by its own image under `k` -- the foci are **independent slots**. Laws 1-3 do not imply this: the diagonal `get_all = |s| vec![s, s]`, `modify_all = |s, k| k(s)` satisfies all of them and cannot set two foci to different values. Like law 3 it is a precondition on `new`'s caller -- the type stores two independent closures and cannot enforce it (`Traversing::wander` states the same precondition). The crate's harness probes it with a stateful `k`.
+
+Laws 1-2 constrain `modify_all` alone: a pair with an arbitrary `get_all` satisfies them, and so does a `modify_all` that ignores `k`.
+
+**Scope.** The laws are stated per simple instantiation. Coherence of the mixed instantiations of a polymorphic traversal is a further obligation -- it holds for a parametric family (callbacks that never inspect their type parameters) and is not enforced; see the `Lens` laws.
 
 
 #### Example
@@ -514,7 +518,7 @@ A `Setter` has no `transform`: it stores one callback and is not a profunctor-en
 1. Identity: `setter.over(s, |x| x) == s`
 2. Composition: `setter.over(setter.over(s, f), g) == setter.over(s, |x| g(f(x)))`
 
-Identity alone does not suffice -- `|s, f| s + 2 * (f(s) - s)` satisfies it and fails law 2. A setter is *modify-only* and may have zero, one, or many foci; `Review` is the construction-only optic. Neither law is enforced.
+Identity alone does not suffice -- `|s, f| s + 2 * (f(s) - s)` satisfies it and fails law 2. A setter is *modify-only* and may have zero, one, or many foci; `Review` is the construction-only optic. Neither law is enforced. The laws are stated per simple instantiation; coherence of the mixed instantiations of a polymorphic setter is a further obligation (see the `Lens` laws).
 
 
 #### Example
@@ -747,9 +751,10 @@ let click: SimplePrism<Event, i32> = Prism::new(
 let review: Review<Event, i32> = click.to_review();
 assert_eq!(review.review(3), Event::Click(3));
 
-// Reviews compose with reviews: the inner build runs first.
-let digit: Review<i32, char> = Review::new(|c: char| c.to_digit(10).unwrap() as i32);
-assert_eq!(click.to_review().then(digit).review('7'), Event::Click(7));
+// Reviews compose with reviews: the inner build runs first. The builder must be
+// total -- `char as i32` is the code point, defined for every `char`.
+let code: Review<i32, char> = Review::new(|c: char| c as i32);
+assert_eq!(click.to_review().then(code).review('A'), Event::Click(65));
 ```
 
 
@@ -766,10 +771,10 @@ This is exact wherever the join has a name:
 - `Lens ∘ Getter = Getter` -- `lens.to_getter().then(getter)`
 - `Lens ∘ Fold = Fold`, `Lens ∘ Setter = Setter` -- likewise through `to_fold` / `to_setter`
 - `Prism ∘ Review = Review` -- `prism.to_review().then(review)`
-- `Traversal ∘ Getter = Fold` (`trav.to_fold().then(getter.to_fold())`), `Prism ∘ Getter = Fold`
+- `Traversal ∘ Getter = Fold` -- `trav.to_fold().then(getter.to_fold())`
 - `Iso ∘ X = X` and `X ∘ Iso = X` -- an `Iso` converts into every family
 
-For `Lens ∘ Prism` and `Prism ∘ Lens` the exact join is an **affine traversal** -- at most one focus, `Strong + Choice` -- a family this crate does not name. Those compose through `Traversal`, and that is a *deliberate weakening*, not a claim of exactness: `lens.to_traversal().then(prism)`. `Traversal` is not "the join" of `Lens` and `Prism`; it is the family we have that can express the composite, and it loses the information that the focus is at most one.
+For `Lens ∘ Prism` and `Prism ∘ Lens` the exact join is an **affine traversal** -- at most one focus, `Strong + Choice` -- and for `Prism ∘ Getter` and `Getter ∘ Prism` it is an **affine fold** -- at most one focus, read-only. Both are families this crate does not name. Those compose through `Traversal` and `Fold` respectively, and that is a *deliberate weakening*, not a claim of exactness: `lens.to_traversal().then(prism)`, `prism.to_fold().then(getter.to_fold())`. `Traversal` is not "the join" of `Lens` and `Prism`, and `Fold` is not the join of `Prism` and `Getter`; they are the families we have that can express the composites, at the cost of the "at most one focus" information.
 
 Rows are the outer optic and columns the inner one. `A` marks an affine traversal and `Q` an affine fold (both unnamed here); `—` marks no meaningful composite.
 

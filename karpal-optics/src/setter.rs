@@ -23,7 +23,9 @@ use crate::optic::Optic;
 ///
 /// Identity alone does not suffice — `|s, f| s + 2 * (f(s) - s)` satisfies it and fails law 2.
 /// A setter is *modify-only* and may have zero, one, or many foci; `Review` is the
-/// construction-only optic. Neither law is enforced.
+/// construction-only optic. Neither law is enforced. The laws are stated per simple
+/// instantiation; coherence of the mixed instantiations of a polymorphic setter is a
+/// further obligation (see [`Lens`](crate::Lens)'s laws).
 pub struct Setter<S, T, A, B> {
     #[allow(clippy::type_complexity)]
     modify: Arc<dyn Fn(S, &dyn Fn(A) -> B) -> T + Send + Sync>,
@@ -356,10 +358,12 @@ mod tests {
         }
     }
 
-    /// Measurement probe, not a gate. Every rate must be ≥ 99%.
+    /// Evaluation-count probe, not a gate: counts the inputs each inline law body below
+    /// *evaluates* — not the real law tests (which contain no conditional skips, so
+    /// evaluation = assertion today). 100% is expected; a regeneration check, not coverage.
     #[test]
     #[ignore = "measurement probe; run with --ignored --nocapture"]
-    fn law_assertion_rate_report() {
+    fn law_evaluation_count_report() {
         use proptest::test_runner::{Config, TestRunner};
         use std::cell::Cell;
 
@@ -381,7 +385,7 @@ mod tests {
             });
             let rate = 100.0 * f64::from(asserted.get()) / f64::from(cases.get());
             println!(
-                "{name}: {}/{} asserted = {rate:.1}%",
+                "{name}: {}/{} evaluated = {rate:.1}%",
                 asserted.get(),
                 cases.get()
             );

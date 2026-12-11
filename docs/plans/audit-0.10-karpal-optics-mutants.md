@@ -122,9 +122,9 @@ exhaustively in §4).
 | Fixture | Enumeration | Time (debug, incl. cargo) |
 |---|---|---|
 | `iso.rs` `succ_iso` (u8) | all 256 sources, both roundtrip laws; plus `offset_iso` at `{i32::MIN, MIN+1, -1, 0, 1, MAX-1, MAX}` for offsets `{0, ±1, MAX, MIN}` | 56 ms |
-| `prism.rs` `chosen_variant_prism` over `Either<u8>` | ReviewPreview over all 256 replacements; PreviewReview + failure preservation + `set` over all 512 sources × 256 replacements, for **both** run-time choices | 59 ms |
+| `prism.rs` `chosen_variant_prism` over `Either<u8>` | for **both** run-time choices: ReviewPreview over all 256 replacements; PreviewReview and `set` over the 256 *matched* sources × 256 replacements; failure preservation and `set` over the 256 *unmatched* sources × **six** replacements (`{0, 1, 127, 128, 254, 255}` — a corner set, not the full 256) | 59 ms |
 | `lens.rs` `first_byte_lens` over `BytePair { u8, u8 }` | GetPut over all 65 536 sources; PutGet over all 65 536 sources × 256 replacements (16.7 M); PutPut over the 256 sources with `second = 0` × all 256 first writes × all 256 second writes (16.7 M) — the full `256²` second-write set was affordable, so **no corner-set reduction was used** | 457 ms |
-| `traversal.rs` `byte_slice_traversal` (over `Vec<u8>`) | all 256 one-element sources × 256 replacements: identity, coherence, `set`, and composition with a second constant map | 89 ms |
+| `traversal.rs` `byte_slice_traversal` (over `Vec<u8>`) | 256 one-element sources: identity once per source; × 256 replacements `b`: enumeration, `over` to a constant, `set`, and composition of `+b` with the second map **`×3`** (both wrapping) — one second map, not a set | 89 ms |
 
 ---
 
@@ -344,8 +344,85 @@ It passes law 1, law 2, locality (it does not depend on `k` at all) and the "whi
 - **(a) update coherence:** `get_all(&trav.over(s, k)) == get_all(&s).into_iter().map(k).collect::<Vec<_>>()`.
 - **(b) locality:** for fixed `s`, `k =₍foci₎ k' ⟹ over(s, k) == over(s, k')`.
 
-They are independent. (a)-without-(b): a residual that reads `k` at a non-focus value — `over(s, k) = (k(a), if k(0) > 5 {'z'} else {c})` for `s = (i32, char)` — satisfies laws 1, 2 and (a) and fails (b). (b)-without-(a): the probe above. And **"calls `k` on exactly the foci" is not a law**: under pure callbacks a lawful traversal may call `k` anywhere; it stays in the harness as a stronger probe of the crate's own fixtures, re-labelled as such.
+They are independent. (a)-without-(b): a traversal on `(a, [x, y])` that enumerates `a` only and whose `over` also maps `k` over the table (`table.map(f).map(g)` is `table.map(g ∘ f)`, so law 2 survives) — compiled as `residual_mapping_traversal_passes_laws_1_2_and_update_coherence`. *(Round 2, R2-5: the witness first recorded here was `over(s, k) = (k(a), if k(0) > 5 {'z'} else {c})` for `s = (i32, char)`. It does not isolate (b) — it fails law 2 as well: `+10` sets the residual to `'z'`, `−10` keeps it, and the identity composite restores `'a'`. A residual merely **set** from `k` at a non-focus value never works for this role, because the second pass of law 2 sees the residual the first pass changed.)* (b)-without-(a): the probe above. And **"calls `k` on exactly the foci" is not a law**: under pure callbacks a lawful traversal may call `k` anywhere; it stays in the harness as a stronger probe of the crate's own fixtures, re-labelled as such.
 
 Changes: law 3 is now the two equations (code, EN, JA) with the independence paragraph; the harness gains `assert_over_updates_the_foci` (k = `const a0`), paired with the locality check at all nine call sites; two new tests — `do_nothing_traversal_passes_everything_but_update_coherence` and `…_is_rejected_by_update_coherence` (`should_panic`). The `Traversing::wander` doc in `karpal-profunctor` already says "the foci that `modify_all(s, k)` **updates**" — correct, untouched.
 
 Gates: `karpal-optics` **225** (187 lib + 16 guard + 22 doctests), workspace **1,597**, discovery+lonis 150, clippy 0 (one `doc_overindented_list_items` in the new law text, fixed), rustdoc 0, fmt clean, mdBook EN+JA 0.
+
+---
+
+## 11. Round 2 (2026-12-11) — the orchestrator's own evidence, re-derived after the reviewer broke it
+
+The round-2 reviewer report is on PR #189 (verbatim). Four of its thirteen findings were defects in
+things this record or the crate docs called fixed. Each was reproduced before it was adopted.
+
+### 11.1 Witnesses that isolated nothing (R2-5) — replaced, and each new one law-tested
+
+| Claimed | What it actually did | Replaced by (compiled) |
+|---|---|---|
+| "Totality makes the two inverse laws inseparable" (`iso.rs`) | false | `SimpleIso<(), bool>` (law 1 only) and `SimpleIso<bool, ()>` (law 2 only) — `the_two_roundtrip_laws_are_independent` |
+| "PutGet-only" clamp lens | also failed GetPut above the clamp | doubles-getter / halves-setter: GetPut and PutPut hold; PutGet fails exactly on odd replacements — `put_get_violator_is_caught` |
+| "GetPut-only" lens on a struct | correct, under-asserted | now asserts the positive case too (GetPut holds when the hidden field is zero) and laws 2–3 over a range — `get_put_violator_is_caught` |
+| §10.4's "(a)-without-(b)" traversal: residual *set* from `k(0)` | **fails law 2 as well** — `+10` sets the residual to `'z'`, `−10` keeps it, the identity composite restores `'a'` (the reviewer's reproduction) | a traversal on `(a, [x, y])` enumerating `a` only whose `over` maps `k` over the table: `table.map(f).map(g)` is `table.map(g ∘ f)`, so 1, 2 and (a) hold and (b) fails — `residual_mapping_traversal_passes_laws_1_2_and_update_coherence` + `…_is_rejected_by_locality` |
+
+Rule drawn: a residual merely *set* from `k` at a non-focus value can never play this role — the
+second pass of law 2 sees the residual the first pass changed.
+
+### 11.2 Shape is not a consequence of laws 1–3 (R2-3)
+
+The diagonal (`get_all = |s| vec![s, s]`, `over = |s, k| k(s)`) satisfies identity, composition, update
+coherence and locality, and cannot put two different values in its two foci. Compiled both ways:
+`diagonal_traversal_passes_laws_1_to_3` and `diagonal_traversal_is_rejected_by_independence`. The
+harness gained `assert_foci_are_independently_settable` (a stateful `k` returns a distinct value per
+call; the result must carry them at the enumerated foci, in order), paired at all ten coherence call
+sites (nine `i32`, one `u8`). It is a fixture probe like the call probe: it assumes the fixtures hand
+`k` each focus exactly once, in order.
+
+### 11.3 The laws are per simple instantiation (R2-4)
+
+`scope_diagonal_laws_do_not_pin_mixed_instantiations`: a lens family lawful at every diagonal, whose
+setter reads `TypeId`. A write through `u8 → u16 → u8` reaches `(7, 2)`; the direct `u8 → u8` write
+reaches `(7, 0)`. `then` does **not** express this (it composes on the focus — `E0277`); the witness
+is the sequential mixed-instantiation `set`. A `compile_fail` doctest on `Lens` records that a
+*value* of `Lens<S, …>` cannot exist for a non-`'static` `S` (naming the type in a signature is
+allowed — an earlier draft of that doctest claimed otherwise and was refuted by rustc).
+
+### 11.4 Corrections to this record (R2-5, R2-11)
+
+- §3 table, `prism.rs` row: the *unmatched* branch uses **six** replacements (`{0, 1, 127, 128, 254,
+  255}`), not 256. The matched branch uses all 256.
+- §3 table, `traversal.rs` row: the second composition map is **`×3`** (wrapping) — "a second
+  constant map" misdescribed it.
+- §10.4: the witness, as above.
+
+### 11.5 Found by a gate this record did not have: the whole packaged suite
+
+`cargo package` drops path dependencies, so the packaged crate resolves the **published**
+`karpal-core` 0.9.1. Running the crate's full suite there (never done before this round — only the
+book guard had been run inside a package) failed two tests:
+
+```
+fold::tests::law_fold_map_morphism_i32            panicked in karpal-core-0.9.1/src/semigroup.rs:24
+fold::tests::law_fold_map_morphism_composed_fold  "attempt to add with overflow"
+```
+
+The published core's `Semigroup for i32` is `self + other` (checked — panics in debug); the audited
+branch's is `self.wrapping_add(other)`. Both tests fold arbitrary `i32` under `Sum`, so they were
+asserting the dependency's overflow policy, not `fold_map`. Their generators are now bounded to
+`-1_000..=1_000` (at most twelve terms of magnitude ≤ 1_000 · 1_000 + 1_000 — no `combine` can
+overflow), and the packaged suite is green against the published core. The 0.10.0 release pairs the
+crate with the wrapping core anyway (core publishes first), but a test's truth must not depend on
+which core is on disk.
+
+**New gate, kept:** package the crate, unpack it, `cargo test` the whole thing — 192 + 21 + 29 + 1.
+
+### 11.6 Gates after round 2
+
+`karpal-optics` **243** (192 lib + 21 guard + **30 doctests**: 29 book/README fences + the
+`compile_fail` on `Lens`) · workspace **1,615** · discovery + lonis 150 · clippy `-D warnings` 0 ·
+rustdoc `-D warnings -D missing-docs` 0 · fmt clean · mdBook EN + JA 0 · `PROPTEST_CASES=4096` green ·
+no `proptest-regressions/` · packaged suite green against published dependencies · book guard: three
+fail-open skips closed (a skip now needs `Cargo.toml.orig`, which only a packaged crate has) —
+red-teamed by renaming `book/`, `book-ja/` and `netlify.toml` away in the real checkout: all three
+tests fail, naming what is missing.

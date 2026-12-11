@@ -16,7 +16,7 @@ use karpal_profunctor::Traversing;
 /// # Laws
 ///
 /// Assume pure, total callbacks and observational equality. For a simple traversal
-/// (`SimpleTraversal<S, A>`), with `s: S` and `f, g: A -> A`:
+/// (`SimpleTraversal<S, A>`), with `s: S` and `f, g, k, k': A -> A`:
 ///
 /// 1. Identity:     `trav.over(s, |x| x) == s`
 /// 2. Composition:  `trav.over(trav.over(s, f), g) == trav.over(s, |x| g(f(x)))`
@@ -27,16 +27,30 @@ use karpal_profunctor::Traversing;
 ///    those foci: if `k` and `k'` agree on every focus, `over(s, k) == over(s, k')`.
 ///
 /// Neither implies the other. A `modify_all` that calls `k` on every focus and returns `s`
-/// unchanged satisfies (b) — it does not depend on `k` at all — and fails (a). A residual
-/// that reads `k` at a value which is not a focus satisfies (a) and fails (b). Which values
+/// unchanged satisfies (b) — it does not depend on `k` at all — and fails (a). A traversal can
+/// also *update* unenumerated data: one on `(a, [x, y])` focusing `a` alone, whose `over` maps
+/// `k` over the table too, satisfies 1, 2 and (a) — mapping is composed elementwise — and fails
+/// (b). (A residual merely *set* from `k` at a non-focus value does not isolate (b): the second
+/// pass of law 2 sees the residual the first pass changed.) Which values
 /// `k` is *called* on is not a law: under pure callbacks a lawful traversal may call `k`
 /// anywhere, and a degenerate one may call it on exactly the foci.
 ///
+/// 4. Shape — a precondition, **not** a consequence of 1–3. A lawful traversal is a stable
+///    shape: `s` factors as a residual and an ordered list of foci (`Σₙ Xₙ × Aⁿ`), and
+///    `over(s, k)` rebuilds from the *same* residual with each focus replaced by its own
+///    image under `k` — the foci are **independent slots**. Laws 1–3 do not imply this: the
+///    diagonal `get_all = |s| vec![s, s]`, `modify_all = |s, k| k(s)` satisfies all of them
+///    and cannot set two foci to different values. Like law 3 it is a precondition on
+///    `new`'s caller — the type stores two independent closures and cannot enforce it
+///    (`Traversing::wander` states the same precondition). The crate's harness probes it
+///    with a stateful `k`.
+///
 /// Laws 1–2 constrain `modify_all` alone: a pair with an arbitrary `get_all` satisfies them,
-/// and so does a `modify_all` that ignores `k`. Law 3 is a precondition on `new`'s caller — the type stores two independent closures and
-/// cannot enforce their agreement (`Traversing::wander` states the same precondition). A
-/// lawful traversal is a stable *shape*: a residual recording how many foci `s` has
-/// (`Σₙ Xₙ × Aⁿ`), the foci in order, and a rebuild from the residual and the updated foci.
+/// and so does a `modify_all` that ignores `k`.
+///
+/// **Scope.** The laws are stated per simple instantiation. Coherence of the mixed
+/// instantiations of a polymorphic traversal is a further obligation — it holds for a
+/// parametric family and is not enforced (see [`Lens`](crate::Lens)'s laws).
 ///
 /// # Composition
 ///
@@ -497,6 +511,37 @@ mod tests {
         assert_eq!(visited.into_inner(), trav.get_all(s));
     }
 
+    /// Law 4 (shape), probed: the foci are *independent slots*. With a stateful
+    /// `k` that returns a distinct value on each call, a lawful traversal's
+    /// result carries those values at the enumerated foci, in call order. The
+    /// diagonal (`|s| vec![s, s]`, `|s, k| k(s)`) fails this and nothing else.
+    /// A fixture probe, like the call probe: it assumes the fixtures hand `k`
+    /// each focus exactly once, in order.
+    fn assert_foci_are_independently_settable<S: Clone>(trav: &SimpleTraversal<S, i32>, s: &S) {
+        let n = trav.get_all(s).len();
+        let calls = std::cell::Cell::new(0i64);
+        let tagged = trav.over(s.clone(), |_| {
+            let i = calls.get();
+            calls.set(i + 1);
+            1_000_000 + i as i32
+        });
+        let expected: Vec<i32> = (0..n as i32).map(|i| 1_000_000 + i).collect();
+        assert_eq!(trav.get_all(&tagged), expected);
+    }
+
+    /// The same probe for `u8` foci (the iso fixture).
+    fn assert_u8_foci_are_independently_settable<S: Clone>(trav: &SimpleTraversal<S, u8>, s: &S) {
+        let n = trav.get_all(s).len();
+        let calls = std::cell::Cell::new(0u8);
+        let tagged = trav.over(s.clone(), |_| {
+            let i = calls.get();
+            calls.set(i + 1);
+            200 + i
+        });
+        let expected: Vec<u8> = (0..n as u8).map(|i| 200 + i).collect();
+        assert_eq!(trav.get_all(&tagged), expected);
+    }
+
     /// Law 3(a), update coherence: `over` really updates the foci —
     /// `get_all(&trav.over(s, k)) == get_all(&s).map(k)`. Checked with
     /// `k = const a0`: every enumerated focus must come back as `a0`.
@@ -549,6 +594,7 @@ mod tests {
             assert_get_all_matches_modify_all(&trav, &v);
             assert_result_depends_only_on_foci(&trav, &v, a0);
             assert_over_updates_the_foci(&trav, &v, a0);
+            assert_foci_are_independently_settable(&trav, &v);
         }
 
         #[test]
@@ -558,12 +604,14 @@ mod tests {
             assert_get_all_matches_modify_all(&two_deep, &data);
             assert_result_depends_only_on_foci(&two_deep, &data, a0);
             assert_over_updates_the_foci(&two_deep, &data, a0);
+            assert_foci_are_independently_settable(&two_deep, &data);
 
             let three_deep = triply_nested_vecs().then(nested_vecs()).then(vec_each_traversal());
             let deep = chunk9(&v);
             assert_get_all_matches_modify_all(&three_deep, &deep);
             assert_result_depends_only_on_foci(&three_deep, &deep, a0);
             assert_over_updates_the_foci(&three_deep, &deep, a0);
+            assert_foci_are_independently_settable(&three_deep, &deep);
         }
 
         #[test]
@@ -573,6 +621,7 @@ mod tests {
             assert_get_all_matches_modify_all(&trav, &p);
             assert_result_depends_only_on_foci(&trav, &p, a0);
             assert_over_updates_the_foci(&trav, &p, a0);
+            assert_foci_are_independently_settable(&trav, &p);
         }
 
         /// Both branches: a matching variant and a non-matching one.
@@ -582,9 +631,11 @@ mod tests {
             assert_get_all_matches_modify_all(&trav, &Val::Int(n));
             assert_result_depends_only_on_foci(&trav, &Val::Int(n), a0);
             assert_over_updates_the_foci(&trav, &Val::Int(n), a0);
+            assert_foci_are_independently_settable(&trav, &Val::Int(n));
             assert_get_all_matches_modify_all(&trav, &Val::Str(s.clone()));
             assert_result_depends_only_on_foci(&trav, &Val::Str(s.clone()), a0);
-            assert_over_updates_the_foci(&trav, &Val::Str(s), a0);
+            assert_over_updates_the_foci(&trav, &Val::Str(s.clone()), a0);
+            assert_foci_are_independently_settable(&trav, &Val::Str(s.clone()));
         }
 
         #[test]
@@ -593,6 +644,7 @@ mod tests {
             assert_get_all_matches_modify_all(&trav, &b);
             assert_result_depends_only_on_foci(&trav, &b, a0);
             assert_over_updates_the_foci(&trav, &b, a0);
+            assert_u8_foci_are_independently_settable(&trav, &b);
         }
     }
 
@@ -643,6 +695,7 @@ mod tests {
                 assert_get_all_matches_modify_all(&affine, &u);
                 assert_result_depends_only_on_foci(&affine, &u, a0);
                 assert_over_updates_the_foci(&affine, &u, a0);
+                assert_foci_are_independently_settable(&affine, &u);
             }
 
             let users: SimpleTraversal<Vec<User>, User> = Traversal::new(
@@ -657,6 +710,7 @@ mod tests {
             assert_get_all_matches_modify_all(&three_deep, &data);
             assert_result_depends_only_on_foci(&three_deep, &data, a0);
             assert_over_updates_the_foci(&three_deep, &data, a0);
+            assert_foci_are_independently_settable(&three_deep, &data);
         }
     }
 
@@ -817,6 +871,106 @@ mod tests {
     fn do_nothing_traversal_is_rejected_by_update_coherence() {
         let trav = do_nothing_traversal();
         assert_over_updates_the_foci(&trav, &vec![1, 2, 3], 7);
+        assert_foci_are_independently_settable(&trav, &vec![1, 2, 3]);
+    }
+
+    // ---------------------------------------------------------------------
+    // The harness has teeth (law 4): the diagonal satisfies laws 1-3 and
+    // fails only independence.
+    // ---------------------------------------------------------------------
+
+    #[test]
+    fn diagonal_traversal_passes_laws_1_to_3() {
+        let d: SimpleTraversal<bool, bool> =
+            Traversal::new(|s: &bool| vec![*s, *s], |s, k: &dyn Fn(bool) -> bool| k(s));
+        let ks = [|x: bool| x, |_| true, |_| false, |x: bool| !x];
+        for s in [false, true] {
+            for k in ks {
+                for g in ks {
+                    assert_eq!(d.over(s, |x| x), s); // law 1
+                    assert_eq!(d.over(d.over(s, k), g), d.over(s, move |x| g(k(x)))); // law 2
+                    let mapped: Vec<bool> = d.get_all(&s).into_iter().map(k).collect();
+                    assert_eq!(d.get_all(&d.over(s, k)), mapped); // 3a
+                    assert_eq!(d.over(s, k), d.over(s, k)); // 3b (k agrees with itself)
+                }
+            }
+        }
+        // 3b, for real: k and k' that agree on both foci (both are `s`) ...
+        let s = true;
+        let kp = |x: bool| x == s;
+        let kq = |_| true;
+        assert_eq!(d.over(s, kp), d.over(s, kq));
+        // ... and yet the two foci can never hold different values:
+        assert_eq!(d.get_all(&d.over(true, |_| false)), vec![false, false]);
+        assert_eq!(d.get_all(&d.over(false, |_| true)), vec![true, true]);
+    }
+
+    #[test]
+    #[should_panic(expected = "left: [1000000, 1000000]")]
+    fn diagonal_traversal_is_rejected_by_independence() {
+        let d: SimpleTraversal<i32, i32> =
+            Traversal::new(|s: &i32| vec![*s, *s], |s, k: &dyn Fn(i32) -> i32| k(s));
+        assert_foci_are_independently_settable(&d, &5);
+    }
+
+    /// A source with one enumerated focus and a two-cell table the optic updates
+    /// but does not enumerate.
+    type Table = (i32, [i32; 2]);
+    type MapPair<'a> = (&'a dyn Fn(i32) -> i32, &'a dyn Fn(i32) -> i32);
+
+    fn residual_mapping_traversal() -> SimpleTraversal<Table, i32> {
+        Traversal::new(
+            |s: &Table| vec![s.0],
+            |s: Table, k: &dyn Fn(i32) -> i32| (k(s.0), s.1.map(k)),
+        )
+    }
+
+    /// Law 3(b) alone: the foci are `a` only, yet `over` also maps `k` over the
+    /// unenumerated table. Identity, composition and update coherence hold —
+    /// `table.map(f).map(g)` is `table.map(g ∘ f)`, elementwise — and locality
+    /// does not. (Round 2, R2-5: the witness first recorded for this role, a
+    /// residual *set* from `k(0)`, fails law 2 — `+10` then `−10` leaves the
+    /// changed residual in place while the identity composite restores it.)
+    #[test]
+    fn residual_mapping_traversal_passes_laws_1_2_and_update_coherence() {
+        let t = residual_mapping_traversal();
+        let pairs: [MapPair<'_>; 3] = [
+            (&|x: i32| x.wrapping_add(10), &|x: i32| x.wrapping_sub(10)),
+            (&|x: i32| x.wrapping_mul(3), &|x: i32| {
+                x.wrapping_add(i32::MAX)
+            }),
+            (&|x: i32| x.wrapping_neg(), &|x: i32| x.wrapping_mul(x)),
+        ];
+        for a in [i32::MIN, -3, 0, 5, i32::MAX] {
+            for x in [i32::MIN, -1, 0, 7, i32::MAX] {
+                for y in [i32::MIN, 0, 9, i32::MAX] {
+                    let s = (a, [x, y]);
+                    assert_eq!(t.over(s, |v| v), s); // law 1
+                    for (f, g) in pairs {
+                        assert_eq!(t.over(t.over(s, f), g), t.over(s, move |v| g(f(v)))); // law 2
+                        assert_eq!(
+                            t.get_all(&t.over(s, f)),
+                            t.get_all(&s).into_iter().map(f).collect::<Vec<_>>()
+                        ); // (a)
+                    }
+                }
+            }
+        }
+        // (b) fails: `k` and `k'` agree at the only focus and differ on the table.
+        let s = (5, [0, 9]);
+        let k = |v: i32| v.wrapping_add(1);
+        let kp = |v: i32| if v == 5 { v.wrapping_add(1) } else { v };
+        assert_eq!((k(5), kp(5)), (6, 6));
+        assert_ne!(t.over(s, k), t.over(s, kp));
+    }
+
+    /// The harness's locality probe rejects the residual-mapping traversal, for
+    /// a source whose table holds no focus value.
+    #[test]
+    #[should_panic(expected = "left: (1, [1, 1])")]
+    fn residual_mapping_traversal_is_rejected_by_locality() {
+        let t = residual_mapping_traversal();
+        assert_result_depends_only_on_foci(&t, &(5, [0, 9]), 1);
     }
 
     // ---------------------------------------------------------------------
@@ -928,10 +1082,12 @@ mod tests {
     // Assertion-rate probe (F12)
     // ---------------------------------------------------------------------
 
-    /// Measurement probe, not a gate. Every rate must be ≥ 99%.
+    /// Evaluation-count probe, not a gate: counts the inputs each inline law body below
+    /// *evaluates* — not the real law tests (which contain no conditional skips, so
+    /// evaluation = assertion today). 100% is expected; a regeneration check, not coverage.
     #[test]
     #[ignore = "measurement probe; run with --ignored --nocapture"]
-    fn law_assertion_rate_report() {
+    fn law_evaluation_count_report() {
         use proptest::test_runner::{Config, TestRunner};
         use std::cell::Cell;
 
@@ -953,7 +1109,7 @@ mod tests {
             });
             let rate = 100.0 * f64::from(asserted.get()) / f64::from(cases.get());
             println!(
-                "{name}: {}/{} asserted = {rate:.1}%",
+                "{name}: {}/{} evaluated = {rate:.1}%",
                 asserted.get(),
                 cases.get()
             );

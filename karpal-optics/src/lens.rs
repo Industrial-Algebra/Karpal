@@ -44,6 +44,31 @@ use karpal_profunctor::strong::Strong;
 /// `over(s, f)` is `set(s, f(get(&s)))` by definition. A polymorphic lens must restrict to a
 /// simple lens satisfying the three laws. None of the three is enforced.
 ///
+/// **Scope.** The equations are stated per simple instantiation, and they do not by
+/// themselves fix the *mixed* instantiations of a polymorphic family. A parametric family —
+/// callbacks that never inspect their type parameters — has nothing its mixed instantiations
+/// could disagree about, so for one of those the diagonal laws are the whole obligation. The
+/// representation does not enforce parametricity: with `'static` type parameters a callback
+/// can read `TypeId` and change behaviour per instantiation. The crate's tests include such
+/// a lens — lawful at every diagonal, `set` through `u8 → u16 → u8` reaching `(7, 2)` where
+/// the direct `u8 → u8` reaches `(7, 0)`. Coherence of mixed instantiations is therefore an
+/// obligation on the constructor's caller; the crate neither states equations for them nor
+/// tests them.
+///
+/// A *value* of [`Lens<S, T, A, B>`] cannot exist for a non-`'static` `S`: the getter is
+/// stored behind an `Arc<dyn Fn(&S) -> A + Send + Sync>`. Naming the type in a signature is
+/// allowed; producing the value is not.
+///
+/// ```compile_fail
+/// use karpal_optics::{Iso, Lens};
+/// struct Borrowed<'a>(&'a str);
+/// fn widen<'a>(
+///     x: Iso<Borrowed<'a>, Borrowed<'a>, u8, u8>,
+/// ) -> Lens<Borrowed<'a>, Borrowed<'a>, u8, u8> {
+///     x.into()
+/// }
+/// ```
+///
 /// # Composition
 ///
 /// [`Lens::then`] composes with another lens (or anything that converts into
@@ -864,38 +889,51 @@ mod tests {
         fn get_put_violator_is_caught() {
             let lens = get_put_only_violator();
             let s = Hidden { a: 1, hidden: 7 };
-            // Law 1 fails ...
+            // Law 1 fails whenever the hidden field is non-zero ...
             assert_ne!(lens.set(s.clone(), lens.get(&s)), s);
-            // ... while laws 2 and 3 hold.
-            assert_eq!(lens.get(&lens.set(s.clone(), 5)), 5);
-            assert_eq!(lens.set(lens.set(s.clone(), 5), 9), lens.set(s, 9));
+            for hidden in [1, -1, 7] {
+                let h = Hidden { a: 2, hidden };
+                assert_ne!(lens.set(h.clone(), lens.get(&h)), h);
+            }
+            // ... and holds when it is zero (the witness isolates GetPut) ...
+            let z = Hidden { a: 2, hidden: 0 };
+            assert_eq!(lens.set(z.clone(), lens.get(&z)), z);
+            // ... while laws 2 and 3 hold everywhere.
+            for a in -3..=3 {
+                assert_eq!(lens.get(&lens.set(s.clone(), a)), a);
+                for b in -3..=3 {
+                    assert_eq!(lens.set(lens.set(s.clone(), a), b), lens.set(s.clone(), b));
+                }
+            }
         }
 
-        /// PutGet-only: a clamping setter. GetPut holds inside the clamp and
-        /// PutPut holds because clamping is idempotent.
-        fn put_get_only_violator() -> SimpleLens<Hidden, i32> {
-            Lens::new(
-                |h: &Hidden| h.a,
-                |h: Hidden, a: i32| Hidden {
-                    a: a.clamp(-100, 100),
-                    ..h
-                },
-            )
+        /// PutGet-only: the getter doubles, the setter halves. GetPut holds
+        /// (`(2s) / 2 == s`) and PutPut holds (`(b / 2) / 2 == b / 2`), but PutGet
+        /// fails on every odd replacement (`(b / 2) * 2 == b - 1`). (The earlier
+        /// witness here — a clamping setter — also failed GetPut above the clamp,
+        /// so it isolated nothing; found in round 2.)
+        fn put_get_only_violator() -> SimpleLens<i32, i32> {
+            Lens::new(|s: &i32| s * 2, |_: i32, b: i32| b / 2)
         }
 
         #[test]
         fn put_get_violator_is_caught() {
             let lens = put_get_only_violator();
-            let s = Hidden { a: 1, hidden: 7 };
-            // Law 2 fails at the boundary ...
-            assert_ne!(lens.get(&lens.set(s.clone(), 101)), 101);
-            // ... while law 1 holds ...
-            assert_eq!(lens.set(s.clone(), lens.get(&s)), s);
-            // ... and law 3 holds:
-            for b1 in [-101, -100, 0, 100, 101] {
-                for b2 in [-101, -100, 0, 100, 101] {
-                    let p = Hidden { a: 3, hidden: 4 };
-                    assert_eq!(lens.set(lens.set(p.clone(), b1), b2), lens.set(p, b2));
+            // Law 2 fails on odd replacements ...
+            assert_ne!(lens.get(&lens.set(5, 101)), 101);
+            // ... and holds on even ones (it is PutGet that breaks, not totality):
+            assert_eq!(lens.get(&lens.set(5, 100)), 100);
+            // Laws 1 and 3 hold on the whole range:
+            for s in -100..=100 {
+                assert_eq!(lens.set(s, lens.get(&s)), s, "GetPut at {s}");
+            }
+            for a in -100..=100 {
+                for b in -100..=100 {
+                    assert_eq!(
+                        lens.set(lens.set(3, a), b),
+                        lens.set(3, b),
+                        "PutPut {a} {b}"
+                    );
                 }
             }
         }
@@ -938,12 +976,54 @@ mod tests {
         }
     }
 
-    // --- Assertion-rate probe (F12) ---
+    // --- Scope of the laws (polymorphic instances) ---
 
-    /// Measurement probe, not a gate. Every rate must be ≥ 99%.
+    /// The laws are stated per simple instantiation ("Scope" on `Lens`). This
+    /// family is a lawful field lens at every *diagonal* instantiation, yet a
+    /// write through `u8 -> u16 -> u8` disagrees with the direct `u8 -> u8` write,
+    /// because its setter reads the types it is instantiated at. Parametricity is
+    /// an obligation on the constructor's caller; the representation does not
+    /// enforce it. (Round 2, R2-4.)
+    #[test]
+    fn scope_diagonal_laws_do_not_pin_mixed_instantiations() {
+        use std::any::TypeId;
+
+        fn tagged<A: 'static + Clone, B: 'static>() -> Lens<(A, u8), (B, u8), A, B> {
+            Lens::new(
+                |s: &(A, u8)| s.0.clone(),
+                |s: (A, u8), b: B| {
+                    (
+                        b,
+                        s.1.wrapping_add((TypeId::of::<A>() != TypeId::of::<B>()) as u8),
+                    )
+                },
+            )
+        }
+
+        // Every diagonal instance is an ordinary lawful field lens:
+        let same: Lens<(u8, u8), (u8, u8), u8, u8> = tagged();
+        let s = (7u8, 0u8);
+        assert_eq!(same.set(s, same.get(&s)), s); // GetPut
+        for b in 0..=255u8 {
+            assert_eq!(same.get(&same.set(s, b)), b); // PutGet, exhaustively
+        }
+        assert_eq!(same.set(same.set(s, 1), 2), same.set(s, 2)); // PutPut
+
+        // The mixed-instantiation writes and the direct write disagree:
+        let wide: Lens<(u8, u8), (u16, u8), u8, u16> = tagged::<u8, u16>();
+        let narrow: Lens<(u16, u8), (u8, u8), u16, u8> = tagged::<u16, u8>();
+        assert_eq!(narrow.set(wide.set(s, 7u16), 7u8), (7, 2));
+        assert_eq!(same.set(s, 7), (7, 0));
+    }
+
+    // --- Evaluation-count probe (F12) ---
+
+    /// Evaluation-count probe, not a gate: counts the inputs each inline law body below
+    /// *evaluates* — not the real law tests (which contain no conditional skips, so
+    /// evaluation = assertion today). 100% is expected; a regeneration check, not coverage.
     #[test]
     #[ignore = "measurement probe; run with --ignored --nocapture"]
-    fn law_assertion_rate_report() {
+    fn law_evaluation_count_report() {
         use proptest::test_runner::{Config, TestRunner};
         use std::cell::Cell;
 
@@ -965,7 +1045,7 @@ mod tests {
             });
             let rate = 100.0 * f64::from(asserted.get()) / f64::from(cases.get());
             println!(
-                "{name}: {}/{} asserted = {rate:.1}%",
+                "{name}: {}/{} evaluated = {rate:.1}%",
                 asserted.get(),
                 cases.get()
             );
