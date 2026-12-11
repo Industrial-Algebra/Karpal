@@ -16,6 +16,9 @@ karpal-profunctor.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true
-# The book guard parses Markdown with the same crate mdBook renders with, so
-# the extractor cannot drift from the renderer. mdBook 0.5.3 embeds 0.13.
+# The book guard parses Markdown with the parser mdBook embeds: 0.13 is what the
+# mdBook 0.5.3 *library* renders with, and `pulldown_cmark_0_10` is what mdBook
+# v0.4.40 -- the release `netlify.toml` actually deploys -- embeds. The guard's
+# `both_renderers_agree_on_every_page` test is the parity guarantee between them.
 pulldown-cmark.workspace = true
+pulldown_cmark_0_10 = { package = "pulldown-cmark", version = "0.10" }

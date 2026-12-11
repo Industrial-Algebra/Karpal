@@ -15,10 +15,37 @@
 //! `karpal-optics/book-examples.md`, which `src/book_examples.rs` includes as a
 //! doctest source under `cfg(doctest)`. This test keeps the two in step.
 //!
-//! **The Markdown is parsed by the parser mdBook itself renders with.**
-//! mdBook 0.5.3 embeds `pulldown-cmark 0.13`; this guard depends on the same
-//! crate **and configures it the same way** (see [`OPTIONS`]), so the extractor
-//! cannot drift from the renderer. A hand-written line scanner was the previous
+//! **The Markdown is parsed by the renderer that is actually deployed.**
+//! `netlify.toml` pins **mdBook v0.4.40** to build the site, and mdBook 0.4.40
+//! embeds `pulldown-cmark 0.10.0` (`Cargo.toml:30`). So this guard carries a
+//! second dev-dependency, `pulldown_cmark_0_10`, configured with exactly the
+//! `Options` mdBook 0.4.40 passes, and *that* extractor defines the inventory.
+//! The crate's `pulldown-cmark 0.13` extractor -- the version the mdBook 0.5.3
+//! library embeds (`Cargo.toml:54`) -- runs beside it, and
+//! `both_renderers_agree_on_every_page` asserts both select the same
+//! `(info, body)` lists on every page, which is the parity guarantee.
+//! `deployed_mdbook_version_has_a_known_parser` reads the pinned version out of
+//! `netlify.toml` and fails unless the guard knows that renderer, so a
+//! deployment change forces this file to be updated instead of drifting.
+//!
+//! The option sets, read from mdBook's own sources:
+//!
+//! - **v0.4.40**, `src/utils/mod.rs:197-208` (`new_cmark_parser`):
+//!   `ENABLE_TABLES`, `ENABLE_FOOTNOTES`, `ENABLE_STRIKETHROUGH`,
+//!   `ENABLE_TASKLISTS`, `ENABLE_HEADING_ATTRIBUTES`, and
+//!   `ENABLE_SMART_PUNCTUATION` when the book enables
+//!   `output.html.smart-punctuation` (`src/config.rs:589-596`: `false` by
+//!   default, and neither Karpal `book.toml` sets it). The deployed set for
+//!   these books is therefore the five unconditional flags.
+//! - **v0.5.3**, `crates/mdbook-markdown/src/lib.rs:44-60`
+//!   (`new_cmark_parser`): the same five, plus `ENABLE_SMART_PUNCTUATION`,
+//!   `ENABLE_DEFINITION_LIST` and `ENABLE_GFM`, all three `true` in
+//!   `MarkdownOptions::default()` (`lib.rs:33-41`). The 0.13 extractor keeps
+//!   the option set it has always had -- smart punctuation on, definition lists
+//!   and GFM off -- and the parity test pins that the difference does not change
+//!   a single selected fence on these pages.
+//!
+//! A hand-written line scanner was the previous
 //! approach in `karpal-free` and it was wrong twice over: it required a fence to
 //! *start* its line, so a blockquoted (`> ```rust`) or list-nested example was
 //! invisible to it while mdBook rendered it as a runnable block; and it accepted
@@ -46,107 +73,140 @@
 //! translate their comments, so an example that appears in both appears in the
 //! copy once per distinct body.
 //!
-//! The books are read from disk at **runtime**, not with `include_str!`: this
+//! The pages are read from disk at **runtime**, not with `include_str!`: this
 //! test also ships in the published crate, where the repository's `book/`
-//! directory does not exist. Books that are **absent** (`NotFound`) are
-//! skipped with a printed line; a book that is present but **unreadable** for
-//! any other reason (permissions, a directory in place of the file) is a
-//! failure, not a skip -- fail-open would let a guard that cannot read the book
-//! report success.
+//! directory does not exist. The README is packaged with the crate and is
+//! always checked; the four book pages exist only in a repository checkout and
+//! are **all-or-nothing**. All four present: both directions are checked across
+//! all five pages. All four absent (`NotFound`): this is the published crate,
+//! the book comparison is skipped with a printed line, and bodies in the copy
+//! that came from book pages are not stale. Some but not all present: a broken
+//! checkout, which fails naming each missing page. A page that is present but
+//! **unreadable** for any other reason (permissions, a directory in place of the
+//! file) is a failure, not a skip -- fail-open would let a guard that cannot
+//! read the book report success.
 
-use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
-
-/// The parser configuration mdBook 0.5.3 renders with.
+/// The `Options` mdBook v0.4.40 passes for **these** books.
 ///
-/// The guard must see what the renderer sees -- the same parser crate **and the
-/// same configuration**. `Parser::new` is `Options::empty()` (no extensions),
-/// but mdBook enables these; a ` ```rust ` fence nested in a footnote definition
-/// is a runnable playground block under mdBook's set and invisible to the
-/// default one. Keep this set in step with mdBook's own.
-const OPTIONS: Options = Options::ENABLE_TABLES
-    .union(Options::ENABLE_FOOTNOTES)
-    .union(Options::ENABLE_STRIKETHROUGH)
-    .union(Options::ENABLE_TASKLISTS)
-    .union(Options::ENABLE_HEADING_ATTRIBUTES)
-    .union(Options::ENABLE_SMART_PUNCTUATION);
+/// `new_cmark_parser` (`src/utils/mod.rs:197-208`) inserts these five
+/// unconditionally and adds `ENABLE_SMART_PUNCTUATION` only when the book
+/// enables `output.html.smart-punctuation` (`src/config.rs:589-596`: `false` by
+/// default, and neither Karpal `book.toml` sets it), so the set the deployed
+/// renderer actually uses is these five.
+const OPTIONS_0_4_40: pulldown_cmark_0_10::Options = pulldown_cmark_0_10::Options::ENABLE_TABLES
+    .union(pulldown_cmark_0_10::Options::ENABLE_FOOTNOTES)
+    .union(pulldown_cmark_0_10::Options::ENABLE_STRIKETHROUGH)
+    .union(pulldown_cmark_0_10::Options::ENABLE_TASKLISTS)
+    .union(pulldown_cmark_0_10::Options::ENABLE_HEADING_ATTRIBUTES);
 
-/// Absolute path of the file rustdoc compiles; always present in the crate.
-const COPY_PATH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/book-examples.md");
+/// The `Options` mdBook v0.5.3 passes.
+///
+/// `new_cmark_parser` (`crates/mdbook-markdown/src/lib.rs:44-60`) inserts these
+/// five plus `ENABLE_SMART_PUNCTUATION`; the 0.5.3 default `MarkdownOptions`
+/// (`lib.rs:33-41`) also enables `ENABLE_DEFINITION_LIST` and `ENABLE_GFM`, which
+/// this guard does not. The set has not changed since the guard was written and
+/// `both_renderers_agree_on_every_page` pins that it selects the same fences.
+const OPTIONS_0_13: pulldown_cmark::Options = pulldown_cmark::Options::ENABLE_TABLES
+    .union(pulldown_cmark::Options::ENABLE_FOOTNOTES)
+    .union(pulldown_cmark::Options::ENABLE_STRIKETHROUGH)
+    .union(pulldown_cmark::Options::ENABLE_TASKLISTS)
+    .union(pulldown_cmark::Options::ENABLE_HEADING_ATTRIBUTES)
+    .union(pulldown_cmark::Options::ENABLE_SMART_PUNCTUATION);
 
-/// The pages that carry runnable optics examples: the crate README, then the
-/// books, English first.
-const BOOKS: [&str; 5] = [
-    concat!(env!("CARGO_MANIFEST_DIR"), "/README.md"),
-    concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../book/src/reference/optics.md"
-    ),
-    concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../book/src/examples/domain-model-optics.md"
-    ),
-    concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../book-ja/src/reference/optics.md"
-    ),
-    concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../book-ja/src/examples/domain-model-optics.md"
-    ),
-];
+/// One extractor per parser version, identical apart from the crate it calls.
+///
+/// Writing it once is what makes the parity test meaningful: the two versions
+/// differ only in `Parser`, never in the selection rule.
+macro_rules! extractor {
+    ($module:ident, $pc:ident, $options:ident) => {
+        /// A fence extractor for one `pulldown-cmark` version.
+        mod $module {
+            use $pc::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 
-/// One fenced code block: where it opens, its info string, and its body.
-#[derive(Debug, Clone)]
-struct Fence {
-    /// 1-based line number of the opening fence.
-    line: usize,
-    /// The info string, trimmed (`rust`, `rust,ignore`, `text`, …).
-    info: String,
-    /// The body, verbatim, with no trailing newline.
-    body: String,
+            /// The parser configuration mdBook passes to this version.
+            ///
+            /// `super::` because a module does not inherit its parent's scope.
+            pub const OPTIONS: Options = super::$options;
+
+            /// One fenced code block: where it opens, its info string, its body.
+            #[derive(Debug, Clone)]
+            pub struct Fence {
+                /// 1-based line number of the opening fence.
+                pub line: usize,
+                /// The info string, trimmed (`rust`, `rust,ignore`, `text`, …).
+                pub info: String,
+                /// The body, verbatim, with no trailing newline.
+                pub body: String,
+            }
+
+            /// Every fenced code block in `md`, in document order.
+            ///
+            /// Fenced blocks are collected **regardless of container**: a fence
+            /// inside a blockquote, a list item, or several nested containers is
+            /// collected like a top-level one, because that is how mdBook renders
+            /// it. Indented code blocks carry no info string and are not fences,
+            /// so they are not collected, and a fence is never a block inside a
+            /// table cell.
+            pub fn fences(md: &str) -> Vec<Fence> {
+                let mut out = Vec::new();
+                // (opening line, info string) while inside a fenced block.
+                let mut open: Option<(usize, String)> = None;
+                let mut body = String::new();
+
+                for (event, range) in Parser::new_ext(md, OPTIONS).into_offset_iter() {
+                    match event {
+                        Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(info))) => {
+                            let line = md[..range.start].matches('\n').count() + 1;
+                            open = Some((line, info.trim().to_string()));
+                            body.clear();
+                        }
+                        Event::End(TagEnd::CodeBlock) => {
+                            if let Some((line, info)) = open.take() {
+                                // Drop the final newline, as the last line of the block.
+                                if body.ends_with('\n') {
+                                    body.pop();
+                                    if body.ends_with('\r') {
+                                        body.pop();
+                                    }
+                                }
+                                out.push(Fence {
+                                    line,
+                                    info,
+                                    body: std::mem::take(&mut body),
+                                });
+                            }
+                        }
+                        Event::Text(text) if open.is_some() => body.push_str(&text),
+                        _ => {}
+                    }
+                }
+                out
+            }
+
+            /// The runnable fences of `md` under this parser version.
+            pub fn runnable(md: &str) -> Vec<Fence> {
+                fences(md)
+                    .into_iter()
+                    .filter(|f| super::is_runnable(&f.info))
+                    .collect()
+            }
+        }
+    };
 }
 
-/// Every fenced code block in `md`, in document order.
-///
-/// Fenced blocks are collected **regardless of container**: a fence inside a
-/// blockquote, a list item, or several nested containers is collected like a
-/// top-level one, because that is how mdBook renders it. Indented code blocks
-/// carry no info string and are not fences, so they are not collected, and a
-/// fence is never a block inside a table cell.
-fn fences(md: &str) -> Vec<Fence> {
-    let mut out = Vec::new();
-    // (opening line, info string) while inside a fenced block.
-    let mut open: Option<(usize, String)> = None;
-    let mut body = String::new();
+extractor!(parser_0_13, pulldown_cmark, OPTIONS_0_13);
+extractor!(parser_0_4_40, pulldown_cmark_0_10, OPTIONS_0_4_40);
 
-    for (event, range) in Parser::new_ext(md, OPTIONS).into_offset_iter() {
-        match event {
-            Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(info))) => {
-                let line = md[..range.start].matches('\n').count() + 1;
-                open = Some((line, info.trim().to_string()));
-                body.clear();
-            }
-            Event::End(TagEnd::CodeBlock) => {
-                if let Some((line, info)) = open.take() {
-                    // Drop the final newline, as the last line of the block.
-                    if body.ends_with('\n') {
-                        body.pop();
-                        if body.ends_with('\r') {
-                            body.pop();
-                        }
-                    }
-                    out.push(Fence {
-                        line,
-                        info,
-                        body: std::mem::take(&mut body),
-                    });
-                }
-            }
-            Event::Text(text) if open.is_some() => body.push_str(&text),
-            _ => {}
-        }
-    }
-    out
+use parser_0_13::Fence;
+
+/// Every fenced code block in `md`, under the parser the crate depends on.
+fn fences(md: &str) -> Vec<Fence> {
+    parser_0_13::fences(md)
+}
+
+/// The runnable fences of `md`, under the parser the crate depends on.
+fn runnable(md: &str) -> Vec<Fence> {
+    parser_0_13::runnable(md)
 }
 
 /// Is `info` a fence the copy must compile?
@@ -162,14 +222,6 @@ fn is_runnable(info: &str) -> bool {
         return false;
     }
     !tokens.any(|t| t == "ignore")
-}
-
-/// The runnable fences of `md` -- the inventory of one page.
-fn runnable(md: &str) -> Vec<Fence> {
-    fences(md)
-        .into_iter()
-        .filter(|f| is_runnable(&f.info))
-        .collect()
 }
 
 /// Read a book path, distinguishing "absent" from "unreadable".
@@ -267,101 +319,252 @@ fn stale(inv: &[(String, Fence)], copy: &[Fence]) -> Vec<String> {
     out
 }
 
-/// The guard: every runnable example in the guarded pages is compiled, and the copy
-/// carries nothing else.
-#[test]
-fn every_runnable_book_example_is_compiled() {
+/// The line printed when this checkout has no book pages at all.
+///
+/// That is the published crate: `README.md` and `book-examples.md` ship, the
+/// four book pages under `../book/` do not.
+const NO_BOOKS_SKIP: &str = "skip: no books in this checkout";
+
+/// The file `cargo package` writes beside the normalised `Cargo.toml` of every
+/// packaged crate, and that a repository checkout never has.
+///
+/// It is the one positive sign of the published layout, and **every skip needs
+/// it**: the guard skips a comparison only when the input is absent *and* this
+/// file is present. Absent without it is a checkout that has lost a page, and
+/// that fails -- deleting the books, or `netlify.toml`, must not silence the
+/// guard that watches them.
+const PACKAGED_MARKER: &str = "Cargo.toml.orig";
+
+/// The paths the guard compares, so a test can point it at a fabricated tree.
+struct GuardPaths {
+    /// [`PACKAGED_MARKER`], in the crate root.
+    packaged: String,
+    /// The doctest source rustdoc compiles; always present in the crate.
+    copy: String,
+    /// The crate README; always present in the crate.
+    readme: String,
+    /// The four book pages; present only in a repository checkout.
+    books: [String; 4],
+}
+
+impl GuardPaths {
+    /// The real checkout (or the unpacked crate) the test runs in.
+    fn repository() -> Self {
+        Self {
+            packaged: concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml.orig").to_string(),
+            copy: concat!(env!("CARGO_MANIFEST_DIR"), "/book-examples.md").to_string(),
+            readme: concat!(env!("CARGO_MANIFEST_DIR"), "/README.md").to_string(),
+            books: [
+                concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/../book/src/reference/optics.md"
+                )
+                .to_string(),
+                concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/../book/src/examples/domain-model-optics.md"
+                )
+                .to_string(),
+                concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/../book-ja/src/reference/optics.md"
+                )
+                .to_string(),
+                concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/../book-ja/src/examples/domain-model-optics.md"
+                )
+                .to_string(),
+            ],
+        }
+    }
+}
+
+/// What the guard found, for the caller to print.
+#[derive(Debug)]
+struct Outcome {
+    /// `Some(line)` when the book pages are absent and the comparison is
+    /// skipped; `None` in a full checkout.
+    notice: Option<&'static str>,
+    /// Page label, fenced blocks, runnable examples -- in check order.
+    pages: Vec<(String, usize, usize)>,
+    /// Distinct runnable examples across the checked pages.
+    inventory: usize,
+    /// Fences in the copy `cargo test --doc` compiles.
+    copy_fences: usize,
+}
+
+/// The failure message for a page that exists but cannot be read.
+fn unreadable(path: &str, e: std::io::Error) -> String {
+    format!(
+        "cannot read {path}: {e} -- the page exists but is unreadable. An \
+         unreadable book is a guard failure, not an absent one; fix the \
+         permissions rather than skipping the check"
+    )
+}
+
+/// Run the guard against `paths`.
+///
+/// The README and the four book pages are checked **independently**. The README
+/// is always packaged, so every runnable fence in it must appear in the copy.
+/// The four book pages are all-or-nothing: all four present, both directions are
+/// checked across all five pages; all four absent *and* [`PACKAGED_MARKER`]
+/// present, this is the published crate and the book comparison is skipped; all
+/// four absent with no marker, or anything in between, is a broken checkout and
+/// fails, naming what is missing.
+fn check(paths: &GuardPaths) -> Result<Outcome, String> {
+    let readme = match read_book(&paths.readme) {
+        Ok(Some(md)) => md,
+        Ok(None) => {
+            return Err(format!(
+                "{} is missing: the crate README ships with every package, and it is \
+                 the one page the guard can always check -- restore it",
+                paths.readme
+            ));
+        }
+        Err(e) => return Err(unreadable(&paths.readme, e)),
+    };
+
     let mut present: Vec<(&str, String)> = Vec::new();
-    for path in BOOKS {
+    let mut absent: Vec<&str> = Vec::new();
+    for path in &paths.books {
         match read_book(path) {
-            Ok(Some(md)) => present.push((path, md)),
-            // Absent: this is the published crate, not a checkout.
-            Ok(None) => {}
-            Err(e) => panic!(
-                "cannot read {path}: {e} -- the page exists but is unreadable. An \
-                 unreadable book is a guard failure, not an absent one; fix the \
-                 permissions rather than skipping the check"
-            ),
+            Ok(Some(md)) => present.push((path.as_str(), md)),
+            Ok(None) => absent.push(path.as_str()),
+            Err(e) => return Err(unreadable(path, e)),
         }
     }
 
-    if present.is_empty() {
-        println!("skip: no book in this checkout");
-        return;
+    let books_skipped = present.is_empty();
+    if books_skipped && !std::path::Path::new(&paths.packaged).exists() {
+        return Err(format!(
+            "no book page is present in this checkout and {} does not exist, so this \
+             is not a packaged crate. A repository checkout carries all four pages; \
+             the guard does not skip because they were removed, renamed or not \
+             checked out.",
+            paths.packaged
+        ));
+    }
+    if !books_skipped && !absent.is_empty() {
+        return Err(format!(
+            "{} of the four book pages are missing from this checkout:\n{}\nA \
+             repository checkout must carry all four; only the published crate, \
+             which has none, skips the book comparison. Restore the page(s) \
+             rather than leaving the guard half-blind.",
+            absent.len(),
+            absent
+                .iter()
+                .map(|path| format!("  - {} is absent", book_label(path)))
+                .collect::<Vec<_>>()
+                .join("\n")
+        ));
     }
 
-    let copy = std::fs::read_to_string(COPY_PATH)
-        .unwrap_or_else(|e| panic!("cannot read {COPY_PATH}: {e}"));
+    let copy = std::fs::read_to_string(&paths.copy)
+        .map_err(|e| format!("cannot read {}: {e}", paths.copy))?;
     let copy_fences = fences(&copy);
 
-    // rustdoc only collects what the copy's info strings select, so every
-    // fence in the copy must be selected -- an `ignore` here is invisible.
+    // rustdoc only collects what the copy's info strings select, so every fence
+    // in the copy must be selected -- an `ignore` here is invisible. This does
+    // not depend on the book pages, so it holds in the packaged crate too.
     for f in &copy_fences {
-        assert!(
-            is_runnable(&f.info),
-            "book-examples.md {} is marked `{}`; rustdoc would skip it. Copy \
-             runnable fences over bare (```rust) and drop ones the book marks \
-             `ignore`.",
-            describe(f),
-            f.info
-        );
+        if !is_runnable(&f.info) {
+            return Err(format!(
+                "book-examples.md {} is marked `{}`; rustdoc would skip it. Copy \
+                 runnable fences over bare (```rust) and drop ones the book marks \
+                 `ignore`.",
+                describe(f),
+                f.info
+            ));
+        }
     }
 
-    let inv = inventory(&present);
+    // README first, then the books, English first -- the order the inventory has
+    // always been built in.
+    let mut pages: Vec<(&str, String)> = Vec::with_capacity(1 + present.len());
+    pages.push((paths.readme.as_str(), readme));
+    pages.extend(present);
 
-    // 1. Every runnable book fence is in the copy.
-    let missing = uncopied(&present, &copy_fences);
+    // 1. Every runnable page fence is in the copy. With the books absent this
+    //    checks the README alone, which is the only page a packaged crate has.
+    let missing = uncopied(&pages, &copy_fences);
     if !missing.is_empty() {
-        panic!(
+        return Err(format!(
             "{} runnable book example(s) are missing from \
              karpal-optics/book-examples.md:\n{}",
             missing.len(),
             missing.join("\n")
-        );
+        ));
     }
 
-    // 2. The copy carries nothing the books do not: no stale copies, and no
-    //    fence a book has since marked `ignore`.
-    let extra = stale(&inv, &copy_fences);
-    if !extra.is_empty() {
-        panic!(
-            "{} fence(s) in karpal-optics/book-examples.md are not runnable book \
-             examples:\n{}",
-            extra.len(),
-            extra.join("\n")
-        );
+    let inv = inventory(&pages);
+
+    // 2. The copy carries nothing the pages do not: no stale copies, and no
+    //    fence a page has since marked `ignore`. Without the book pages there is
+    //    nothing to prove that a body sourced from a book is stale, so this
+    //    direction is skipped rather than guessed.
+    if !books_skipped {
+        let extra = stale(&inv, &copy_fences);
+        if !extra.is_empty() {
+            return Err(format!(
+                "{} fence(s) in karpal-optics/book-examples.md are not runnable \
+                 book examples:\n{}",
+                extra.len(),
+                extra.join("\n")
+            ));
+        }
+
+        // 3. Counts agree, so duplicates inside the copy cannot hide.
+        if copy_fences.len() != inv.len() {
+            return Err(format!(
+                "book-examples.md carries {} fences, the books carry {} runnable \
+                 examples",
+                copy_fences.len(),
+                inv.len()
+            ));
+        }
+    }
+
+    Ok(Outcome {
+        notice: books_skipped.then_some(NO_BOOKS_SKIP),
+        pages: pages
+            .iter()
+            .map(|(path, md)| (book_label(path), fences(md).len(), runnable(md).len()))
+            .collect(),
+        inventory: inv.len(),
+        copy_fences: copy_fences.len(),
+    })
+}
+
+/// The guard: every runnable example in the guarded pages is compiled, and the copy
+/// carries nothing else.
+#[test]
+fn every_runnable_book_example_is_compiled() {
+    let outcome = check(&GuardPaths::repository()).unwrap_or_else(|e| panic!("{e}"));
+
+    // The published crate has no book pages: the book comparison is skipped.
+    if let Some(notice) = outcome.notice {
+        println!("{notice}");
+        return;
     }
 
     // Printed for the record: the inventory is derived, never embedded.
-    for (path, md) in &present {
-        println!(
-            "{}: {} fenced blocks, {} runnable",
-            book_label(path),
-            fences(md).len(),
-            runnable(md).len()
-        );
+    for (label, fenced, runnable) in &outcome.pages {
+        println!("{label}: {fenced} fenced blocks, {runnable} runnable");
     }
     println!(
         "inventory: {} distinct runnable examples from {} page(s); copy: {} fences",
-        inv.len(),
-        present.len(),
-        copy_fences.len()
-    );
-
-    // 3. Counts agree, so duplicates inside the copy cannot hide.
-    assert_eq!(
-        copy_fences.len(),
-        inv.len(),
-        "book-examples.md carries {} fences, the books carry {} runnable examples",
-        copy_fences.len(),
-        inv.len()
+        outcome.inventory,
+        outcome.pages.len(),
+        outcome.copy_fences
     );
 }
 
-/// A page the checkout does not have is a **skip**, not a failure: this test
-/// ships in the published crate, where `../book/` does not exist.
+/// A path that does not exist classifies as **absent**, not as a read error.
+/// Whether absence is a skip or a failure is `check`'s decision -- a skip also
+/// needs [`PACKAGED_MARKER`], which only the published crate has.
 #[test]
-fn an_absent_book_is_a_skip_not_a_failure() {
+fn a_missing_page_classifies_as_absent_not_unreadable() {
     let missing = std::env::temp_dir().join("karpal-optics-guard-no-such-page.md");
     let _ = std::fs::remove_file(&missing);
     assert!(
@@ -681,4 +884,304 @@ fn line_numbers_survive_multibyte_prose() {
         book_label("/repo/book/src/reference/optics.md"),
         "book/src/reference/optics.md"
     );
+}
+
+// --- Regressions: the packaged layout, and renderer parity (R2-7, R2-8) ---
+
+/// The mdBook releases whose markdown renderer this guard knows, and the
+/// `pulldown-cmark` each one embeds.
+///
+/// `0.4.40` is what `netlify.toml` deploys (`Cargo.toml:30` pins
+/// `pulldown-cmark 0.10.0`); `0.5.3` is the library the old header cited
+/// (`Cargo.toml:54` pins `pulldown-cmark 0.13.3`).
+const RENDERERS: [(&str, &str); 2] = [
+    ("0.4.40", "pulldown-cmark 0.10"),
+    ("0.5.3", "pulldown-cmark 0.13"),
+];
+
+/// The pinned mdBook release download `netlify.toml` builds the site with.
+const MDBOOK_RELEASE_URL: &str = "https://github.com/rust-lang/mdBook/releases/download/v";
+
+/// The four book page paths, relative to a checkout root.
+const BOOK_PAGES: [&str; 4] = [
+    "book/src/reference/optics.md",
+    "book/src/examples/domain-model-optics.md",
+    "book-ja/src/reference/optics.md",
+    "book-ja/src/examples/domain-model-optics.md",
+];
+
+/// A scratch directory under the system temp dir, emptied first.
+fn scratch_dir(tag: &str) -> std::path::PathBuf {
+    let dir =
+        std::env::temp_dir().join(format!("karpal-optics-guard-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create scratch dir");
+    dir
+}
+
+/// `GuardPaths` rooted at `root`, with the four book page paths under it.
+fn paths_under(root: &std::path::Path) -> GuardPaths {
+    GuardPaths {
+        packaged: root.join(PACKAGED_MARKER).to_string_lossy().to_string(),
+        copy: root.join("book-examples.md").to_string_lossy().to_string(),
+        readme: root.join("README.md").to_string_lossy().to_string(),
+        books: BOOK_PAGES.map(|rel| root.join(rel).to_string_lossy().to_string()),
+    }
+}
+
+/// Write `rel` (creating parents) under `root`.
+fn write_under(root: &std::path::Path, rel: &str, contents: &str) {
+    let path = root.join(rel);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).expect("create parent dirs");
+    }
+    std::fs::write(&path, contents).expect("write fixture file");
+}
+
+/// A one-line rendering of a fence from either parser version.
+fn show(f: Option<&(usize, String, String)>) -> String {
+    match f {
+        Some((line, info, body)) => format!("line {line}, info `{info}`, body {body:?}"),
+        None => "no such fence".to_string(),
+    }
+}
+
+/// The mdBook version `netlify.toml` deploys, from its build command.
+fn deployed_mdbook_version(toml: &str) -> Result<String, String> {
+    let at = toml.find(MDBOOK_RELEASE_URL).ok_or_else(|| {
+        format!(
+            "netlify.toml's build command carries no `{MDBOOK_RELEASE_URL}<version>` \
+             download, so the guard cannot tell which mdBook renders the site; \
+             restore the pinned release URL"
+        )
+    })?;
+    let version: String = toml[at + MDBOOK_RELEASE_URL.len()..]
+        .chars()
+        .take_while(|c| c.is_ascii_digit() || *c == '.')
+        .collect();
+    if version.is_empty() {
+        return Err(format!(
+            "netlify.toml's build command has `{MDBOOK_RELEASE_URL}` with no version \
+             after it; the guard cannot tell which mdBook renders the site"
+        ));
+    }
+    Ok(version)
+}
+
+/// (l) The published crate: `README.md` and `book-examples.md` are packaged, the
+/// four book pages are not. The book comparison is skipped with one line, the
+/// copy's book-sourced bodies are not reported stale -- and the README is still
+/// checked, so a README fence missing from the copy fails naming it.
+#[test]
+fn packaged_crate_skips_the_book_comparison() {
+    let root = scratch_dir("packaged-layout");
+    // `cargo package` leaves this beside the normalised manifest in every crate.
+    write_under(
+        &root,
+        PACKAGED_MARKER,
+        "# the original manifest
+",
+    );
+    write_under(&root, "README.md", "```rust\nlet readme = 1;\n```\n");
+    write_under(
+        &root,
+        "book-examples.md",
+        "```rust\nlet readme = 1;\n```\n\n```rust\nlet only_in_the_book = 2;\n```\n",
+    );
+
+    let outcome = check(&paths_under(&root))
+        .unwrap_or_else(|e| panic!("a packaged crate is a skip, not a failure:\n{e}"));
+
+    assert_eq!(
+        outcome.notice,
+        Some(NO_BOOKS_SKIP),
+        "the packaged crate must report `{NO_BOOKS_SKIP}`"
+    );
+    assert!(
+        outcome
+            .notice
+            .unwrap()
+            .contains("skip: no books in this checkout"),
+        "the skip line must say so"
+    );
+    assert_eq!(
+        outcome.pages.len(),
+        1,
+        "only the README is compared when the books are absent"
+    );
+    assert_eq!(outcome.pages[0].0, "README.md");
+    assert_eq!(
+        outcome.copy_fences, 2,
+        "the copy's book-sourced body is not stale in this state"
+    );
+
+    // The README direction is independent of the books: a README fence missing
+    // from the copy still fails, naming it and its line.
+    write_under(
+        &root,
+        "README.md",
+        "```rust\nlet readme = 1;\n```\n\n```rust\nlet readme_again = 2;\n```\n",
+    );
+    let err = check(&paths_under(&root))
+        .expect_err("a README fence missing from the copy must fail in any layout");
+    assert!(err.contains("README.md line 5"), "{err}");
+    assert!(err.contains("let readme_again = 2;"), "{err}");
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// (l′) Absence alone is not a skip. A checkout with every book page removed
+/// and no [`PACKAGED_MARKER`] is a checkout that lost its books: the guard fails
+/// rather than going quiet, and says why. Creating the marker -- and nothing
+/// else -- is what turns the same tree into the packaged layout.
+#[test]
+fn removed_books_do_not_skip_the_guard_without_the_packaged_marker() {
+    let root = scratch_dir("books-removed");
+    write_under(&root, "README.md", "```rust\nlet readme = 1;\n```\n");
+    write_under(&root, "book-examples.md", "```rust\nlet readme = 1;\n```\n");
+
+    let err = check(&paths_under(&root))
+        .expect_err("no book page and no Cargo.toml.orig is a broken checkout, not a crate");
+    assert!(
+        err.contains(PACKAGED_MARKER),
+        "the failure must name the marker: {err}"
+    );
+    assert!(err.contains("not a packaged crate"), "{err}");
+
+    write_under(&root, PACKAGED_MARKER, "# the original manifest\n");
+    let outcome = check(&paths_under(&root))
+        .unwrap_or_else(|e| panic!("with the marker this is the packaged layout:\n{e}"));
+    assert_eq!(outcome.notice, Some(NO_BOOKS_SKIP));
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// (m) Three of the four book pages present is a broken checkout, not a partial
+/// skip: the failure names the page that is missing, and only it.
+#[test]
+fn a_partially_missing_book_tree_fails_closed() {
+    let root = scratch_dir("one-book-missing");
+    write_under(&root, "README.md", "```rust\nlet readme = 1;\n```\n");
+    write_under(&root, "book-examples.md", "```rust\nlet readme = 1;\n```\n");
+    let missing = "book-ja/src/examples/domain-model-optics.md";
+    for rel in BOOK_PAGES {
+        if rel != missing {
+            write_under(&root, rel, "```rust\nlet readme = 1;\n```\n");
+        }
+    }
+
+    let err =
+        check(&paths_under(&root)).expect_err("one missing book page must fail closed, not skip");
+
+    assert!(err.contains("1 of the four book pages"), "{err}");
+    assert!(
+        err.contains(missing),
+        "the failure must name the missing page: {err}"
+    );
+    assert!(
+        !err.contains("- book/src/reference/optics.md"),
+        "a page that is present must not be reported missing: {err}"
+    );
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// (n) The deployed renderer and the library renderer must select the same
+/// `(info, body)` lists on every page, or the guard checks a different set of
+/// examples than the site renders.
+#[test]
+fn both_renderers_agree_on_every_page() {
+    let paths = GuardPaths::repository();
+    let mut all: Vec<String> = vec![paths.readme];
+    all.extend(paths.books);
+
+    let mut compared = 0usize;
+    for path in &all {
+        let md = match read_book(path) {
+            Ok(Some(md)) => md,
+            Ok(None) => {
+                assert!(
+                    std::path::Path::new(&paths.packaged).exists(),
+                    "{path} is absent and {} does not exist, so this is not a packaged \
+                     crate: a checkout must carry every page the guard compares",
+                    paths.packaged
+                );
+                continue;
+            }
+            Err(e) => panic!("cannot read {path}: {e} -- an unreadable page is a failure"),
+        };
+
+        let library: Vec<(usize, String, String)> = parser_0_13::runnable(&md)
+            .into_iter()
+            .map(|f| (f.line, f.info, f.body))
+            .collect();
+        let deployed: Vec<(usize, String, String)> = parser_0_4_40::runnable(&md)
+            .into_iter()
+            .map(|f| (f.line, f.info, f.body))
+            .collect();
+
+        for i in 0..library.len().max(deployed.len()) {
+            let (a, b) = (library.get(i), deployed.get(i));
+            match (a, b) {
+                (Some(a), Some(b)) if a.1 == b.1 && a.2 == b.2 => {}
+                _ => panic!(
+                    "{}: the two parsers disagree at runnable fence #{}:\n  deployed \
+                     mdBook v0.4.40 (pulldown-cmark 0.10): {}\n  library mdBook \
+                     v0.5.3 (pulldown-cmark 0.13): {}\nThe guard must select what \
+                     the deployed renderer renders; fix the page or the options, not \
+                     this test.",
+                    book_label(path),
+                    i + 1,
+                    show(a),
+                    show(b)
+                ),
+            }
+        }
+        compared += 1;
+    }
+
+    if compared == 0 {
+        println!("skip: no pages in this checkout -- renderer parity is not exercisable");
+        return;
+    }
+    println!("renderer parity: {compared} page(s) agree under pulldown-cmark 0.10 and 0.13");
+}
+
+/// (o) The deployment must not drift from the guard: `netlify.toml`'s pinned
+/// mdBook release has to be in [`RENDERERS`]. A deployment change fails here
+/// until the guard learns the new renderer's parser.
+#[test]
+fn deployed_mdbook_version_has_a_known_parser() {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../netlify.toml");
+    let toml = match read_book(path) {
+        Ok(Some(toml)) => toml,
+        Ok(None) => {
+            let marker = concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml.orig");
+            assert!(
+                std::path::Path::new(marker).exists(),
+                "{path} is absent from this checkout and {marker} does not exist, so this \
+                 is not a packaged crate: the guard cannot skip the deployment check \
+                 because netlify.toml was removed"
+            );
+            println!(
+                "skip: no netlify.toml in this checkout -- the packaged crate cannot \
+                 see the deployed mdBook version"
+            );
+            return;
+        }
+        Err(e) => panic!("cannot read {path}: {e} -- an unreadable netlify.toml is a failure"),
+    };
+
+    let version = deployed_mdbook_version(&toml).unwrap_or_else(|e| panic!("{e}"));
+    let known: Vec<&str> = RENDERERS.iter().map(|(v, _)| *v).collect();
+    assert!(
+        RENDERERS.iter().any(|(v, _)| *v == version),
+        "netlify.toml deploys mdBook v{version}, which is not in the guard's table \
+         of known renderers {known:?}. Read mdBook v{version}'s markdown renderer, \
+         add the version and the pulldown-cmark release it embeds to RENDERERS, add \
+         a parser for that version with the Options mdBook passes, and extend \
+         both_renderers_agree_on_every_page -- otherwise the guard is checking a \
+         different renderer than the site deploys."
+    );
+    println!("deployed renderer: mdBook v{version}, pinned in netlify.toml");
 }

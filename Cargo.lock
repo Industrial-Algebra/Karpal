@@ -617,7 +617,7 @@ version = "0.9.1"
 dependencies = [
  "karpal-core",
  "proptest",
- "pulldown-cmark",
+ "pulldown-cmark 0.13.6",
 ]
 
 [[package]]
@@ -648,7 +648,8 @@ dependencies = [
  "karpal-core",
  "karpal-profunctor",
  "proptest",
- "pulldown-cmark",
+ "pulldown-cmark 0.10.3",
+ "pulldown-cmark 0.13.6",
 ]
 
 [[package]]
@@ -1028,6 +1029,19 @@ dependencies = [
 
 [[package]]
 name = "pulldown-cmark"
+version = "0.10.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "76979bea66e7875e7509c4ec5300112b316af87fa7a252ca91c448b32dfe3993"
+dependencies = [
+ "bitflags",
+ "getopts",
+ "memchr",
+ "pulldown-cmark-escape 0.10.1",
+ "unicase",
+]
+
+[[package]]
+name = "pulldown-cmark"
 version = "0.13.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3db2be46835f013dd3f4fa7f5f7402c537787b54ebb6fe2b94bbdd7e2669bb7b"
@@ -1035,9 +1049,15 @@ dependencies = [
  "bitflags",
  "getopts",
  "memchr",
- "pulldown-cmark-escape",
+ "pulldown-cmark-escape 0.11.0",
  "unicase",
 ]
+
+[[package]]
+name = "pulldown-cmark-escape"
+version = "0.10.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bd348ff538bc9caeda7ee8cad2d1d48236a1f443c1fa3913c6a02fe0043b1dd3"
 
 [[package]]
 name = "pulldown-cmark-escape"
