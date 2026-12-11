@@ -3,12 +3,14 @@
 
 //! Guard: the books' runnable optics examples are the ones `cargo test --doc` compiles.
 //!
-//! Four pages carry examples readers are expected to run:
-//!
-//! - `book/src/reference/optics.md`
-//! - `book/src/examples/domain-model-optics.md`
-//! - `book-ja/src/reference/optics.md`
-//! - `book-ja/src/examples/domain-model-optics.md`
+//! Every page whose runnable fences import the crate is an optics page, and the
+//! guard **finds them by walking `book/src` and `book-ja/src`** -- ten today
+//! ([`KNOWN_OPTICS_PAGES`]: the optics reference, the domain-model example,
+//! the basic example, the data-transformation example and the introduction, in
+//! both languages). A page that merely mentions an optic type in a fragment or a
+//! comment is not an example ([`is_optics_example`]). Because the pages are
+//! discovered rather than listed, an optics example added anywhere in either
+//! book is demanded in the copy without anyone remembering to extend a list.
 //!
 //! `cargo test --doc -p karpal-optics` can only compile code that lives inside
 //! the crate, so every example is copied verbatim into
@@ -76,9 +78,9 @@
 //! The pages are read from disk at **runtime**, not with `include_str!`: this
 //! test also ships in the published crate, where the repository's `book/`
 //! directory does not exist. The README is packaged with the crate and is
-//! always checked; the four book pages exist only in a repository checkout and
-//! are **all-or-nothing**. All four present: both directions are checked across
-//! all five pages. All four absent (`NotFound`): this is the published crate,
+//! always checked; the book pages exist only in a repository checkout and are
+//! **all-or-nothing** for the known ones. All present: both directions are
+//! checked across every page. All absent (`NotFound`): this is the published crate,
 //! the book comparison is skipped with a printed line, and bodies in the copy
 //! that came from book pages are not stale. Some but not all present: a broken
 //! checkout, which fails naming each missing page. A page that is present but
@@ -209,6 +211,18 @@ fn runnable(md: &str) -> Vec<Fence> {
     parser_0_13::runnable(md)
 }
 
+/// The runnable fences of `md` that are optics examples ([`is_optics_example`]).
+///
+/// This is the unit the guard works in -- not the page. `examples/basic.md`
+/// mixes optics with `karpal_core` and `karpal_diagram` examples, and this
+/// crate can compile only its own; a page-level rule would demand the rest.
+fn optics_examples(md: &str) -> Vec<Fence> {
+    runnable(md)
+        .into_iter()
+        .filter(|f| is_optics_example(&f.body))
+        .collect()
+}
+
 /// Is `info` a fence the copy must compile?
 ///
 /// The first token -- split on `,` and whitespace -- must be exactly `rust`;
@@ -259,7 +273,7 @@ fn book_label(path: &str) -> String {
     }
 }
 
-/// The distinct runnable examples of `books`, deduplicated by body.
+/// The distinct runnable **optics** examples of `books`, deduplicated by body.
 ///
 /// The two languages translate their comments, so the same example can appear
 /// twice with different bodies; both must be copied.
@@ -267,7 +281,7 @@ fn inventory(books: &[(&str, String)]) -> Vec<(String, Fence)> {
     let mut inv: Vec<(String, Fence)> = Vec::new();
     for (path, md) in books {
         let label = book_label(path);
-        for f in runnable(md) {
+        for f in optics_examples(md) {
             if !inv.iter().any(|(_, g)| g.body == f.body) {
                 inv.push((label.clone(), f));
             }
@@ -284,7 +298,7 @@ fn uncopied(books: &[(&str, String)], copy: &[Fence]) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for (path, md) in books {
         let label = book_label(path);
-        for f in runnable(md) {
+        for f in optics_examples(md) {
             if !copy.iter().any(|c| c.body == f.body) {
                 out.push(format!(
                     "{}. {label} {} is runnable (it carries no `ignore` attribute) but \
@@ -322,7 +336,7 @@ fn stale(inv: &[(String, Fence)], copy: &[Fence]) -> Vec<String> {
 /// The line printed when this checkout has no book pages at all.
 ///
 /// That is the published crate: `README.md` and `book-examples.md` ship, the
-/// four book pages under `../book/` do not.
+/// book pages under `../book/` and `../book-ja/` do not.
 const NO_BOOKS_SKIP: &str = "skip: no books in this checkout";
 
 /// The file `cargo package` writes beside the normalised `Cargo.toml` of every
@@ -335,6 +349,126 @@ const NO_BOOKS_SKIP: &str = "skip: no books in this checkout";
 /// guard that watches them.
 const PACKAGED_MARKER: &str = "Cargo.toml.orig";
 
+/// The book pages known to carry runnable optics examples -- five per language.
+///
+/// Every one of them must be present in a checkout. They are a floor, not a
+/// ceiling: [`optic_pages_under`] also walks both books for *any* page whose
+/// runnable fences import the crate. (Round 3, R3-5: the introduction and two
+/// example pages carried optics examples that no guard compiled, because the
+/// list of pages was hand-maintained and these three were never on it.)
+const KNOWN_OPTICS_PAGES: [&str; 10] = [
+    "book/src/reference/optics.md",
+    "book/src/examples/domain-model-optics.md",
+    "book/src/examples/basic.md",
+    "book/src/examples/data-transformation.md",
+    "book/src/introduction.md",
+    "book-ja/src/reference/optics.md",
+    "book-ja/src/examples/domain-model-optics.md",
+    "book-ja/src/examples/basic.md",
+    "book-ja/src/examples/data-transformation.md",
+    "book-ja/src/introduction.md",
+];
+
+/// Where the guard walks for optics pages, relative to a repository root.
+const BOOK_ROOTS: [&str; 2] = ["book/src", "book-ja/src"];
+
+/// The fourteen public optic names, for recognising an example that reaches them
+/// through `karpal_std`'s re-export rather than `karpal_optics` directly.
+const OPTIC_NAMES: [&str; 14] = [
+    "Optic",
+    "Lens",
+    "Prism",
+    "Iso",
+    "Traversal",
+    "Getter",
+    "Setter",
+    "Fold",
+    "Review",
+    "SimpleLens",
+    "SimplePrism",
+    "SimpleIso",
+    "SimpleTraversal",
+    "SimpleSetter",
+];
+
+/// Is `needle` in `hay` as a whole identifier? (`Fold` is not `Foldable`.)
+fn has_word(hay: &str, needle: &str) -> bool {
+    let is_ident = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    hay.match_indices(needle).any(|(at, _)| {
+        let before = !hay[..at].chars().next_back().is_some_and(is_ident);
+        let after = !hay[at + needle.len()..]
+            .chars()
+            .next()
+            .is_some_and(is_ident);
+        before && after
+    })
+}
+
+/// Is this runnable fence an *optics* example?
+///
+/// It is one iff it imports the crate: `karpal_optics`, or `karpal_std`
+/// together with an optic name. That is exactly what lets a fence compile
+/// standalone against this crate, which is what the copy does with it. A
+/// fragment that merely sketches `pub struct Lens<…> { … }`, an ASCII diagram
+/// mis-fenced as `rust`, or a `karpal_core` example with "fold" in a comment is
+/// not an example, and is left to its own page.
+fn is_optics_example(body: &str) -> bool {
+    body.contains("karpal_optics")
+        || (body.contains("karpal_std") && OPTIC_NAMES.iter().any(|n| has_word(body, n)))
+}
+
+/// Every `*.md` under `dir`, recursively, sorted by path.
+fn markdown_pages_under(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                walk(&path, out);
+            } else if path.extension().is_some_and(|e| e == "md") {
+                out.push(path);
+            }
+        }
+    }
+    let mut pages = Vec::new();
+    walk(dir, &mut pages);
+    pages.sort();
+    pages
+}
+
+/// The optics pages under `root`: the known ones, present or not, plus every
+/// other page discovery finds, English tree first, each once -- and the pages
+/// discovery could not read, which [`check`] reports as failures.
+fn optic_pages_under(root: &std::path::Path) -> (Vec<String>, Vec<String>) {
+    let mut pages: Vec<String> = KNOWN_OPTICS_PAGES
+        .iter()
+        .map(|rel| root.join(rel).to_string_lossy().into_owned())
+        .collect();
+    let mut unreadable = Vec::new();
+    for rel in BOOK_ROOTS {
+        for page in markdown_pages_under(&root.join(rel)) {
+            let path = page.to_string_lossy().into_owned();
+            if pages.contains(&path) {
+                continue;
+            }
+            match read_book(&path) {
+                Ok(Some(md)) => {
+                    if !optics_examples(&md).is_empty() {
+                        pages.push(path);
+                    }
+                }
+                Ok(None) => {}
+                Err(e) => unreadable.push(format!(
+                    "{path}: {e} -- discovery walked into a page it cannot read"
+                )),
+            }
+        }
+    }
+    (pages, unreadable)
+}
+
 /// The paths the guard compares, so a test can point it at a fabricated tree.
 struct GuardPaths {
     /// [`PACKAGED_MARKER`], in the crate root.
@@ -343,39 +477,34 @@ struct GuardPaths {
     copy: String,
     /// The crate README; always present in the crate.
     readme: String,
-    /// The four book pages; present only in a repository checkout.
-    books: [String; 4],
+    /// The optics pages -- the known ones (present or not) and the discovered
+    /// ones -- in the order the inventory is built in.
+    books: Vec<String>,
+    /// Pages discovery could not read. Never skipped over.
+    unreadable: Vec<String>,
 }
 
 impl GuardPaths {
-    /// The real checkout (or the unpacked crate) the test runs in.
+    /// The real checkout: `book/` and `book-ja/` beside the crate directory.
     fn repository() -> Self {
+        let crate_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let (books, unreadable) = optic_pages_under(
+            crate_dir
+                .parent()
+                .expect("the crate directory has a parent"),
+        );
         Self {
-            packaged: concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml.orig").to_string(),
-            copy: concat!(env!("CARGO_MANIFEST_DIR"), "/book-examples.md").to_string(),
-            readme: concat!(env!("CARGO_MANIFEST_DIR"), "/README.md").to_string(),
-            books: [
-                concat!(
-                    env!("CARGO_MANIFEST_DIR"),
-                    "/../book/src/reference/optics.md"
-                )
-                .to_string(),
-                concat!(
-                    env!("CARGO_MANIFEST_DIR"),
-                    "/../book/src/examples/domain-model-optics.md"
-                )
-                .to_string(),
-                concat!(
-                    env!("CARGO_MANIFEST_DIR"),
-                    "/../book-ja/src/reference/optics.md"
-                )
-                .to_string(),
-                concat!(
-                    env!("CARGO_MANIFEST_DIR"),
-                    "/../book-ja/src/examples/domain-model-optics.md"
-                )
-                .to_string(),
-            ],
+            packaged: crate_dir
+                .join(PACKAGED_MARKER)
+                .to_string_lossy()
+                .into_owned(),
+            copy: crate_dir
+                .join("book-examples.md")
+                .to_string_lossy()
+                .into_owned(),
+            readme: crate_dir.join("README.md").to_string_lossy().into_owned(),
+            books,
+            unreadable,
         }
     }
 }
@@ -405,13 +534,13 @@ fn unreadable(path: &str, e: std::io::Error) -> String {
 
 /// Run the guard against `paths`.
 ///
-/// The README and the four book pages are checked **independently**. The README
-/// is always packaged, so every runnable fence in it must appear in the copy.
-/// The four book pages are all-or-nothing: all four present, both directions are
-/// checked across all five pages; all four absent *and* [`PACKAGED_MARKER`]
-/// present, this is the published crate and the book comparison is skipped; all
-/// four absent with no marker, or anything in between, is a broken checkout and
-/// fails, naming what is missing.
+/// The README and the book pages are checked **independently**. The README is
+/// always packaged, so every runnable fence in it must appear in the copy. The
+/// book pages are all-or-nothing: every known page present, both directions are
+/// checked across every page, discovered ones included; all absent *and*
+/// [`PACKAGED_MARKER`] present, this is the published crate and the book
+/// comparison is skipped; all absent with no marker, or any known page missing,
+/// is a broken checkout and fails, naming what is missing.
 fn check(paths: &GuardPaths) -> Result<Outcome, String> {
     let readme = match read_book(&paths.readme) {
         Ok(Some(md)) => md,
@@ -425,6 +554,10 @@ fn check(paths: &GuardPaths) -> Result<Outcome, String> {
         Err(e) => return Err(unreadable(&paths.readme, e)),
     };
 
+    if !paths.unreadable.is_empty() {
+        return Err(paths.unreadable.join("\n"));
+    }
+
     let mut present: Vec<(&str, String)> = Vec::new();
     let mut absent: Vec<&str> = Vec::new();
     for path in &paths.books {
@@ -435,23 +568,27 @@ fn check(paths: &GuardPaths) -> Result<Outcome, String> {
         }
     }
 
+    // Only the known pages can be absent: a discovered page exists by
+    // construction.
     let books_skipped = present.is_empty();
     if books_skipped && !std::path::Path::new(&paths.packaged).exists() {
         return Err(format!(
             "no book page is present in this checkout and {} does not exist, so this \
-             is not a packaged crate. A repository checkout carries all four pages; \
-             the guard does not skip because they were removed, renamed or not \
-             checked out.",
-            paths.packaged
+             is not a packaged crate. A repository checkout carries all {} known \
+             optics pages; the guard does not skip because they were removed, \
+             renamed or not checked out.",
+            paths.packaged,
+            KNOWN_OPTICS_PAGES.len()
         ));
     }
     if !books_skipped && !absent.is_empty() {
         return Err(format!(
-            "{} of the four book pages are missing from this checkout:\n{}\nA \
-             repository checkout must carry all four; only the published crate, \
-             which has none, skips the book comparison. Restore the page(s) \
-             rather than leaving the guard half-blind.",
+            "{} of the {} known optics book pages are missing from this checkout:\n{}\nA \
+             repository checkout must carry all of them; only the published crate, \
+             which has none, skips the book comparison. Restore the page(s) rather \
+             than leaving the guard half-blind.",
             absent.len(),
+            KNOWN_OPTICS_PAGES.len(),
             absent
                 .iter()
                 .map(|path| format!("  - {} is absent", book_label(path)))
@@ -529,7 +666,13 @@ fn check(paths: &GuardPaths) -> Result<Outcome, String> {
         notice: books_skipped.then_some(NO_BOOKS_SKIP),
         pages: pages
             .iter()
-            .map(|(path, md)| (book_label(path), fences(md).len(), runnable(md).len()))
+            .map(|(path, md)| {
+                (
+                    book_label(path),
+                    fences(md).len(),
+                    optics_examples(md).len(),
+                )
+            })
             .collect(),
         inventory: inv.len(),
         copy_fences: copy_fences.len(),
@@ -848,21 +991,41 @@ fn footnote_nested_rust_fence_is_selected() {
 fn every_missing_copy_is_reported() {
     let books: Vec<(&str, String)> = vec![(
         "/repo/book/src/reference/optics.md",
-        "```rust\nlet a = 1;\n```\n\n```rust\nlet b = 2;\n```\n".to_string(),
+        "```rust\nlet a = karpal_optics::Getter::<u8, u8>::new(|b: &u8| *b);\n```\n\n```rust\nlet b = karpal_optics::Review::<u8, u8>::new(|b| b);\n```\n".to_string(),
     )];
     let missing = uncopied(&books, &[]);
     assert_eq!(missing.len(), 2, "both missing copies must be reported");
-    assert!(missing[0].contains("let a = 1;"), "{}", missing[0]);
-    assert!(missing[1].contains("let b = 2;"), "{}", missing[1]);
+    assert!(
+        missing[0].contains("let a = karpal_optics::Getter::<u8, u8>::new(|b: &u8| *b);"),
+        "{}",
+        missing[0]
+    );
+    assert!(
+        missing[1].contains("let b = karpal_optics::Review::<u8, u8>::new(|b| b);"),
+        "{}",
+        missing[1]
+    );
     assert!(missing[0].starts_with("1. "), "{}", missing[0]);
     assert!(missing[1].starts_with("2. "), "{}", missing[1]);
 
     // The same in the other direction: two stale copy fences, both named.
-    let copy = fences("```rust\nlet c = 3;\n```\n\n```rust\nlet d = 4;\n```\n");
+    let copy = fences(
+        "```rust\nlet c = karpal_optics::Fold::<u8, u8>::new(|b: &u8| vec![*b]);\n```\n\n```rust\nlet d = karpal_optics::Setter::<u8, u8, u8, u8>::new(|s, k: &dyn Fn(u8) -> u8| k(s));\n```\n",
+    );
     let extra = stale(&[], &copy);
     assert_eq!(extra.len(), 2, "both stale copies must be reported");
-    assert!(extra[0].contains("let c = 3;"), "{}", extra[0]);
-    assert!(extra[1].contains("let d = 4;"), "{}", extra[1]);
+    assert!(
+        extra[0].contains("let c = karpal_optics::Fold::<u8, u8>::new(|b: &u8| vec![*b]);"),
+        "{}",
+        extra[0]
+    );
+    assert!(
+        extra[1].contains(
+            "let d = karpal_optics::Setter::<u8, u8, u8, u8>::new(|s, k: &dyn Fn(u8) -> u8| k(s));"
+        ),
+        "{}",
+        extra[1]
+    );
 }
 
 /// (k) Line numbers are counted through multi-byte text, which matters on the
@@ -902,14 +1065,6 @@ const RENDERERS: [(&str, &str); 2] = [
 /// The pinned mdBook release download `netlify.toml` builds the site with.
 const MDBOOK_RELEASE_URL: &str = "https://github.com/rust-lang/mdBook/releases/download/v";
 
-/// The four book page paths, relative to a checkout root.
-const BOOK_PAGES: [&str; 4] = [
-    "book/src/reference/optics.md",
-    "book/src/examples/domain-model-optics.md",
-    "book-ja/src/reference/optics.md",
-    "book-ja/src/examples/domain-model-optics.md",
-];
-
 /// A scratch directory under the system temp dir, emptied first.
 fn scratch_dir(tag: &str) -> std::path::PathBuf {
     let dir =
@@ -919,13 +1074,16 @@ fn scratch_dir(tag: &str) -> std::path::PathBuf {
     dir
 }
 
-/// `GuardPaths` rooted at `root`, with the four book page paths under it.
+/// `GuardPaths` rooted at `root`, with the README and the copy at its top and
+/// the book pages wherever discovery finds them.
 fn paths_under(root: &std::path::Path) -> GuardPaths {
+    let (books, unreadable) = optic_pages_under(root);
     GuardPaths {
-        packaged: root.join(PACKAGED_MARKER).to_string_lossy().to_string(),
-        copy: root.join("book-examples.md").to_string_lossy().to_string(),
-        readme: root.join("README.md").to_string_lossy().to_string(),
-        books: BOOK_PAGES.map(|rel| root.join(rel).to_string_lossy().to_string()),
+        packaged: root.join(PACKAGED_MARKER).to_string_lossy().into_owned(),
+        copy: root.join("book-examples.md").to_string_lossy().into_owned(),
+        readme: root.join("README.md").to_string_lossy().into_owned(),
+        books,
+        unreadable,
     }
 }
 
@@ -969,7 +1127,7 @@ fn deployed_mdbook_version(toml: &str) -> Result<String, String> {
 }
 
 /// (l) The published crate: `README.md` and `book-examples.md` are packaged, the
-/// four book pages are not. The book comparison is skipped with one line, the
+/// book pages are not. The book comparison is skipped with one line, the
 /// copy's book-sourced bodies are not reported stale -- and the README is still
 /// checked, so a README fence missing from the copy fails naming it.
 #[test]
@@ -982,11 +1140,15 @@ fn packaged_crate_skips_the_book_comparison() {
         "# the original manifest
 ",
     );
-    write_under(&root, "README.md", "```rust\nlet readme = 1;\n```\n");
+    write_under(
+        &root,
+        "README.md",
+        "```rust\nlet readme = karpal_optics::Lens::<u8, u8, u8, u8>::new(|b: &u8| *b, |_, b| b);\n```\n",
+    );
     write_under(
         &root,
         "book-examples.md",
-        "```rust\nlet readme = 1;\n```\n\n```rust\nlet only_in_the_book = 2;\n```\n",
+        "```rust\nlet readme = karpal_optics::Lens::<u8, u8, u8, u8>::new(|b: &u8| *b, |_, b| b);\n```\n\n```rust\nlet only_in_the_book = karpal_optics::Review::<u8, u8>::new(|b| b);\n```\n",
     );
 
     let outcome = check(&paths_under(&root))
@@ -1020,12 +1182,15 @@ fn packaged_crate_skips_the_book_comparison() {
     write_under(
         &root,
         "README.md",
-        "```rust\nlet readme = 1;\n```\n\n```rust\nlet readme_again = 2;\n```\n",
+        "```rust\nlet readme = karpal_optics::Lens::<u8, u8, u8, u8>::new(|b: &u8| *b, |_, b| b);\n```\n\n```rust\nlet readme_again = karpal_optics::Getter::<u8, u8>::new(|b: &u8| *b);\n```\n",
     );
     let err = check(&paths_under(&root))
         .expect_err("a README fence missing from the copy must fail in any layout");
     assert!(err.contains("README.md line 5"), "{err}");
-    assert!(err.contains("let readme_again = 2;"), "{err}");
+    assert!(
+        err.contains("let readme_again = karpal_optics::Getter::<u8, u8>::new(|b: &u8| *b);"),
+        "{err}"
+    );
 
     let _ = std::fs::remove_dir_all(&root);
 }
@@ -1037,8 +1202,16 @@ fn packaged_crate_skips_the_book_comparison() {
 #[test]
 fn removed_books_do_not_skip_the_guard_without_the_packaged_marker() {
     let root = scratch_dir("books-removed");
-    write_under(&root, "README.md", "```rust\nlet readme = 1;\n```\n");
-    write_under(&root, "book-examples.md", "```rust\nlet readme = 1;\n```\n");
+    write_under(
+        &root,
+        "README.md",
+        "```rust\nlet readme = karpal_optics::Lens::<u8, u8, u8, u8>::new(|b: &u8| *b, |_, b| b);\n```\n",
+    );
+    write_under(
+        &root,
+        "book-examples.md",
+        "```rust\nlet readme = karpal_optics::Lens::<u8, u8, u8, u8>::new(|b: &u8| *b, |_, b| b);\n```\n",
+    );
 
     let err = check(&paths_under(&root))
         .expect_err("no book page and no Cargo.toml.orig is a broken checkout, not a crate");
@@ -1056,24 +1229,42 @@ fn removed_books_do_not_skip_the_guard_without_the_packaged_marker() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
-/// (m) Three of the four book pages present is a broken checkout, not a partial
+/// (m) One of the known optics pages missing is a broken checkout, not a partial
 /// skip: the failure names the page that is missing, and only it.
 #[test]
 fn a_partially_missing_book_tree_fails_closed() {
     let root = scratch_dir("one-book-missing");
-    write_under(&root, "README.md", "```rust\nlet readme = 1;\n```\n");
-    write_under(&root, "book-examples.md", "```rust\nlet readme = 1;\n```\n");
+    write_under(
+        &root,
+        "README.md",
+        "```rust\nlet readme = karpal_optics::Lens::<u8, u8, u8, u8>::new(|b: &u8| *b, |_, b| b);\n```\n",
+    );
+    write_under(
+        &root,
+        "book-examples.md",
+        "```rust\nlet readme = karpal_optics::Lens::<u8, u8, u8, u8>::new(|b: &u8| *b, |_, b| b);\n```\n",
+    );
     let missing = "book-ja/src/examples/domain-model-optics.md";
-    for rel in BOOK_PAGES {
+    for rel in KNOWN_OPTICS_PAGES {
         if rel != missing {
-            write_under(&root, rel, "```rust\nlet readme = 1;\n```\n");
+            write_under(
+                &root,
+                rel,
+                "```rust\nlet readme = karpal_optics::Lens::<u8, u8, u8, u8>::new(|b: &u8| *b, |_, b| b);\n```\n",
+            );
         }
     }
 
     let err =
         check(&paths_under(&root)).expect_err("one missing book page must fail closed, not skip");
 
-    assert!(err.contains("1 of the four book pages"), "{err}");
+    assert!(
+        err.contains(&format!(
+            "1 of the {} known optics book pages",
+            KNOWN_OPTICS_PAGES.len()
+        )),
+        "{err}"
+    );
     assert!(
         err.contains(missing),
         "the failure must name the missing page: {err}"
@@ -1084,6 +1275,151 @@ fn a_partially_missing_book_tree_fails_closed() {
     );
 
     let _ = std::fs::remove_dir_all(&root);
+}
+
+/// (m2) Discovery, not a list: an optics example on a page nobody registered is
+/// found by the walk and demanded in the copy -- the round-3 finding (R3-5),
+/// where `introduction.md` and two example pages carried uncompiled optics.
+#[test]
+fn a_new_optics_page_is_discovered_and_must_be_in_the_copy() {
+    let root = scratch_dir("new-optics-page");
+    write_under(
+        &root,
+        "README.md",
+        "```rust\nlet readme = karpal_optics::Lens::<u8, u8, u8, u8>::new(|b: &u8| *b, |_, b| b);\n```\n",
+    );
+    let mut copy = String::from(
+        "```rust\nlet readme = karpal_optics::Lens::<u8, u8, u8, u8>::new(|b: &u8| *b, |_, b| b);\n```\n",
+    );
+    for rel in KNOWN_OPTICS_PAGES {
+        write_under(
+            &root,
+            rel,
+            "```rust\nlet readme = karpal_optics::Lens::<u8, u8, u8, u8>::new(|b: &u8| *b, |_, b| b);\n```\n",
+        );
+    }
+    let new_page = "book/src/examples/new.md";
+    let body = "use karpal_optics::SimpleLens;\nlet doubled: SimpleLens<u8, u8> = SimpleLens::new(|b: &u8| b * 2, |_, b| b / 2);\nassert_eq!(doubled.get(&3), 6);\n";
+    write_under(&root, new_page, &format!("Prose.\n\n```rust\n{body}```\n"));
+    write_under(&root, "book-examples.md", &copy);
+
+    let paths = paths_under(&root);
+    assert!(
+        paths.books.iter().any(|p| p.ends_with(new_page)),
+        "discovery must list the unregistered page: {:?}",
+        paths.books
+    );
+    let err = check(&paths).expect_err("an optics example on any page must be in the copy");
+    assert!(err.contains("examples/new.md line 3"), "{err}");
+    assert!(err.contains("use karpal_optics::SimpleLens;"), "{err}");
+
+    copy.push_str(&format!("\n```rust\n{body}```\n"));
+    write_under(&root, "book-examples.md", &copy);
+    let outcome = check(&paths_under(&root)).unwrap_or_else(|e| panic!("copied, so in step:\n{e}"));
+    assert_eq!(
+        outcome.inventory, 2,
+        "the README body and the new one: {outcome:?}"
+    );
+    assert!(
+        outcome.pages.iter().any(|(label, _, _)| label == new_page),
+        "{:?}",
+        outcome.pages
+    );
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// (m3) What counts as an optics example: an import of the crate. A struct
+/// sketch, a diagram mis-fenced as `rust`, a `karpal_core` example with "fold"
+/// in a comment, and a non-optics `karpal_std` user do not -- each of those is
+/// on a real book page today.
+#[test]
+fn discovery_recognises_exactly_an_import_of_the_crate() {
+    assert!(is_optics_example(
+        "use karpal_optics::{Lens, SimpleLens};\nlet l: SimpleLens<u8, u8> = Lens::new(|b: &u8| *b, |_, b| b);"
+    ));
+    assert!(is_optics_example(
+        "use karpal_std::prelude::*;\nlet t = Traversal::<u8, u8, u8, u8>::new(|v: &u8| vec![*v], |v, k: &dyn Fn(u8) -> u8| k(v));"
+    ));
+    assert!(!is_optics_example(
+        "pub struct Lens<S, T, A, B> {\n    getter: Arc<dyn Fn(&S) -> A + Send + Sync>,\n}"
+    ));
+    assert!(!is_optics_example(
+        "HKT2\n  |\nProfunctor          -- dimap, lmap, rmap            (Iso)\nStrong     Choice                                   (Lens / Prism)"
+    ));
+    assert!(!is_optics_example(
+        "use karpal_core::{Sum, Product, Monoid};\n// Fold a list as a product instead of a sum\nassert_eq!(Sum(3i32).combine(Sum(4)), Sum(7));"
+    ));
+    assert!(!is_optics_example(
+        "use karpal_core::hkt::VecF;\nlet v: VecF<u8> = VecF(vec![1u8]);"
+    ));
+    assert!(is_optics_example(
+        "use karpal_std::{Fold, Monoid};\n// Fold is the read-only family"
+    ));
+    assert!(!has_word("struct Foldable;", "Fold") && has_word("Fold::new", "Fold"));
+}
+
+/// The text `book-examples.md` should have: the hand-written header it already
+/// carries, then one fenced block per distinct runnable example -- README
+/// first, then the pages in guard order.
+fn render_copy(paths: &GuardPaths, current: &str) -> Result<String, String> {
+    let (header, _) = current.split_once("<!-- example 1:").ok_or_else(|| {
+        "book-examples.md has lost its `<!-- example 1:` marker. The header is          hand-written and this function preserves it; restore the marker"
+            .to_string()
+    })?;
+    let mut pages: Vec<(&str, String)> = Vec::new();
+    let readme = read_book(&paths.readme)
+        .map_err(|e| format!("cannot read {}: {e}", paths.readme))?
+        .ok_or_else(|| format!("{} is missing", paths.readme))?;
+    pages.push((paths.readme.as_str(), readme));
+    for path in &paths.books {
+        match read_book(path) {
+            Ok(Some(md)) => pages.push((path.as_str(), md)),
+            Ok(None) => {}
+            Err(e) => return Err(unreadable(path, e)),
+        }
+    }
+    let mut out = String::from(header.trim_end());
+    out.push_str("\n\n");
+    for (n, (label, f)) in inventory(&pages).iter().enumerate() {
+        out.push_str(&format!(
+            "<!-- example {}: {label} line {} -->\n\n```rust\n{}\n```\n\n",
+            n + 1,
+            f.line,
+            f.body
+        ));
+    }
+    while out.ends_with("\n\n") {
+        out.pop();
+    }
+    Ok(out)
+}
+
+/// Rewrite `book-examples.md` from the pages. Ignored: it is a tool, not a
+/// check. `cargo test -p karpal-optics --test book_examples_sync -- --ignored
+/// write_the_copy_from_the_pages --nocapture`
+#[test]
+#[ignore = "regenerates karpal-optics/book-examples.md; run deliberately"]
+fn write_the_copy_from_the_pages() {
+    let paths = GuardPaths::repository();
+    assert!(
+        !std::path::Path::new(&paths.packaged).exists(),
+        "the copy is written from a checkout, never from a package"
+    );
+    let current = std::fs::read_to_string(&paths.copy).expect("read the copy");
+    let text = render_copy(&paths, &current).unwrap_or_else(|e| panic!("{e}"));
+    if text == current {
+        println!("book-examples.md is already in step with the pages");
+    } else {
+        std::fs::write(&paths.copy, &text).expect("write the copy");
+        println!(
+            "rewrote {}: {} -> {} bytes, {} examples",
+            paths.copy,
+            current.len(),
+            text.len(),
+            text.matches("<!-- example ").count()
+        );
+    }
 }
 
 /// (n) The deployed renderer and the library renderer must select the same

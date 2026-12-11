@@ -33,8 +33,12 @@ use karpal_profunctor::choice::Choice;
 /// 3. Failure preservation: the matcher's residual is the source itself — for a simple prism,
 ///    `m(s) == Err(t) ⟹ t == s`. For a polymorphic prism (`S ≠ T`) the residual cannot
 ///    literally be `s`; the obligation is that the matcher carries the source through
-///    *unchanged*: every simple instantiation satisfies the equation, and a parametric family
-///    satisfies it at all of them or none.
+///    *unchanged* — and it has to be checked at each instantiation. A uniform, parametric
+///    definition can satisfy the law at one type and fail it at another:
+///    `|mut s: Vec<A>| if s.len() == 1 { Ok(s.pop().unwrap()) } else { Err(Vec::new()) }`
+///    preserves failure for `A = Infallible` (the only source is `[]`, whose residual is `[]`)
+///    and violates it for `A = bool` (`[false, false]` is replaced by `[]`). Uniformity is
+///    not a proof.
 ///
 /// Law 3 is what makes `set` and `over` pass an unmatched source through *unchanged*: they
 /// return the `Err` residual, and only law 3 says that residual is `s`. A matcher such as
@@ -134,9 +138,13 @@ impl<S, T, A, B> Prism<S, T, A, B> {
     /// The argument is anything that converts into a `Prism<A, B, X, Y>`: a
     /// `Prism` itself, or an [`Iso`](crate::Iso) (which always matches).
     ///
-    /// A non-match leaves the source unchanged: the outer matcher's residual
-    /// passes straight through, and an inner non-match is rebuilt through the
-    /// outer builder — the original source for a lawful outer prism (law 2).
+    /// A non-match leaves the source unchanged **when both prisms are lawful**:
+    /// the outer matcher's residual passes straight through, and an inner
+    /// non-match is rebuilt through the outer builder — the original source
+    /// because the inner's residual is then the outer's focus (inner law 3),
+    /// which the outer rebuilds to `s` (outer law 2). The composite does not
+    /// repair an unlawful inner: whatever residual the inner matcher returns is
+    /// rebuilt as-is (see `a_lawful_outer_does_not_repair_an_unlawful_inner`).
     ///
     /// # Law
     ///
@@ -168,8 +176,10 @@ impl<S, T, A, B> Prism<S, T, A, B> {
                     Ok(x) => Ok(x),
                     // The inner matcher's residual is a `B`, but the composite's
                     // residual must be a `T`: rebuild the source through the
-                    // outer builder, which is the original `s` for a lawful
-                    // outer prism (law 2, `preview(s) = Some(a) ⟹ review(a) = s`).
+                    // outer builder. That yields the original `s` when both
+                    // prisms are lawful -- the inner residual is the outer focus
+                    // `a` (inner law 3), and `review(a) == s` (outer law 2). An
+                    // unlawful inner's residual is rebuilt as-is, not repaired.
                     Err(b) => Err((rebuild_build)(b)),
                 },
                 Err(t) => Err(t),
@@ -367,6 +377,81 @@ mod tests {
 
     fn sample_rect() -> Shape {
         Shape::Rectangle(3, 4)
+    }
+
+    // --- Scope of the laws, and what composition does not do (round 3) ---
+
+    /// Law 3 at one instantiation says nothing about it at another: the same
+    /// total, parametric singleton-list prism preserves failure for
+    /// `Vec<Infallible>` (whose only value is `[]`, residual `[]`) and violates
+    /// it for `Vec<bool>` (`[false, false]` becomes `[]`). So "it holds for a
+    /// parametric family" is false of the diagonal law; each instantiation owes
+    /// its own check. (Round 3, R3-4.)
+    #[test]
+    fn failure_preservation_is_not_decided_by_parametricity() {
+        fn singleton<A, B>() -> Prism<Vec<A>, Vec<B>, A, B> {
+            Prism::new(
+                |mut s: Vec<A>| {
+                    if s.len() == 1 {
+                        Ok(s.pop().expect("length checked"))
+                    } else {
+                        Err(Vec::new())
+                    }
+                },
+                |b| vec![b],
+            )
+        }
+        let empty: SimplePrism<Vec<std::convert::Infallible>, std::convert::Infallible> =
+            singleton();
+        let only = Vec::new();
+        assert_eq!(empty.over(only.clone(), |x| x), only); // law 3 holds: [] -> []
+
+        let bools: SimplePrism<Vec<bool>, bool> = singleton();
+        // Laws 1-2 hold here too ...
+        for a in [false, true] {
+            assert_eq!(bools.preview(&bools.review(a)), Some(a));
+            assert_eq!(bools.review(bools.preview(&vec![a]).unwrap()), vec![a]);
+        }
+        // ... and law 3 fails:
+        let s = vec![false, false];
+        assert_eq!(bools.preview(&s), None);
+        assert_eq!(bools.over(s.clone(), |x| x), Vec::<bool>::new());
+        assert_ne!(bools.over(s.clone(), |x| x), s);
+    }
+
+    /// A lawful outer prism does not repair an unlawful inner residual. With
+    /// `outer = |s: Option<Option<i32>>| s.ok_or(None)` and
+    /// `inner = |s: Option<i32>| s.ok_or(Some(99))`, the identity update of
+    /// `Some(None)` is `Some(Some(99))`: the inner's arbitrary residual is
+    /// rebuilt through the outer builder, as-is. Source preservation in
+    /// `Prism::then` needs *both* components lawful. (Round 3, R3-3.)
+    #[test]
+    fn a_lawful_outer_does_not_repair_an_unlawful_inner() {
+        let outer: SimplePrism<Option<Option<i32>>, Option<i32>> =
+            Prism::new(|s: Option<Option<i32>>| s.ok_or(None), Some);
+        // The outer is lawful at this instantiation:
+        let samples = [None, Some(None), Some(Some(3))];
+        for s in samples {
+            if let Some(a) = outer.preview(&s) {
+                assert_eq!(outer.review(a), s); // law 2
+            } else {
+                assert_eq!(outer.over(s, |x| x), s); // law 3
+            }
+        }
+        let inner: SimplePrism<Option<i32>, i32> =
+            Prism::new(|s: Option<i32>| s.ok_or(Some(99)), Some);
+        let composite: SimplePrism<Option<Option<i32>>, i32> = outer.then(inner);
+        assert_eq!(
+            composite.over(Some(None), |x| x),
+            Some(Some(99)),
+            "the inner's residual, rebuilt -- not the original source"
+        );
+        assert_eq!(
+            composite.over(None, |x| x),
+            None,
+            "the outer's own miss passes through"
+        );
+        assert_eq!(composite.over(Some(Some(3)), |x| x + 1), Some(Some(4)));
     }
 
     // --- Unit tests ---

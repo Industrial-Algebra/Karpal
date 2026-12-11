@@ -1067,7 +1067,7 @@ mod tests {
                 assert_eq!(trav.get_all(&s), vec![first]);
                 assert_eq!(trav.over(s.clone(), move |_| b), vec![b]);
                 assert_eq!(trav.set(s.clone(), b), vec![b]);
-                // Law 2 with a second constant map.
+                // Law 2 with a second map, `×3` (wrapping).
                 assert_eq!(
                     trav.over(trav.over(s.clone(), move |x| x.wrapping_add(b)), |x| {
                         x.wrapping_mul(3)

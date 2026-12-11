@@ -362,7 +362,7 @@ things this record or the crate docs called fixed. Each was reproduced before it
 | Claimed | What it actually did | Replaced by (compiled) |
 |---|---|---|
 | "Totality makes the two inverse laws inseparable" (`iso.rs`) | false | `SimpleIso<(), bool>` (law 1 only) and `SimpleIso<bool, ()>` (law 2 only) — `the_two_roundtrip_laws_are_independent` |
-| "PutGet-only" clamp lens | also failed GetPut above the clamp | doubles-getter / halves-setter: GetPut and PutPut hold; PutGet fails exactly on odd replacements — `put_get_violator_is_caught` |
+| "PutGet-only" clamp lens | also failed GetPut above the clamp | ~~doubles-getter / halves-setter~~ — **not total either** (round 3, R3-2): `s * 2` overflows in GetPut at `i32::MAX`, and the PutPut argument written for it was false. Replaced by a setter that ignores the replacement: total on all of `i32`, GetPut and PutPut hold, PutGet fails for any other replacement — `put_get_violator_is_caught` (see §12.1) |
 | "GetPut-only" lens on a struct | correct, under-asserted | now asserts the positive case too (GetPut holds when the hidden field is zero) and laws 2–3 over a range — `get_put_violator_is_caught` |
 | §10.4's "(a)-without-(b)" traversal: residual *set* from `k(0)` | **fails law 2 as well** — `+10` sets the residual to `'z'`, `−10` keeps it, the identity composite restores `'a'` (the reviewer's reproduction) | a traversal on `(a, [x, y])` enumerating `a` only whose `over` maps `k` over the table: `table.map(f).map(g)` is `table.map(g ∘ f)`, so 1, 2 and (a) hold and (b) fails — `residual_mapping_traversal_passes_laws_1_2_and_update_coherence` + `…_is_rejected_by_locality` |
 
@@ -375,8 +375,10 @@ The diagonal (`get_all = |s| vec![s, s]`, `over = |s, k| k(s)`) satisfies identi
 coherence and locality, and cannot put two different values in its two foci. Compiled both ways:
 `diagonal_traversal_passes_laws_1_to_3` and `diagonal_traversal_is_rejected_by_independence`. The
 harness gained `assert_foci_are_independently_settable` (a stateful `k` returns a distinct value per
-call; the result must carry them at the enumerated foci, in order), paired at all ten coherence call
-sites (nine `i32`, one `u8`). It is a fixture probe like the call probe: it assumes the fixtures hand
+call; the result must carry them at the enumerated foci, in order), paired at every coherence call
+site. *(Corrected in round 3: ten sites syntactically, of which **nine execute** — eight `i32`,
+one `u8`; the tenth sits in the do-nothing negative test after its intentional panic, so that line
+is never reached.)* It is a fixture probe like the call probe: it assumes the fixtures hand
 `k` each focus exactly once, in order.
 
 ### 11.3 The laws are per simple instantiation (R2-4)
@@ -384,9 +386,14 @@ sites (nine `i32`, one `u8`). It is a fixture probe like the call probe: it assu
 `scope_diagonal_laws_do_not_pin_mixed_instantiations`: a lens family lawful at every diagonal, whose
 setter reads `TypeId`. A write through `u8 → u16 → u8` reaches `(7, 2)`; the direct `u8 → u8` write
 reaches `(7, 0)`. `then` does **not** express this (it composes on the focus — `E0277`); the witness
-is the sequential mixed-instantiation `set`. A `compile_fail` doctest on `Lens` records that a
-*value* of `Lens<S, …>` cannot exist for a non-`'static` `S` (naming the type in a signature is
-allowed — an earlier draft of that doctest claimed otherwise and was refuted by rustc).
+is the sequential mixed-instantiation `set`. ~~A `compile_fail` doctest on `Lens` records that a
+*value* of `Lens<S, …>` cannot exist for a non-`'static` `S`.~~ **False — round 3, R3-1.** Such a
+value is constructible with `Lens::new` (non-capturing closures are `'static` whatever their
+signatures mention). What the `compile_fail` now shows, and what is true, is narrower: the
+*conversion* `From<Iso<S, T, A, B>> for Lens<S, T, A, B>` requires `T, B: 'static` because its
+setter closes over the backward callback; nothing is required of `S, A`, which is why those two
+clauses could go. Three doctests on `Lens` pin it: two that run (a borrowed-source lens; an
+iso with a borrowed source converted to a lens) and one `compile_fail` (a borrowed *target*).
 
 ### 11.4 Corrections to this record (R2-5, R2-11)
 
@@ -426,3 +433,88 @@ no `proptest-regressions/` · packaged suite green against published dependencie
 fail-open skips closed (a skip now needs `Cargo.toml.orig`, which only a packaged crate has) —
 red-teamed by renaming `book/`, `book-ja/` and `netlify.toml` away in the real checkout: all three
 tests fail, naming what is missing.
+
+---
+
+## 12. Round 3 (2026-12-11) — five false statements, four of them written in round 2
+
+Round-3 report: **5 P1 / 0 P2 / 2 P3, NOT CONVERGED** (verbatim on PR #189). Every finding was
+reproduced before adoption; none was refuted. **Fifteen orchestrator errors in this crate.**
+
+### 12.1 A reason I wrote was false (R3-1) — and I had just written "compile probes before writing reasons"
+
+| Claim (round 2) | Truth, compiled |
+|---|---|
+| "A *value* of `Lens<S, …>` cannot exist for a non-`'static` `S`" — the stated reason for the four removed clauses | **False.** `SimpleLens::new(\|s: &Borrowed<'a>\| s.0, \|_, b\| Borrowed(b))` constructs one. Non-capturing closures are `'static` whatever their signatures mention |
+| "The removed clauses were redundant with the result type" | **False.** A clause is needed exactly when a *fresh closure captures a callback whose type mentions that parameter*. Removal probes: drop `T` from `From<Iso> for Lens` → `E0310` at the setter it builds (`(bwd)(b)`); drop `S` from `From<Iso> for Prism` → `E0310` at its matcher (`(fwd)(&s)`). The getter `Arc` is moved as-is, so `S, A` need nothing — that is the whole reason the two clauses could go |
+| — (not claimed before) | The removal is caller-visible in one direction: an `Iso` whose *source* borrows now converts to a `Lens`; one whose *target* borrows still does not (`T, B: 'static` kept). Three doctests on `Lens`: two that run, one `compile_fail` |
+
+The migration paragraph, the `Lens` doctest and §11.3 above were rewritten to this. The count
+(37 → 33, four removed on two edges) stood.
+
+### 12.2 A witness that was not total (R3-2)
+
+The doubles-getter / halves-setter lens overflows in GetPut at `i32::MAX` (`s * 2`), so it failed
+*another* law on its declared domain — the same defect as the clamp it replaced. Its PutPut
+argument was also wrong: PutPut held because the setter ignored its source, not because
+`(b/2)/2 == b/2`.
+
+Why the replacement is plain: for a simple lens on a **finite** type whose setter ignores its
+source (`set(s, b) = f(b)`), GetPut says `f ∘ get = id`, so `get` is injective and `f` surjective —
+on a finite set `f` is then a bijection with inverse `get`, and **PutGet follows**. No total
+PutGet-only witness of that shape can exist. PutPut forces a source-consulting setter to forget
+what it learned after one write. What remains is `set(s, _) = s`: total, GetPut and PutPut on the
+corners and a range, PutGet failing for any other replacement.
+
+### 12.3 Two sentences about prisms were backwards or false (R3-3, R3-4)
+
+- `Prism::then` does **not** repair an unlawful inner: `outer.then(inner).over(Some(None), id)` is
+  `Some(Some(99))` for a lawful `outer` — the inner's arbitrary residual is rebuilt through the
+  outer builder as-is. Compiled: `a_lawful_outer_does_not_repair_an_unlawful_inner`. The crate
+  doc, the inline comment and migration §3f said the opposite.
+- "A parametric family satisfies failure preservation at all instantiations or none" — **false**.
+  The singleton-list prism `|mut s: Vec<A>| if s.len() == 1 { Ok(s.pop().unwrap()) } else
+  { Err(Vec::new()) }` is total and parametric, preserves failure for `A = Infallible` (only
+  source `[]`, residual `[]`) and violates it for `A = bool`. Compiled:
+  `failure_preservation_is_not_decided_by_parametricity`. Crate doc and both books corrected.
+
+### 12.4 The guard's page list was hand-maintained, and three pages were never on it (R3-5)
+
+`introduction.md`, `examples/basic.md` and `examples/data-transformation.md` carried optics
+examples no guard compiled. Cause: the copy was generated by a script outside the repo over a
+list of four pages. Fix, in the guard: **discovery**. It walks `book/src` and `book-ja/src` and
+takes every runnable fence that *imports the crate* (`karpal_optics`, or `karpal_std` with an
+optic name) — exactly what can compile standalone. The ten pages known today must be present
+(a floor), anything else found is demanded too. The unit is the **fence**, not the page: the
+mixed pages also carry `karpal_core` and `karpal_diagram` examples this crate cannot compile.
+The copy's generator now lives beside its checker (`write_the_copy_from_the_pages`, ignored).
+
+- Inventory 29 → **32** distinct bodies from 11 pages; the three new ones compiled and passed on
+  first run — correct by luck, not by check.
+- Red-team, real checkout: the reviewer's reproduction (break `introduction.md`'s lens) now
+  **fails**, naming `book/src/introduction.md line 39`; an unregistered new optics page is found
+  and demanded (`book/src/examples/zz-redteam.md line 3`).
+- A page-level rule was my first attempt and was wrong: it demanded every runnable fence of the
+  mixed pages (26 misses, `karpal_core` and `karpal_diagram` included).
+
+### 12.5 Bookkeeping (R3-6, R3-7, and what the reviewer corrected in passing)
+
+- **R3-6:** my round-2 Japanese edit anchored on a sentence that ends the *Setter* paragraph, and
+  so replaced that paragraph with the prism scope text. Restored byte-exactly from `8dbbeef`,
+  given its own scope sentence; the Prism paragraph now carries its own. **Lesson: an anchor that
+  is a common closing sentence matches the wrong paragraph — anchor on content unique to the
+  target, and re-read the edited region in both languages.**
+- **R3-7:** "No cross-family `then`" → no `then` that *picks the join*; `lens.then(iso)` compiles
+  through `Into`.
+- §11.2's "ten sites": nine execute (eight `i32`, one `u8`); the tenth follows an intentional
+  panic. §3's traversal comment ("second constant map") → `×3`. CI's stale "4 of 17" comments → 5.
+- The reviewer's nine mutants in previously unmutated code: **all killed** (`fold_map` ×4,
+  `Traversal::then`, `Traversal::set`, `Iso → Lens`, `Iso → Prism`, the guard's marker). Its
+  thirteen guard attacks all failed closed. Nothing to add.
+
+### 12.6 Gates after round 3
+
+`karpal-optics` **252** = 194 lib + 23 guard + **35 doctests** (32 book/README + 2 on `Lens` + 1
+`compile_fail`) · workspace **1,624** · discovery + lonis 150 · clippy `-D warnings` 0 · rustdoc
+`-D warnings -D missing-docs` 0 · fmt clean · mdBook EN + JA 0 · `PROPTEST_CASES=4096` green ·
+packaged suite **252** against the published `karpal-core` 0.9.1 · no `proptest-regressions/`.

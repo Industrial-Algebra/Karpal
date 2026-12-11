@@ -55,16 +55,43 @@ use karpal_profunctor::strong::Strong;
 /// obligation on the constructor's caller; the crate neither states equations for them nor
 /// tests them.
 ///
-/// A *value* of [`Lens<S, T, A, B>`] cannot exist for a non-`'static` `S`: the getter is
-/// stored behind an `Arc<dyn Fn(&S) -> A + Send + Sync>`. Naming the type in a signature is
-/// allowed; producing the value is not.
+/// Which `'static` bounds a conversion needs follows from what its closures **capture**, not
+/// from the result type. A callback moved across as-is needs nothing; a fresh closure must
+/// itself be `'static`, so every type parameter in a captured callback's type must be
+/// `'static`. A lens over a borrowed source type is therefore perfectly constructible:
+///
+/// ```
+/// use karpal_optics::{Lens, SimpleLens};
+/// struct Borrowed<'a>(&'a str);
+/// fn text<'a>() -> SimpleLens<Borrowed<'a>, &'a str> {
+///     SimpleLens::new(|s: &Borrowed<'a>| s.0, |_, b| Borrowed(b))
+/// }
+/// let owned = String::from("local");
+/// assert_eq!(text().get(&Borrowed(&owned)), "local");
+/// ```
+///
+/// and so is the conversion of an iso whose *source* borrows (the getter `Arc` is moved, the
+/// setter captures only `B -> T`):
+///
+/// ```
+/// use karpal_optics::{Iso, Lens};
+/// struct Borrowed<'a>(&'a str);
+/// fn len<'a>(x: Iso<Borrowed<'a>, usize, usize, usize>) -> Lens<Borrowed<'a>, usize, usize, usize> {
+///     x.into()
+/// }
+/// let owned = String::from("local");
+/// let lens = len(Iso::new(|s: &Borrowed<'_>| s.0.len(), |n| n));
+/// assert_eq!(lens.get(&Borrowed(&owned)), 5);
+/// ```
+///
+/// What does not compile is the conversion of an iso whose *target* or replacement type
+/// borrows: `From<Iso<S, T, A, B>> for Lens<S, T, A, B>` keeps `T, B: 'static` because its
+/// setter closes over the backward callback, `Arc<dyn Fn(B) -> T + Send + Sync>`:
 ///
 /// ```compile_fail
 /// use karpal_optics::{Iso, Lens};
 /// struct Borrowed<'a>(&'a str);
-/// fn widen<'a>(
-///     x: Iso<Borrowed<'a>, Borrowed<'a>, u8, u8>,
-/// ) -> Lens<Borrowed<'a>, Borrowed<'a>, u8, u8> {
+/// fn widen<'a>(x: Iso<u8, Borrowed<'a>, u8, u8>) -> Lens<u8, Borrowed<'a>, u8, u8> {
 ///     x.into()
 /// }
 /// ```
@@ -907,33 +934,46 @@ mod tests {
             }
         }
 
-        /// PutGet-only: the getter doubles, the setter halves. GetPut holds
-        /// (`(2s) / 2 == s`) and PutPut holds (`(b / 2) / 2 == b / 2`), but PutGet
-        /// fails on every odd replacement (`(b / 2) * 2 == b - 1`). (The earlier
-        /// witness here — a clamping setter — also failed GetPut above the clamp,
-        /// so it isolated nothing; found in round 2.)
+        /// PutGet-only: a setter that ignores the replacement. GetPut holds
+        /// (`set(s, s) == s`), PutPut holds (`set` always returns the source it
+        /// was given), and PutGet fails whenever the replacement differs from
+        /// the source. Total on all of `i32`.
+        ///
+        /// It has to be this plain. For a *simple* lens on a finite type whose
+        /// setter ignores its source, `set(s, b) = f(b)`, GetPut says `f ∘ get
+        /// = id`, which makes `get` injective and `f` surjective — so on a
+        /// finite set `f` is a bijection with inverse `get`, and PutGet
+        /// follows. A total PutGet-only witness must therefore have a setter
+        /// that consults the source, and PutPut forces it to forget what it
+        /// learned after one write; what is left is a setter that discards the
+        /// replacement. (Two earlier witnesses here — a clamping setter, then a
+        /// doubles-getter/halves-setter — were not total on `i32`: the second
+        /// overflowed in GetPut at `i32::MAX`, and its PutPut argument was
+        /// wrong. Rounds 2 and 3.)
         fn put_get_only_violator() -> SimpleLens<i32, i32> {
-            Lens::new(|s: &i32| s * 2, |_: i32, b: i32| b / 2)
+            Lens::new(|s: &i32| *s, |s: i32, _: i32| s)
         }
 
         #[test]
         fn put_get_violator_is_caught() {
             let lens = put_get_only_violator();
-            // Law 2 fails on odd replacements ...
+            // Law 2 fails on any other replacement ...
             assert_ne!(lens.get(&lens.set(5, 101)), 101);
-            // ... and holds on even ones (it is PutGet that breaks, not totality):
-            assert_eq!(lens.get(&lens.set(5, 100)), 100);
-            // Laws 1 and 3 hold on the whole range:
-            for s in -100..=100 {
-                assert_eq!(lens.set(s, lens.get(&s)), s, "GetPut at {s}");
-            }
-            for a in -100..=100 {
-                for b in -100..=100 {
-                    assert_eq!(
-                        lens.set(lens.set(3, a), b),
-                        lens.set(3, b),
-                        "PutPut {a} {b}"
-                    );
+            // ... and holds when the replacement is the source itself:
+            assert_eq!(lens.get(&lens.set(5, 5)), 5);
+            // Laws 1 and 3 hold on the corners and a range, exactly:
+            let mut sources = vec![i32::MIN, i32::MIN + 1, -1, 0, 1, i32::MAX - 1, i32::MAX];
+            sources.extend(-100..=100);
+            for s in &sources {
+                assert_eq!(lens.set(*s, lens.get(s)), *s, "GetPut at {s}");
+                for a in &sources {
+                    for b in &sources {
+                        assert_eq!(
+                            lens.set(lens.set(*s, *a), *b),
+                            lens.set(*s, *b),
+                            "PutPut {s} {a} {b}"
+                        );
+                    }
                 }
             }
         }

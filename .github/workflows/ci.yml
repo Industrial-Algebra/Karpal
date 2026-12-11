@@ -23,7 +23,7 @@ jobs:
         run: cargo clippy --workspace -- -D warnings
 
       # widen to --workspace as the 0.10 crate audit clears each crate
-      # (cleared so far: core, algebra, profunctor, free — 4 of 17)
+      # (cleared so far: core, algebra, profunctor, free, optics — 5 of 17)
       - name: Clippy (all targets, all features)
         run: cargo clippy -p karpal-core -p karpal-algebra -p karpal-profunctor -p karpal-free -p karpal-optics --all-targets --all-features -- -D warnings
 
@@ -31,7 +31,7 @@ jobs:
         run: cargo test --workspace
 
       # widen to --workspace as the 0.10 crate audit clears each crate
-      # (cleared so far: core, algebra, profunctor, free — 4 of 17)
+      # (cleared so far: core, algebra, profunctor, free, optics — 5 of 17)
       - name: Docs (deny missing docs on cleared crates)
         run: RUSTDOCFLAGS='-D warnings -D missing-docs' cargo doc -p karpal-core -p karpal-algebra -p karpal-profunctor -p karpal-free -p karpal-optics --no-deps
 

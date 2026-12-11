@@ -11,6 +11,12 @@ both ends.** Three rows of the first version were wrong and are corrected below:
 `ComposedLens::from_fns` signature (§2), the number of `'static` clauses removed (§3d — four, not
 twenty) and the bounds that remain on `Lens::transform` (§3d).
 
+**Revised again in round 3.** Four passages of the round-2 version were still wrong or overbroad:
+the stated *reason* the four clauses could go (§3d — they are not redundant with the result type),
+what `Prism::then` does with an unlawful inner (§3f — it rebuilds the inner's residual, it does not
+repair it), which book pages the guard compiles (§6 — discovered, not listed), and "no cross-family
+`then`" (§7 — a `then` that returns its own family accepts an inner optic of another).
+
 This is the account the operator asked for: every breaking change to `karpal-optics` in 0.10.0,
 *and* every known downstream surface it touches, so each IA consumer can fast-follow.
 
@@ -112,12 +118,28 @@ branch). A document that told you a `Lens` is `Copy` was wrong then and is wrong
 | `Lens::transform` | inside an `impl<S: Clone>` block; `where S, T, A, B: 'static` | out of the `S: Clone` block; **still** `where S, T, A, B: 'static` (required by `Strong::first` / `Profunctor::dimap`) |
 | conversion methods (15 at 0.9.1, 18 now) | 37 `'static` clauses in total | **33 remain** on the same fifteen edges. Four were removed, on two: `Iso → Lens` dropped `S, A` and `Traversal → Fold` dropped `S, A`. Three edges are new (`Iso → Prism`, `Traversal → Setter`, `Getter → Fold`) |
 
-The four removed clauses were redundant with the *result type*, which is why they could go without
-any call site changing in either direction. Both impls move the stored `Arc` across untouched, so
-the impl needs nothing of `S` or `A`; and a *value* of `Lens<S, …>` or `Fold<S, …>` cannot exist
-for a non-`'static` `S` (their fields are `Arc<dyn Fn(&S) -> … + Send + Sync>`), so rustc still
-demands `S: 'static` of anyone producing the result — compiled as a `compile_fail` doctest on
-`Lens`. Bounds that were **not** removed are listed next.
+Which clauses a conversion needs is mechanical, and follows from what its closures **capture**,
+not from the result type. A callback moved across as-is needs nothing; a fresh closure must
+itself be `'static`, so every type parameter in a *captured* callback's type must be `'static`.
+`Iso → Lens` builds a setter that captures the backward callback (`B -> T`), so it keeps
+`T, B: 'static`, and moves the getter as-is, so it needs nothing of `S, A` — that is the
+removal. `Iso → Prism` is the mirror image: `S, A: 'static` kept, nothing of `T, B`. At 0.9.1
+`to_lens` captured the two *function pointers* in fresh closures, which is where its `S, A:
+'static` came from; with the `Arc` moved instead, those two clauses have nothing to serve.
+
+The removal is caller-visible in one direction only, and nothing that compiled before stops
+compiling: an `Iso` whose *source* borrows can now be converted to a `Lens` (and a `Traversal`
+whose source borrows to a `Fold`), because the conversion no longer closes over anything of
+type `S` or `A`. A lens over a borrowed source type was always constructible with `Lens::new`
+— non-capturing closures are `'static` whatever their signatures mention — so no "impossibility"
+is being claimed for the result type. All three facts are compiled as doctests on `Lens`: two
+that run, and one `compile_fail` for the conversion whose *target* borrows.
+
+An earlier version of this paragraph claimed the removed clauses were "redundant with the
+result type", because "a value of `Lens<S, …>` cannot exist for a non-`'static` `S`". That was
+false (round 3, R3-1); the count of clauses was right.
+
+Bounds that were **not** removed are listed next.
 
 Bounds that remain on *methods* (unchanged or required by `karpal-profunctor`'s own signatures):
 `Prism::preview` — `S: Clone` (it clones the source to match it); `Traversal::set` — `B: Clone`;
@@ -136,10 +158,16 @@ all six type parameters `'static`, its `Fold::then` and `Getter::then` all three
 
 ### 3f. Behaviour of `Prism::then` (identical for lawful prisms)
 
-Composing `outer.then(inner)`: when the source matches `outer` but the outer focus does not match
-`inner`, the result is `outer.build(inner.build-miss residual)`. Prism laws 2 and 3 make that equal
-to the original source for lawful prisms; for an unlawful `inner` it is the residual law 3 demands,
-not whatever the inner's matcher chose to return. (0.9.1 had no `Prism::then`.)
+Composing `outer.then(inner)`: when the source misses `outer`, the outer residual passes through;
+when it matches `outer` but the outer focus misses `inner`, the result is
+`outer.build(inner_residual)`. That equals the original source **when both prisms are lawful** —
+the inner residual is then the outer focus (inner law 3), which the outer rebuilds to `s`
+(outer law 2). For an unlawful `inner`, the composite rebuilds *whatever residual the inner
+matcher chose* — it does not repair it. With a lawful `outer = |s: Option<Option<i32>>|
+s.ok_or(None)` and `inner = |s: Option<i32>| s.ok_or(Some(99))`, the identity update of
+`Some(None)` is `Some(Some(99))` (compiled: `a_lawful_outer_does_not_repair_an_unlawful_inner`).
+Source preservation in a composite needs both components lawful. (0.9.1 had no `Prism::then`.
+An earlier version of this paragraph said the opposite about the unlawful case; round 3, R3-3.)
 
 ---
 
@@ -184,7 +212,7 @@ Measured at develop `7bbd428`; status at `9342933`.
 | 1b | `karpal-std/examples/` | `domain_model_optics.rs` (was 2 `Composed*`, 6 `.then()`), `data_transformation.rs` | **done in this PR**; all four examples build and run |
 | 2 | **Orlando** (external IA repo) | `Cargo.toml` `karpal-optics = "0.2"` (caret → `< 0.3`: will not see 0.10 until bumped); `src/lib.rs` `pub use karpal_optics::{Getter, Review, Setter};` — **zero call sites** (Orlando has its own prism in `src/optics.rs`) | one commit, on its own schedule — checklist below |
 | 3 | `karpal-discovery` | `data/concepts.toml`, concept `optic`: `symbol_refs = ["karpal-optics::Optic"]`; aliases `lens`/`prism`/`traversal`/`iso`; relation `optic —composes_with→ profunctor` | **prose corrected in this PR (round 2).** The symbol path `karpal-optics::Optic` did not resolve at 0.9.1 (`Optic` sat at `optic::Optic`) and resolves from `9342933`. Its prose called every optic "bidirectional", which is false of `Getter`/`Fold` (read-only), `Review` (construct-only) and `Setter` (modify-only); round 2 rewrote the summary to name all eight families. Goldens index nothing from optics. |
-| 4 | Book EN / Book JA | `reference/optics.md`, `examples/basic.md`, `examples/domain-model-optics.md`, `examples/data-transformation.md`, `introduction.md`, `guide/feature-flags.md`, `architecture-full.md` | **done in this PR** (`500c063`, `e0c4787`); every runnable fence is compiled by `cargo test --doc` through a guard |
+| 4 | Book EN / Book JA | `reference/optics.md`, `examples/basic.md`, `examples/domain-model-optics.md`, `examples/data-transformation.md`, `introduction.md`, `guide/feature-flags.md`, `architecture-full.md` | **done in this PR** (`500c063`, `e0c4787`). Prose claims on all seven pages were rewritten on the new API. **Compiled:** every runnable optics example in either book — the guard walks `book/src` and `book-ja/src` for fences that import the crate, so the set is discovered, not listed; today 11 pages (those five plus the README), 32 distinct bodies (round 3, R3-5: the introduction and two example pages had been outside a hand-maintained list of four) |
 | 5 | Crate README | family table, composition claim, examples | **done in this PR**; the capturing example is lawful (`9342933`), and the README is one of the pages the book guard compiles (round 2) |
 | 6 | crates.io dependents | — | **unknowable from here**; this document is for them |
 
@@ -224,8 +252,11 @@ If Orlando's own `optics.rs` has superseded them, delete the re-export and the d
   needs) is alloc-gated and the crate is `Vec`/`Arc` throughout. The 0.10 fix is that the
   documentation stopped claiming it (`e0c4787`).
 - **No `Copy` optics.** They hold `Arc`s.
-- **No cross-family `then`.** Composition across families is a conversion first; the books carry
-  the 8×8 table. (Deliberate: the exact join of `Lens` and `Prism` is an *affine traversal*, which
+- **No cross-family `then` that picks the join.** Every `then` returns its own family and accepts
+  anything that converts *into* it (`impl Into<Family>`), so `lens.then(iso)` compiles — the
+  inner `Iso` is taken as a `Lens`. What does not exist is a `then` that returns a family
+  neither argument belongs to; composition across families is still a conversion first, and
+  the books carry the 8×8 table. (Deliberate: the exact join of `Lens` and `Prism` is an *affine traversal*, which
   is not one of the eight; composing through `Traversal` is a labelled weakening. The exact join
   of `Prism` and `Getter` — either order — is an *affine fold*, likewise unnamed; composing
   through `Fold` is the matching weakening.)
