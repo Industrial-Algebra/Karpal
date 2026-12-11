@@ -959,3 +959,280 @@ exercised on Linux as uid 1000 — not on Windows, not as root, and not under ar
 repository-wide toolchain decision, and this crate's audit is not where to make it. Still forwarded from
 §13.8: **74** runnable `karpal_std` fences in the books (37 per language) that no test in this repository
 compiles.
+
+
+## 15. Round 6 (2026-12-11) — the route I had "refuted", the check that contradicted its own finding, and a key mistaken for a substring
+
+The reviewer returned **3 P1 / 0 P2 / 0 P3 — NOT CONVERGED** at `d443bb3` (code `baade95`). All three were
+counterexamples to round-5 fixes. Each was reproduced before it was adopted — on the real checkout, and with a
+real `cargo package` where the finding needed one; none was refuted. Fixes: `3c81545`.
+
+*(Process: the review was cut off after 4m36s by a provider-side content filter — the subject's own vocabulary,
+`include!` of hidden files and mode-000 directories, accumulating in the reviewer's context. The checkout was
+untouched and the scratch intact; the session was resumed once and finished in 14m10s. Its scratch already held
+the failing log that became R6-2; the reviewed HEAD was not moved while the review was in flight.)*
+
+### 15.1 A refutation is of the form compiled (R6-1)
+
+`mod r6hidden; fn main() { r6hidden::check(); }` on a new book page, with `r6hidden.rs` beside the doctest
+source. The guard passed, 41 / 41. The same fence as a doctest compiled and built this crate's lens — **39**
+doctests, one more than baseline, and — the reviewer's run — **38 / 1** with the module file deleted, so the green was not an empty probe. The fence uses none of the four round-5 sequences and does not name the crate.
+
+Round 4 had written `mod x;` down as refuted: *"a bare `mod x;` inside a doctest block (impossible)"*. That was
+true of the one form compiled — no explicit `main`, so rustdoc wraps the fence in a block, where an out-of-line
+module cannot be declared — and it was recorded as if it were true of the construct. A fifth token sequence is
+refused: `mod` <name> `;`, with an inline `mod x { … }` still allowed. By script, no runnable fence in either
+book contains the word `mod` at all (667 fences), so the rule costs nothing on real content.
+
+The metavariable matcher also missed two spellings, both of which **carry `include`** when compiled:
+`$r#m!($f)` and `$名!($f)`. An identifier is now read as any alphanumeric, `_`, `#`, or a leading `$`.
+
+`concat_idents!(karpal_, optics)` was probed as a sixth route and does not compile: the feature has been
+removed from the compiler.
+
+**The argument is rewritten as what is checked and what is assumed.** Round 5's said a dependency cannot name
+this crate "because a dependency of a dependency would be a cycle". The reviewer's answer: a macro can *emit* a
+name at its expansion site with no dependency edge. What is checked now:
+
+1. *Here:* the tokens. A fence using none of the five brings in no file and expands no metavariable.
+2. *`dependencies_do_not_reexport_this_crate`:* every crate a doctest can name without naming this one — its
+   dependencies, theirs, its own dev-dependencies — is a workspace crate, is not a proc-macro crate, and does not
+   mention this crate in its sources. Measured: **2 workspace crates** (`karpal-core`, `karpal-profunctor`),
+   **45 source files**. So a `macro_rules!` in them is fixed text without this crate's name, and no proc-macro
+   of theirs can emit it.
+3. *Assumed, not checked:* the same of the registry dev-dependencies, `proptest` and `pulldown-cmark`. They
+   are named, and a registry dev-dependency outside that name fails the test until the assumption is extended on
+   purpose.
+
+The walk is a function of two directories, so that its refusal arms can be driven on fabricated trees; all
+seven shapes are (proc-macro crate; non-workspace normal dependency; unread table; unread line; a source that
+names this crate; a dependency's own dev-dependency, invisible; an unnamed registry dev-dependency). In its first form four of those arms were `panic!`s no test could reach.
+
+### 15.2 A check that contradicted its own finding (R6-2)
+
+A genuine package beside `../book/src/reference/optics.md` was refused: "a package marker and a book page
+cannot both be right". Round 5's *requested* fix for R5-3 was that packaged tests be independent of parent
+contents, "including packages unpacked inside checkouts". I had added that check in the same pass as the
+marker-first rule, for a stray marker — and then, one commit later, closed the stray-marker hole properly with
+the two-fact rule. The leftover check then did only one thing: make a package depend on its unpacker's files.
+
+A package now reads **nothing** beside itself: no discovery, not the known pages, not an unreadable book
+directory. On a real package beside a known optics page, a workspace README and a crate README: skip; with the
+book directory in mode `000`: skip; full suite **281 / 0**. The test that enshrined the refusal is replaced by
+three that require the skip.
+
+### 15.3 A key is not a substring (R6-3)
+
+The two-fact rule asked whether the manifest "still carries workspace keys" by searching for `.workspace` — a
+substring. A package whose *description* said `A .workspace value: …` was refused as "not a packaged crate",
+with a diagnostic that was false. That is the R5-1 mistake — a phrase where a token was meant — made in the
+same pass that wrote the lesson.
+
+Strings and comments are now blanked first (basic and literal, single-line and multi-line, backslash escapes,
+`#` to end of line), and then `workspace =` must stand as a *key*. A real `cargo package` built from a
+manifest with that description: recognised, **281 / 0**.
+
+### 15.4 The three survivors
+
+D2 (no identifier between `$` and `!`), D3 (the word boundary in `path =`), D7 (a normalised manifest without
+the marker): one assertion, one assertion, one fixture. Each is now killed.
+
+### 15.5 Mutants this round
+
+The reviewer's: 13 applied, 10 killed, 3 survived (above). Mine on the new code, **M17–M30**, each alone and
+each killed by a named test: `out_of_line_module` never fires · `mod` not required to stand alone ·
+identifiers ASCII-only · `$` not accepted as a name's first character · a package lists the known pages again ·
+inheritance by substring again · multi-line strings not recognised · backslash escapes not recognised ·
+dev-dependencies not followed · proc-macro crates not refused · a non-workspace normal dependency skipped · an
+unread dependency table skipped · every registry dev-dependency counted as named · a source naming this crate
+not seen.
+
+**Six runs of these were void before they were valid** — five to the driver, one to a mutant body. The mutation driver's whitespace-tolerant pattern
+began with the line's indentation, swallowed the newline before it, and glued each mutant onto the end of the
+previous comment line. Five mutants failed to compile — and the driver, to its credit, printed the compile error rather than a verdict. Two more were my own sloppy bodies: one disabled the whole matcher instead of one
+clause, one knocked out a neighbouring arm as well; a kill would not have meant what its name said. The driver
+now matches from the first non-blank character, refuses to print unless exactly one anchor was replaced, and
+labels a mutant that did not compile **INVALID — not a kill, not a survivor**.
+
+### 15.6 My errors this round (32–36)
+
+32. **A refutation recorded without its form.** `mod x;` was refuted inside a block and written down as
+    refuted. Lesson: a compiled refutation is of *the form compiled*; record the form, and ask what other forms
+    the construct has.
+33. **A theorem asserted by analogy.** "A cycle, therefore no dependency can name this crate" was written
+    beside the tokens as "the whole argument". It was false for macro emission, and I had not tried to write
+    the proof down. Lesson: an argument in a doc comment is a claim; it gets a proof or the word "assumed".
+34. **A fix kept after its reason was gone.** The marker/book-page contradiction existed to catch a stray
+    marker; the two-fact rule caught it better; I kept both, and the spare one undid the finding's own requested
+    fix. Lesson: when a later fix covers an earlier guard's case, delete the earlier guard in the same commit.
+35. **Tokens, never substrings — written, then not transferred.** R6-3 is R5-1's mistake in the next function
+    (cf. error 26: fail-closed written for one walk and not its sibling).
+36. **Instruments, again.** (a) The mutation driver voided fourteen runs and I nearly wrote them down.
+    (b) The dependency test as first written asserted on the *wrong half* of a `Result` — it would have passed
+    with culprits present — and reported "3 workspace crates" for two, counting one crate under two path
+    spellings. (c) `REFUTED_ROUTES` was a `const` nothing read; Clippy's all-targets line would have failed in
+    CI. I had been filtering cargo's manifest warnings out of my view and would have missed a real one in the
+    same stream. All three were caught by reading output I had no reason to trust.
+
+Orchestrator errors on this crate: **31 → 36**.
+
+### 15.7 Gates after the round-6 fixes (`3c81545`)
+
+| Gate | Command | Result |
+|---|---|---|
+| karpal-optics | `cargo test -p karpal-optics` | **281** passed / 0 failed / 7 ignored, 4 suites = 196 lib + 47 guard + 38 doctests (275 + 7 new − 1 removed) |
+| workspace | `cargo test --workspace --all-features` | **1,693 / 0 / 12 ignored / 75 suites** (1,687 + 6) |
+| discovery + lonis | `cargo test -p karpal-discovery --features lonis` | 150 / 0, 24 suites |
+| clippy, both CI lines | `cargo clippy --workspace -- -D warnings`; the five-crate all-targets line | exit 0, exit 0 — **after** seven errors in the new code were read and fixed; CI is the evidence and is in the PR thread |
+| fmt | `cargo fmt --all --check` | exit 0 |
+| rustdoc | `cargo doc --all-features --no-deps` | exit 0, 0 unresolved |
+| no_std | `cargo build --no-default-features -p karpal-core -p karpal-profunctor -p karpal-topos` | exit 0 |
+| mdBook 0.5.3 | `mdbook build book`, `mdbook build book-ja` | exit 0, 0 lines each; books untouched (0 diff lines since `bd7285f`) |
+| property | `PROPTEST_CASES=4096 cargo test -p karpal-optics` | 281 / 0; no `proptest-regressions/` |
+| packaged suite | `cargo test -p karpal-optics` in an unpacked `cargo package`, beside a known optics page and the workspace README | **281 / 0**, published `karpal-core` 0.9.1; 0 warnings from the test crate |
+| real package, `.workspace` in its description | built from a copy of the tree with that description edited in | recognised; **281 / 0** — a manual red-team, not an automated test |
+| committed snapshot | crate tests and the all-targets Clippy line in a detached worktree at `3c81545` | 281 / 0; exit 0 |
+| the reviewer's three inputs | on the real checkout (R6-1) and in real packages (R6-2, R6-3) | each refused or skipped as it should be, by name |
+
+### 15.8 What is not claimed
+
+The token rule is a convention with a stated boundary: five sequences refused; `use`/`extern crate` name what
+they reach; the workspace dependency closure is checked; the two registry dev-dependencies are **assumed** and
+named. It is not a parser of Rust, and it over-refuses on raw text by design. The filesystem work was exercised
+on Linux as uid 1000 — not Windows, not root, not under arbitrary concurrent mutation (the reviewer's note
+stands: a README vanishing between `read_dir` and `metadata` is classified absent, which the copy's header
+already says). The floating nightly remains forwarded. Still forwarded from §13.8: **74** runnable `karpal_std`
+fences in the books that no test in this repository compiles.
+
+### 15.9 Own finding, before round 7 was dispatched (`01a526d`)
+
+Writing round 7's belief list means attacking round 6's fixes first. The first belief I attacked — *a package is a
+manifest without inheritance keys* — did not survive a minute: the blanker swallowed an unclosed string to the end
+of the file, so a manifest with a broken quote followed by a real `karpal-core.workspace = true` read as
+"normalised". Cargo refuses to build such a manifest, so no real package reaches the guard that way. The answer was
+wrong regardless, and "unreachable, I think" is not a reason this record can hold after §15.1.
+
+The blanker is `Err` on a string it cannot close — named at the byte where it opened — and a newline inside a
+single-line string *is* that error, because it is not TOML. The refusal reaches the stray-marker path whether a
+checkout's manifest or a package's follows the unclosed string. Line breaks inside strings are kept, so a string
+that spans lines cannot hand its interior to a line reader.
+
+**And the fix carried a regression, caught by the next run of the real-tree test.** The dependency reader needed exactly that
+line-keeping property (it had been blanking one line at a time, so a multi-line string's interior was read as
+top-level lines). Blank once, whole — and in the same edit I left `path =` and `package =` being read from the
+now-blank line. Quotes gone, `pulldown_cmark_0_10 = { package = "…", … }` produced an **empty package name**;
+`root.join("")` was the workspace root; the root's `Cargo.toml` exists; the walk visited the workspace manifest and
+read `[workspace.dependencies]` as a crate's dependencies. `dependencies_do_not_reexport_this_crate` — the test on
+the real tree — failed on its first run with "Karpal depends on `proptest`". That is the instrument working: a
+fixture-only suite would have passed. Both halves are fixed and each has a fixture: values from the raw line beside
+the blanked one; an empty name refused; a `path =` or `package =` that is not a double-quoted string refused;
+`[workspace…]` read as the inheritance table it is; `[dependencies.NAME]` tables read with their bodies.
+
+**Three mutants survived the first run of the new code, and each survivor was a test that could not fail.**
+
+- Every unclosed-string case had an odd number of quotes after the opener (each well-formed TOML value contributes
+  two), so the file ended unclosed under the mutant as well. The assertion is now on the byte where the *first*
+  string opened: under the mutant the string left open is a later one.
+- The comment fixture put its misread `path =` on a *dev*-dependency, where a directory that does not exist falls
+  into the registry bucket without a word. The fixture now has a commented-out dependency line, a `path =` that
+  exists only in a comment on a normal dependency, a `package =` in a comment, and a value-less `path =` after a
+  real one.
+- No `[dependencies.NAME]` table ended a manifest, so the push at end-of-file was never exercised.
+
+Mutants: **M31–M44 (fifteen, M42 in two halves), all killed by named tests** -- after five survivor-runs across
+two rounds of strengthening the tests, and two anchors the driver refused. Round 6's **M17–M30** re-run on this code: all killed (M22 re-expressed for the new shape of
+`manifest_is_normalised`; its old anchor no longer exists, and the driver said so rather than scoring it).
+
+| Gate at `01a526d` | Command | Result |
+|---|---|---|
+| karpal-optics | `cargo test -p karpal-optics` | **283** / 0 / 7 ignored, 4 suites = 196 lib + 49 guard + 38 doctests |
+| workspace | `cargo test --workspace --all-features` | **1,695 / 0 / 12 ignored / 75 suites** |
+| discovery + lonis | `cargo test -p karpal-discovery --features lonis` | 150 / 0 |
+| clippy, both CI lines | the five-crate all-targets line; `cargo clippy --workspace -- -D warnings` | exit 0, exit 0 — clean on the first run this time |
+| fmt, rustdoc, no_std | `cargo fmt --all --check`; `cargo doc --all-features --no-deps`; the three-crate no-default-features build | exit 0; exit 0, 0 unresolved; exit 0 |
+| mdBook 0.5.3 | both books | exit 0, 0 lines each; books untouched |
+| property | `PROPTEST_CASES=4096 cargo test -p karpal-optics` | 283 / 0; no regressions file |
+| packaged suite | unpacked `cargo package` beside a known optics page and the workspace README | **283 / 0**, published `karpal-core` 0.9.1, 0 warnings from the test crate |
+| the reviewer's inputs, again | R6-1 on the real checkout; R6-3 as a real package whose description says `.workspace` | refused by name at the new page's line 255; **283 / 0** |
+| copy | the ignored regenerator, then `cmp` on two files each checked non-empty | byte-identical, 42,104 bytes |
+| committed snapshot | crate tests and the all-targets Clippy line in a detached worktree | 283 / 0; exit 0 |
+
+One more of mine for the list: **(36d)** the byte-identity check of the copy was first run against an *empty*
+"before" file — I issued the edit and the copy in one parallel block, so the copy was taken while the file was
+being rewritten, and `cmp` of an empty file against nothing printed no difference that I could see. A comparison
+whose inputs are not checked non-empty is not a comparison. Orchestrator errors on this crate: **31 → 36** (36
+grows a clause; the count does not).
+
+### 15.10 CI was red on `01a526d`, and why that will not repeat the same way
+
+Both CI runs on `01a526d` failed; both on `3c81545` and on `209ac75`'s predecessors were green. The cause was one
+lint, twice: `assigning a new empty collection`, on two `section = String::new();` lines the commit had added.
+**Local Clippy on both CI lines had been exit 0 on that exact content** — because the local nightly is 2026-10-02
+and CI's is 2026-12-10, and the lint did not exist yet. Doctrine 46 said local green is not CI green; I had been
+obeying it by *reading CI after every push*, which turns a preventable failure into a red run and a fix-up commit.
+
+`209ac75`: `section.clear()` at both sites. And the remedy is not the two lines: **CI's nightly is now installed
+here** (`rustup toolchain install nightly-2026-12-10`, with its clippy and rustfmt). Before that push, with it:
+the five-crate all-targets Clippy line exit 0, the workspace line exit 0, `cargo fmt --all --check` exit 0, and
+`cargo test -p karpal-optics` **283 / 0**. From here on both toolchains are run before every push on this crate;
+the local one stays because it is what `rust-toolchain.toml` resolves to.
+
+**Error 37.** *A gate run with the wrong instrument and read as if it were the right one.* Clippy under the local
+nightly was run, was green, and was written down as "both CI Clippy lines exit 0 locally — not CI evidence". The
+caveat was true and useless: the instrument that could have found the lint was one `rustup install` away, and I
+did not install it. Lesson: when two toolchains exist and one of them is the one that decides, run the deciding
+one. Orchestrator errors on this crate: **36 → 37**.
+
+### 15.11 Two more mirrors, found before round 7 was dispatched (`fbe3bc5`)
+
+Still writing the contract's belief list, still attacking each belief before writing it down.
+
+**A genuine package refused by R6-3's own fix.** "A package is a manifest with no inheritance key left" was read as
+"no line whose key is `workspace =`". A `metadata` table is free-form, and `cargo package` writes it out untouched:
+a real package built from this tree with `[package.metadata.karpal] workspace = "…"` was refused as "not a
+package", with a diagnostic that was false — **3 failed** in the real package. Inheritance is read per table now:
+under any `metadata` table, at any depth, a key called `workspace` is a value; a `workspace` table belongs to a
+workspace root. The package in question: **283 / 0**.
+
+**A proc-macro crate read by a fixed spelling.** `manifest.contains("proc-macro = true")`. `proc_macro=true`, or the
+key quoted, walked past — in the one place the rule says "it can emit any token". It is read as a key of `[lib]`
+now, whatever its spacing or quoting, the value taken from the blanked line so that the string `"true"` is not the
+boolean; the same words outside `[lib]` make nothing.
+
+Both are the mirror question of §15's preamble — *what does this wrongly refuse?* — asked of the reviewer's
+findings and not of my own fixes. **Error 38.** *A fix is not reviewed until its mirror has been looked for by the
+one who wrote it.* Round 5's R5-3 and round 6's R6-3 each closed the reported hole and opened its image; the image
+was found, both times, only when the next contract was being written. The right moment is the same sitting as the
+fix. Orchestrator errors on this crate: **37 → 38**.
+
+Mutants on this pass: **M45, M46, M48–M51 and a re-expressed M26, all killed by named tests.** Two survivors on the
+first run: M46 (my "outside `[lib]`" fixture used the string `"true"`, which neither reading refuses — it needed the
+boolean) and M47, **which is equivalent and is recorded as such**: the value read from the raw line instead of the
+blanked one gives the same answer on every valid `key = value` line, because a boolean never starts with a quote and
+a string does under both readings; run against the whole guard suite, **49 / 0** — no test can tell it from the
+original. Not a kill, not a gap.
+
+| Gate at `fbe3bc5` | Result |
+|---|---|
+| CI's nightly (`nightly-2026-12-10`, installed here in §15.10), run first | fmt exit 0; five-crate all-targets Clippy exit 0; workspace Clippy exit 0; `cargo test -p karpal-optics` **283 / 0 / 7** |
+| local nightly | crate **283** / 0 / 7; workspace **1,695 / 0 / 12 / 75**; discovery + lonis 150; both Clippy lines exit 0; rustdoc exit 0, 0 unresolved; no_std exit 0; mdBook both exit 0, 0 lines, books untouched; `PROPTEST_CASES=4096` 283 / 0, no regressions file |
+| three real packages from this tree | with the metadata table; with `.workspace` in its description; plain — each unpacked beside a known optics page and the workspace README, each **283 / 0** |
+| copy | regenerator, then `cmp` on two non-empty files: byte-identical |
+| mutants, all three sets on this code | round 6's M17–M30: killed (M22, M26 re-expressed for the rewritten functions); round 7's M31–M44 + M22′: killed; this pass's six: killed; M47 equivalent |
+| committed snapshot, both toolchains | crate tests **283 / 0** each; CI-nightly all-targets Clippy exit 0 |
+
+### 15.12 A number quoted from the set, not from the line (`c97ee6a`)
+
+Before posting the round-6 triage, three of its statements were checked against the tree rather than remembered. Two
+held. The third: "`dependencies_do_not_reexport_this_crate` checks 2 workspace crates, 45 source files" — written in
+§14, in the migration row and in the round-7 contract since `3c81545`, and true of the **set**. The **line the test
+prints** said "1 workspace crates (karpal-core, karpal-profunctor)": `len() - 1`, a leftover from the reading that
+had counted the crate under test as its own dependency (§15.9's double count), removed by subtraction when the set
+was corrected. The command had been run each time; the names had been read; the number beside them had not.
+
+`c97ee6a`: the count and the names come from one list, so they cannot disagree, and the count is asserted against
+the set. No mutant is offered for the print: a number derived from the list it describes is fixed by construction.
+
+**Error 39.** *A number quoted from what was believed, beside the command that printed it.* This is doctrine 17
+("report numbers only with commands") obeyed in letter: the command ran, and its output was not read to the end.
+Lesson: when citing an instrument's line, copy the line. Orchestrator errors on this crate: **38 → 39**.
