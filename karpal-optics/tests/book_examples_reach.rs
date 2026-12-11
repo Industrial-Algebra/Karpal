@@ -57,9 +57,27 @@ fn the_environments_differ_by_exactly_this_crate() {
         with.contains(&format!("{CRATE}=")),
         "cargo did not give rustdoc this crate: {with}"
     );
-    assert!(
-        !without.contains("karpal_optics"),
-        "the environment said to lack this crate still names it: {without}"
+    // This crate is named exactly once in the environment said to lack it,
+    // and by a library that is not there; the search directories are the same.
+    let dangling = guard::reach::dangling_extern();
+    let mut names = 0;
+    for pair in env.arguments().without_crate.chunks(2) {
+        if pair[0] == "--extern" && pair[1].to_string_lossy().starts_with(&format!("{CRATE}=")) {
+            names += 1;
+            assert_eq!(pair[1].to_string_lossy(), dangling);
+        }
+    }
+    let search = |list: &[OsString]| -> Vec<String> {
+        list.chunks(2)
+            .filter(|p| p[0] == "-L")
+            .map(|p| p[1].to_string_lossy().into_owned())
+            .collect()
+    };
+    assert_eq!(names, 1, "{without}");
+    assert!(!search(&env.arguments().with_crate).is_empty());
+    assert_eq!(
+        search(&env.arguments().with_crate),
+        search(&env.arguments().without_crate)
     );
     assert!(
         without.contains("karpal_core="),
@@ -130,8 +148,17 @@ fn a_fence_naming_the_crate_through_an_included_file_needs_it() {
 #[test]
 fn a_fence_assembling_the_crate_s_name_inside_its_own_macro_needs_it() {
     // Round 8, R8-1, in a fence: the name is assembled where the macro is
-    // used, so the fence's text does not contain it. Needs a nightly
-    // toolchain, which is this repository's.
+    // used, so the fence's text does not contain it. The construct is
+    // nightly-only. This repository's toolchain is a nightly; a package
+    // carries no toolchain file and is tested by whatever compiler the
+    // machine has (measured: a real package, unpacked, got stable 1.98.0).
+    // So the compiler is asked, and when it refuses the feature this says so
+    // and judges nothing -- rather than fail, or pass, on a fence that
+    // cannot be written.
+    if let Err(why) = environment().accepts_feature("macro_metavar_expr_concat") {
+        eprintln!("skip: this compiler refuses the feature the fence needs -- {why}");
+        return;
+    }
     let body = "#![feature(macro_metavar_expr_concat)]\nmacro_rules! optic { () => { $ {concat(karpal_, optics)}::SimpleLens::new(|s: &i32| *s, |_, b: i32| b) }; }\nfn main() {\n    let _ = optic!();\n}\n";
     assert_eq!(reach_of(body), Verdict::NeedsTheCrate);
 }
@@ -248,9 +275,10 @@ fn a_compilation_that_does_not_finish_is_refused_not_waited_for() {
 }
 
 /// A compiler of our own: a script that reads the fence from standard input,
-/// kills itself when the fence carries `marker` -- in every run, or with
-/// `only_without_crate`, only in a run whose arguments do not give this crate
-/// -- and otherwise is `rustc`.
+/// kills itself when the fence carries `marker` -- with `only_without_crate`,
+/// only in a run whose arguments give this crate the library that is not
+/// there -- and otherwise is `rustc`. (It must tell the runs apart by that
+/// library and not by the crate's name, which both runs carry.)
 fn compiler_that_dies_on(marker: &str, only_without_crate: bool) -> std::ffi::OsString {
     let dir = std::env::temp_dir().join(format!(
         "karpal-optics-reach-wrapper-{}-{}-{}",
@@ -270,13 +298,14 @@ src=$(cat)
 case "$src" in
   *{marker}*)
     case " $* " in
-      *" karpal_optics="*) ;;
-      *) kill -9 $$ ;;
+      *" karpal_optics=/nonexistent/"*) kill -9 $$ ;;
+      *) if [ {only} = 0 ]; then kill -9 $$; fi ;;
     esac ;;
 esac
 printf '%s' "$src" | exec '{real}' "$@"
 "#,
-            real = real.to_string_lossy()
+            real = real.to_string_lossy(),
+            only = usize::from(only_without_crate)
         ),
     )
     .unwrap();
@@ -383,6 +412,49 @@ fn a_fence_that_compiles_only_as_written_is_judged_as_written() {
 }
 
 #[test]
+fn an_environment_that_loses_another_crate_without_this_one_is_refused() {
+    // The probe `karpal_core` alone could not see: a crate with dependencies
+    // of its own, whose library the environment without this crate cannot
+    // read. Learned for real, then fabricated: `karpal_profunctor`'s library
+    // is made to vanish from the environment without this crate.
+    let learned = environment().arguments();
+    let broken = |value: &OsString| -> OsString {
+        let v = value.to_string_lossy();
+        if v.starts_with("karpal_profunctor=") {
+            OsString::from("karpal_profunctor=/nonexistent/libkarpal_profunctor-gone.rlib")
+        } else {
+            value.clone()
+        }
+    };
+    let without: Vec<OsString> = learned
+        .without_crate
+        .chunks(2)
+        .flat_map(|p| [p[0].clone(), broken(&p[1])])
+        .collect();
+    let err = DoctestEnvironment::from_arguments(
+        guard::reach::Arguments {
+            with_crate: learned.with_crate.clone(),
+            without_crate: without,
+            edition: learned.edition.clone(),
+        },
+        std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into()),
+    )
+    .expect_err("an environment that cannot load karpal_profunctor without this crate");
+    assert!(err.contains("does not load `karpal_profunctor`"), "{err}");
+    assert!(err.contains("differ by more than this crate"), "{err}");
+    // The same arguments unbroken are accepted.
+    DoctestEnvironment::from_arguments(
+        guard::reach::Arguments {
+            with_crate: learned.with_crate.clone(),
+            without_crate: learned.without_crate.clone(),
+            edition: learned.edition.clone(),
+        },
+        std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into()),
+    )
+    .expect("the learned environments are accepted");
+}
+
+#[test]
 fn a_compiler_that_answers_everything_the_same_way_is_refused_by_calibration() {
     // Were such an environment accepted, every fence would compile nowhere (or
     // with the crate), and the real tree would pass having judged nothing.
@@ -413,6 +485,119 @@ fn a_compiler_that_answers_everything_the_same_way_is_refused_by_calibration() {
             "{what}: {err}"
         );
     }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_compiler_is_asked_whether_it_accepts_a_feature() {
+    let env = environment();
+    // A feature that exists nowhere is refused by every compiler -- and the
+    // refusal tells a stable compiler from a nightly.
+    let unknown = env
+        .accepts_feature("no_such_feature_karpal_guard")
+        .expect_err("a feature that does not exist is refused");
+    if unknown.contains("stable release channel") {
+        // Stable: the nightly-only feature is refused, and for the same reason.
+        let why = env
+            .accepts_feature("macro_metavar_expr_concat")
+            .expect_err("a stable compiler refuses every feature");
+        assert!(why.contains("stable release channel"), "{why}");
+    } else {
+        assert!(unknown.contains("unknown feature"), "{unknown}");
+        // Nightly: the feature the name-assembling fence needs is accepted --
+        // so that that fence's test is known to have run, not skipped.
+        env.accepts_feature("macro_metavar_expr_concat")
+            .expect("a nightly with the feature accepts it");
+    }
+}
+
+#[test]
+fn a_file_reported_busy_is_waited_for_and_the_wait_is_named() {
+    // A writer holds the file open for 150 ms; executing a file that is open
+    // for writing is refused as busy. The waits (20 + 60 + 200 ms) outlast it.
+    let dir = std::env::temp_dir().join(format!("karpal-optics-reach-busy-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let script = dir.join("busy.sh");
+    std::fs::write(&script, "#!/bin/sh\nexit 0\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    // The holder is open for writing *before* the exec is attempted (opening a
+    // file for writing while it is being executed is refused as busy too --
+    // the mirror of what is tested here, and a race in an earlier draft).
+    let (opened, is_open) = std::sync::mpsc::channel();
+    let held = script.clone();
+    let holder = std::thread::spawn(move || {
+        let _open_for_writing = std::fs::OpenOptions::new().write(true).open(&held).unwrap();
+        opened.send(()).unwrap();
+        std::thread::sleep(Duration::from_millis(150));
+    });
+    is_open.recv().unwrap();
+    let status = guard::reach::run_written_waiting(
+        &mut std::process::Command::new(&script),
+        &[
+            Duration::from_millis(50),
+            Duration::from_secs(2),
+            Duration::from_secs(5),
+        ],
+    )
+    .unwrap();
+    holder.join().unwrap();
+    assert!(status.success(), "{status}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_recorder_cargo_finds_busy_is_waited_for_and_a_busy_one_is_refused() {
+    // Cargo reports the busy file and exits; `learn` tries again, each time
+    // into an empty directory; a recorder that is busy every time is refused
+    // with cargo's words.
+    let dir = std::env::temp_dir().join(format!(
+        "karpal-optics-reach-busy-cargo-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let real = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    let count = dir.join("count");
+    let script = |first_two_fail: bool| {
+        let path = dir.join(if first_two_fail {
+            "twice.sh"
+        } else {
+            "always.sh"
+        });
+        std::fs::write(
+            &path,
+            format!(
+                "#!/bin/sh\nn=0\n[ -f '{count}' ] && n=$(cat '{count}')\nn=$((n+1))\nprintf '%s' \"$n\" > '{count}'\n{busy}\nexec '{real}' \"$@\"\n",
+                count = count.display(),
+                real = real.to_string_lossy(),
+                busy = if first_two_fail {
+                    "if [ \"$n\" -le 2 ]; then echo 'error: failed to run doc tests; caused by: Text file busy' >&2; exit 101; fi"
+                } else {
+                    "echo 'error: failed to run doc tests; caused by: Text file busy' >&2; exit 101"
+                }
+            ),
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        path.into_os_string()
+    };
+    let crate_dir =
+        std::path::PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("under cargo"));
+    DoctestEnvironment::learn(crate_dir.clone(), script(true), "rustc".into())
+        .expect("a recorder found busy twice is waited for, and then runs");
+    assert_eq!(std::fs::read_to_string(&count).unwrap(), "3");
+    let err = DoctestEnvironment::learn(crate_dir, script(false), "rustc".into())
+        .expect_err("a recorder busy every time is refused");
+    assert!(err.contains("Text file busy"), "{err}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -456,26 +641,32 @@ fn arguments_that_do_not_give_rustdoc_this_crate_are_refused() {
     ]);
     let cut = DoctestEnvironment::cut(with_crate).unwrap();
     let optics = OsString::from("dependency=/optics/out");
+    // The search directory this crate's library lies in stays: other crates
+    // may lie in it too, and each must still load without this one.
     assert!(cut.with_crate.contains(&optics));
-    assert!(!cut.without_crate.contains(&optics));
-    assert!(
-        !cut.without_crate
-            .iter()
-            .any(|a| a.to_string_lossy().contains("karpal_optics")),
-        "{:?}",
-        cut.without_crate
-    );
+    assert!(cut.without_crate.contains(&optics));
     assert!(
         cut.without_crate
             .contains(&OsString::from("dependency=/deps"))
+    );
+    let dangling = OsString::from(format!(
+        "{}={}",
+        CRATE,
+        guard::reach::library_that_is_not_there()
+    ));
+    assert_eq!(
+        cut.without_crate.iter().filter(|a| **a == dangling).count(),
+        1,
+        "{:?}",
+        cut.without_crate
     );
     assert_eq!(cut.edition, OsString::from("--edition=2021"));
     assert_eq!(
         cut.without_crate.iter().filter(|a| *a == "--cfg").count(),
         1
     );
-    // Two pairs left out: `--extern karpal_optics=…` and `-L dependency=/optics/out`.
-    assert_eq!(cut.with_crate.len(), cut.without_crate.len() + 4);
+    // One pair replaced by one pair: the lists are the same length.
+    assert_eq!(cut.with_crate.len(), cut.without_crate.len());
 }
 
 #[test]
@@ -497,11 +688,12 @@ fn the_recorder_writes_its_arguments_exactly_and_runs_nothing() {
     std::fs::set_permissions(&script, permissions).unwrap();
     let out = dir.join("arguments");
     std::fs::create_dir_all(&out).unwrap();
-    let status = std::process::Command::new(&script)
-        .args(["--edition=2024", "a b", "c\"d", "--crate-name", CRATE])
-        .env(guard::reach::ARGUMENTS, &out)
-        .status()
-        .unwrap();
+    let status = guard::reach::run_written(
+        std::process::Command::new(&script)
+            .args(["--edition=2024", "a b", "c\"d", "--crate-name", CRATE])
+            .env(guard::reach::ARGUMENTS, &out),
+    )
+    .unwrap();
     assert!(status.success(), "the recorder failed: {status}");
     let recorded = guard::reach::recorded_in(&out).unwrap();
     assert_eq!(recorded.len(), 1, "one invocation, one file");

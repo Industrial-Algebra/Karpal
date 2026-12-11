@@ -63,15 +63,21 @@
 //! are on. From those arguments the guard keeps the edition, the `--cfg`
 //! flags, the `-L` search directories and the `--extern` entries
 //! ([`DoctestEnvironment::cut`]); the environment *without* the crate is the
-//! same list less `--extern karpal_optics=…` and less the directory that
-//! holds its library, so that no search can find it either. Nothing is
-//! parsed out of prose: the arguments arrive as an array.
+//! same list with `--extern karpal_optics=…` pointing at a library that is
+//! not there, so that the crate can be neither named nor searched for. Every
+//! search directory stays, because where cargo puts all the build's libraries
+//! in one directory (cargo 1.98: one `deps/`; cargo 1.102: one per crate),
+//! removing the one holding this crate removed every crate's dependencies
+//! with it. Nothing is parsed out of prose: the arguments arrive as an array.
 //!
 //! **The instrument checks itself before it is trusted.** Learning the
-//! environment ends by compiling two probes ([`DoctestEnvironment::calibrate`]):
-//! one that names this crate must compile with its name and fail without;
-//! one that loads `karpal_core` must compile without it. A verdict is then
-//! evidence only because the instrument would have said otherwise.
+//! environment ends by compiling probes ([`DoctestEnvironment::calibrate`]):
+//! one that names this crate must compile with its name and fail without; one
+//! that loads `karpal_core` must compile without it; and every other crate
+//! the environment names must still load without this one. A verdict is then
+//! evidence only because the instrument would have said otherwise -- and the
+//! third probe exists because the first two did not notice a cut that took
+//! the other crates' dependencies out (round 8, on a stable compiler).
 //!
 //! **How a fence is compiled.** As rustdoc would compile it, in the two
 //! shapes rustdoc uses: the text with its hidden lines (`# ` and a bare `#`)
@@ -122,6 +128,28 @@ pub const CRATE: &str = "karpal_optics";
 
 /// How long one compilation may take before the guard refuses the fence.
 pub const TIMEOUT: Duration = Duration::from_secs(240);
+
+/// Where the environment without this crate says its library is: a path that
+/// exists on no machine, so that `karpal_optics::…` and `extern crate
+/// karpal_optics` both fail to find it, and nothing else is touched. The
+/// directory is what tells the two environments apart by text.
+pub fn library_that_is_not_there() -> String {
+    format!("/nonexistent/karpal-optics-guard/lib{CRATE}-is-not-here.rlib")
+}
+
+/// The `--extern` value the environment without this crate carries.
+pub fn dangling_extern() -> String {
+    format!("{CRATE}={}", library_that_is_not_there())
+}
+
+/// How long to wait before running again a file this process has just
+/// written and found busy -- a file open for writing cannot be executed.
+/// Three waits, then whatever the last attempt returned.
+pub const BUSY_WAITS: [Duration; 3] = [
+    Duration::from_millis(20),
+    Duration::from_millis(60),
+    Duration::from_millis(200),
+];
 
 /// Where the recorder puts what it is given.
 pub const ARGUMENTS: &str = "KARPAL_GUARD_RUSTDOC_ARGUMENTS";
@@ -217,8 +245,9 @@ pub struct Arguments {
     /// the edition's companions -- `--cfg`, `-L` and `--extern` pairs -- as
     /// cargo gave them.
     pub with_crate: Vec<OsString>,
-    /// The same, less `--extern karpal_optics=…` and less the directory that
-    /// holds this crate's library.
+    /// The same, with every `--extern karpal_optics=…` replaced by one whose
+    /// library is not there ([`library_that_is_not_there`]): the crate can be
+    /// neither named nor searched for, and nothing else changes.
     pub without_crate: Vec<OsString>,
     /// `--edition=…` as cargo gave it, unless a fence names another.
     pub edition: OsString,
@@ -259,21 +288,43 @@ impl DoctestEnvironment {
     pub fn learn(crate_dir: PathBuf, cargo: OsString, rustc: OsString) -> Result<Self, String> {
         let scratch = new_scratch("learn");
         let learned = (|| -> Result<Arguments, String> {
+            std::fs::create_dir_all(&scratch)
+                .map_err(|e| format!("could not create {}: {e}", scratch.display()))?;
             let dir = scratch.join("arguments");
-            std::fs::create_dir_all(&dir)
-                .map_err(|e| format!("could not create {}: {e}", dir.display()))?;
             let script = scratch.join("record-rustdoc-arguments.sh");
             std::fs::write(&script, RECORDER)
                 .map_err(|e| format!("could not write {}: {e}", script.display()))?;
             make_executable(&script)?;
-            let output = Command::new(&cargo)
-                .args(["test", "--workspace", "--all-features", "--doc"])
-                .current_dir(&crate_dir)
-                .env("RUSTDOC", &script)
-                .env(ARGUMENTS, &dir)
-                .stdin(Stdio::null())
-                .output()
-                .map_err(|e| format!("could not run cargo ({}): {e}", cargo.display()))?;
+            // Each attempt records into an empty directory, so that a failed one
+            // leaves nothing for a later one to be chosen among.
+            let mut waited = 0;
+            let output = loop {
+                let _ = std::fs::remove_dir_all(&dir);
+                std::fs::create_dir_all(&dir)
+                    .map_err(|e| format!("could not create {}: {e}", dir.display()))?;
+                let run = Command::new(&cargo)
+                    .args(["test", "--workspace", "--all-features", "--doc"])
+                    .current_dir(&crate_dir)
+                    .env("RUSTDOC", &script)
+                    .env(ARGUMENTS, &dir)
+                    .stdin(Stdio::null())
+                    .output()
+                    .map_err(|e| format!("could not run cargo ({}): {e}", cargo.display()))?;
+                let busy = !run.status.success() && said_busy(&run.stderr);
+                if busy && waited < BUSY_WAITS.len() {
+                    std::thread::sleep(BUSY_WAITS[waited]);
+                    waited += 1;
+                } else {
+                    if waited > 0 {
+                        eprintln!(
+                            "cargo could not run the recorder {} time(s) -- the file was busy \
+                             -- before it ran; the waits are BUSY_WAITS",
+                            waited
+                        );
+                    }
+                    break run;
+                }
+            };
             let recorded = recorded_in(&dir)?;
             if recorded.is_empty() {
                 return Err(format!(
@@ -339,18 +390,29 @@ impl DoctestEnvironment {
                 i += 1;
             }
         }
+        // This crate's name is given a library that is not there; every search
+        // directory stays. (Until round 8's evidence run the directory holding
+        // this crate's library was removed as well: right where each crate has
+        // one of its own, and wrong where every library of the build lies in
+        // one directory, as cargo 1.98 lays them out -- seven karpal_profunctor
+        // fences were then judged to need this crate, on a stable compiler.)
         let (paired, _) = kept.as_chunks::<2>();
-        let pairs: Vec<(&OsString, &OsString)> =
-            paired.iter().map(|[flag, value]| (flag, value)).collect();
-        let crate_dirs: Vec<String> = pairs
-            .iter()
-            .filter(|(flag, _)| flag.to_string_lossy() == "--extern")
-            .filter_map(|(_, value)| {
-                let value = value.to_string_lossy();
-                value.strip_prefix(&format!("{CRATE}=")).map(directory_of)
-            })
-            .collect();
-        if crate_dirs.is_empty() {
+        let mut without_crate: Vec<OsString> = Vec::with_capacity(kept.len());
+        let mut replaced = false;
+        for [flag, value] in paired {
+            let flag = flag.to_string_lossy();
+            let value = value.to_string_lossy();
+            let is_this_crate = flag == "--extern" && value.starts_with(&format!("{CRATE}="));
+            if is_this_crate && !replaced {
+                without_crate.push("--extern".into());
+                without_crate.push(dangling_extern().into());
+                replaced = true;
+            } else if !is_this_crate {
+                without_crate.push(flag.into_owned().into());
+                without_crate.push(value.into_owned().into());
+            }
+        }
+        if !replaced {
             return Err(format!(
                 "cargo's arguments for this crate's doctests do not give rustdoc this crate \
                  (`--extern {CRATE}=…`): the two environments could not be told apart"
@@ -359,20 +421,6 @@ impl DoctestEnvironment {
         let edition = edition.ok_or_else(|| {
             "cargo's arguments for this crate's doctests give no edition".to_string()
         })?;
-        let without_crate: Vec<OsString> = pairs
-            .iter()
-            .filter(|(flag, value)| {
-                let value = value.to_string_lossy();
-                !((flag.to_string_lossy() == "--extern" && value.starts_with(&format!("{CRATE}=")))
-                    || (flag.to_string_lossy() == "-L"
-                        && crate_dirs
-                            .iter()
-                            .any(|dir| value == format!("dependency={dir}")))
-                    || (flag.to_string_lossy() == "-L"
-                        && crate_dirs.iter().any(|dir| value == *dir)))
-            })
-            .flat_map(|(flag, value)| [flag.to_os_string(), value.to_os_string()])
-            .collect();
         Ok(Arguments {
             with_crate: kept,
             without_crate,
@@ -414,15 +462,56 @@ impl DoctestEnvironment {
             out_dir: &out,
             limit: TIMEOUT,
         });
-        let _ = std::fs::remove_dir_all(&scratch);
         match (names_with, names_without, dependency_without) {
-            (Ok((true, _)), Ok((false, _)), Ok((true, _))) => Ok(()),
-            (with, without, dependency) => Err(format!(
-                "the two environments do not differ by exactly this crate: a fence naming it \
-                 compiles with its name: {with:?}; without: {without:?}; a fence loading \
-                 karpal_core compiles without it: {dependency:?}"
-            )),
+            (Ok((true, _)), Ok((false, _)), Ok((true, _))) => {}
+            (with, without, dependency) => {
+                let _ = std::fs::remove_dir_all(&scratch);
+                return Err(format!(
+                    "the two environments do not differ by exactly this crate: a fence naming \
+                     it compiles with its name: {with:?}; without: {without:?}; a fence \
+                     loading karpal_core compiles without it: {dependency:?}"
+                ));
+            }
         }
+        // And every other crate the environment names still loads without this
+        // one -- each by an `extern crate` of its own, which makes the compiler
+        // read its library and all it depends on. (The probe above loads
+        // karpal_core alone, which depends on nothing: it could not see a
+        // search directory gone missing, and on cargo 1.98's layout did not.)
+        let (paired, _) = self.arguments.with_crate.as_chunks::<2>();
+        let others: std::collections::BTreeSet<String> = paired
+            .iter()
+            .filter(|[flag, value]| {
+                flag.to_string_lossy() == "--extern"
+                    && !value.to_string_lossy().starts_with(&format!("{CRATE}="))
+            })
+            .filter_map(|[_, value]| {
+                value
+                    .to_string_lossy()
+                    .split('=')
+                    .next()
+                    .map(str::to_string)
+            })
+            .collect();
+        for name in others {
+            let loads = self.compile(&Attempt {
+                arguments: &self.arguments.without_crate,
+                edition,
+                source: &format!("extern crate {name};\nfn main() {{}}\n"),
+                out_dir: &out,
+                limit: TIMEOUT,
+            });
+            if !matches!(&loads, Ok((true, _))) {
+                let _ = std::fs::remove_dir_all(&scratch);
+                return Err(format!(
+                    "the environment without this crate does not load `{name}`, which cargo \
+                     gives this crate's doctests: {loads:?} -- the two differ by more than \
+                     this crate"
+                ));
+            }
+        }
+        let _ = std::fs::remove_dir_all(&scratch);
+        Ok(())
     }
 
     /// What `body` (a runnable fence with info string `info`) does in the two
@@ -458,6 +547,38 @@ impl DoctestEnvironment {
         })();
         let _ = std::fs::remove_dir_all(&scratch);
         verdict
+    }
+
+    /// An environment from arguments already cut ([`Arguments`]), calibrated
+    /// like one learned from cargo. For tests: cargo is the only other source.
+    ///
+    /// Each test target compiles its own copy of this module: an item used by
+    /// the reach tests alone is dead code to the sync tests, and says so here
+    /// rather than by silence.
+    #[allow(
+        dead_code,
+        reason = "used by the other test target's copy of this module"
+    )]
+    pub fn from_arguments(arguments: Arguments, rustc: OsString) -> Result<Self, String> {
+        let environment = Self { rustc, arguments };
+        environment.calibrate()?;
+        Ok(environment)
+    }
+
+    /// Does this compiler accept `#![feature(name)]`? `Ok(())` when it does;
+    /// `Err` with the compiler's first line when it does not. Asked by the
+    /// tests that need a nightly construct: a package carries no toolchain
+    /// file, and is tested by whatever compiler the machine has.
+    #[allow(
+        dead_code,
+        reason = "used by the other test target's copy of this module"
+    )]
+    pub fn accepts_feature(&self, name: &str) -> Result<(), String> {
+        let body = format!("#![feature({name})]\nfn main() {{}}\n");
+        match self.stands_alone_within(&body, "rust", TIMEOUT)? {
+            None => Ok(()),
+            Some(why) => Err(why),
+        }
     }
 
     /// Does the fence compile from its own text, in the environment cargo
@@ -830,6 +951,59 @@ fn new_scratch(tag: &str) -> PathBuf {
     ))
 }
 
+/// Is this what a program said when it could not run a file -- the file was busy?
+fn said_busy(stderr: &[u8]) -> bool {
+    String::from_utf8_lossy(stderr).contains("Text file busy")
+}
+
+/// Run a program this process has just written ([`Command::status`], with
+/// the one refusal that is a race waited for). A file open for writing cannot
+/// be executed, and a filesystem may report one busy after its writer has
+/// closed it: seen once, in a real package, and not again in ten runs
+/// since (round 8). This waits, tries again at most [`BUSY_WAITS.len()`]
+/// times, says on stderr when it did, and returns what the last attempt did.
+#[allow(
+    dead_code,
+    reason = "used by the other test target's copy of this module"
+)]
+pub fn run_written(command: &mut Command) -> std::io::Result<ExitStatus> {
+    run_written_waiting(command, &BUSY_WAITS)
+}
+
+/// [`run_written`], with the waits named by the caller -- a test names longer
+/// ones than production's, so that it does not depend on the scheduler.
+#[allow(
+    dead_code,
+    reason = "used by the other test target's copy of this module"
+)]
+pub fn run_written_waiting(
+    command: &mut Command,
+    waits: &[Duration],
+) -> std::io::Result<ExitStatus> {
+    let mut waited = 0;
+    loop {
+        match command.status() {
+            Err(e)
+                if e.kind() == std::io::ErrorKind::ExecutableFileBusy && waited < waits.len() =>
+            {
+                std::thread::sleep(waits[waited]);
+                waited += 1;
+            }
+            other => {
+                if waited > 0 {
+                    eprintln!(
+                        "{} was reported busy {} time(s) before it ran; the waits are this \
+                         call's",
+                        command.get_program().to_string_lossy(),
+                        waited
+                    );
+                }
+                return other;
+            }
+        }
+    }
+}
+
 /// Make `path` runnable by its shebang, where file modes exist.
 fn make_executable(path: &Path) -> Result<(), String> {
     #[cfg(unix)]
@@ -841,14 +1015,6 @@ fn make_executable(path: &Path) -> Result<(), String> {
     #[cfg(not(unix))]
     let _ = path;
     Ok(())
-}
-
-/// The text before the last `/` of a path given as text.
-fn directory_of(path: &str) -> String {
-    match path.rfind('/') {
-        Some(i) => path[..i].to_string(),
-        None => String::new(),
-    }
 }
 
 /// The last of some bytes a program wrote, for a message.
