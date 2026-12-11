@@ -10,10 +10,14 @@
 //! literal -- by assembling the identifier inside a macro, or by importing it
 //! from another file. So the books must not, and the **tokens** through which
 //! it can be done are refused wherever the walk finds them
-//! ([`REFUSED_TOKENS`]): a macro metavariable that assembles or invokes,
-//! file inclusion, a module's path attribute. Tokens cannot be split by
-//! whitespace or comments, so no spelling escapes; (round 5, R5-1: the
-//! previous substring `include!` was walked past by `include /* … */ !(…)`).
+//! ([`REFUSED_TOKENS`]): a macro metavariable that assembles or invokes, file
+//! inclusion, and an out-of-line module -- by path attribute or by a plain
+//! `mod x;`, which rustdoc resolves beside the doctest source. Tokens cannot
+//! be split by whitespace or comments, so no spelling escapes by inserting
+//! either (round 5, R5-1: a substring `include!` was walked past by
+//! `include /* … */ !(…)`; round 6, R6-1: four token sequences were walked
+//! past by `mod x;`). What the boundary checks and what it assumes is
+//! written beside [`REFUSED_TOKENS`].
 //!
 //! The guard **finds the pages by walking `book/src` and `book-ja/src`** --
 //! ten carry optics examples today ([`KNOWN_OPTICS_PAGES`]: the optics
@@ -40,13 +44,15 @@
 //! ([`reaches_optics_through_std`]). This crate has no `karpal-std`
 //! dependency, so its doctests cannot compile that form.
 //!
-//! **The package marker is read first and decides everything.** With
-//! the package marker [`PACKAGED_MARKER`] beside the crate *and* a manifest
-//! `cargo package` wrote (no `.workspace` key left), nothing beside it is
-//! looked at: a package's parent directory belongs to whoever unpacked it.
-//! A stray marker in a checkout is refused, so that it can never turn the
-//! books off. Without it this
-//! is a checkout, and the books and READMEs are discovered. (Round 5, R5-3:
+//! **A package is two facts, read first, and decides everything.** With the
+//! package marker [`PACKAGED_MARKER`] beside the crate *and* a manifest
+//! `cargo package` wrote (no workspace-inheritance key left), **nothing
+//! beside the crate is read** -- not discovered, and not the known pages
+//! either: a package's parent directory belongs to whoever unpacked it, and
+//! a package unpacked inside a checkout sits beside that checkout's books.
+//! A marker without the second fact is refused, so that it can never turn
+//! the books off in a checkout. Without both, this is a checkout, and the
+//! books and READMEs are discovered. (Round 5, R5-3:
 //! discovery used to switch on "a book root exists beside me", so a package
 //! unpacked next to an empty `book/src/` failed claiming ten missing pages.)
 //!
@@ -422,12 +428,73 @@ const PACKAGED_MANIFEST: &str = "[package]\nname = \"karpal-optics\"\nversion = 
 /// A manifest as the repository carries it: the keys `cargo package` resolves.
 const CHECKOUT_MANIFEST: &str = "[package]\nname = \"karpal-optics\"\nversion.workspace = true\n\n[dependencies]\nkarpal-core.workspace = true\n";
 
-/// Does the manifest at `path` look packaged -- no `.workspace` key left?
-/// `Err` when it cannot be read.
+/// Does the manifest at `path` look packaged -- no workspace-inheritance key
+/// left? `Err` when it cannot be read.
 fn manifest_is_normalised(path: &std::path::Path) -> Result<bool, String> {
     std::fs::read_to_string(path)
-        .map(|m| !m.contains(".workspace"))
+        .map(|m| !inherits_from_a_workspace(&m))
         .map_err(|e| format!("{} cannot be read ({e})", path.display()))
+}
+
+/// A TOML document with every string and comment blanked, so that a key can
+/// be told from a *value*. Basic and literal strings, single-line and
+/// multi-line; `#` comments to the end of their line.
+///
+/// (Round 6, R6-3: the packaged-manifest test was a substring search for
+/// `.workspace`, and a genuine package whose *description* said
+/// `.workspace` was refused as "not a package".)
+fn without_strings_and_comments(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'#' {
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+        } else if b == b'"' || b == b'\'' {
+            let triple: &[u8] = if b == b'"' { b"\"\"\"" } else { b"'''" };
+            let multiline = bytes[i..].starts_with(triple);
+            let mut j = i + if multiline { 3 } else { 1 };
+            while j < bytes.len() {
+                if bytes[j] == b && (!multiline || bytes[j..].starts_with(triple)) {
+                    j += if multiline { 3 } else { 1 };
+                    break;
+                }
+                // A backslash escapes the next character in a basic string.
+                if b == b'"' && bytes[j] == b'\\' {
+                    j += 2;
+                } else {
+                    j += 1;
+                }
+            }
+            out.push(b' ');
+            i = j;
+        } else {
+            out.push(b);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).expect("bytes copied from a &str")
+}
+
+/// Does a manifest still carry a key that inherits from the workspace --
+/// `name.workspace = …` or `{ workspace = true }`? `cargo package` resolves
+/// every such key, and writes values out in full.
+fn inherits_from_a_workspace(manifest: &str) -> bool {
+    let text = without_strings_and_comments(manifest);
+    let mut from = 0;
+    while let Some(i) = text[from..].find("workspace") {
+        let at = from + i;
+        let end = at + "workspace".len();
+        from = end;
+        if stands_alone(&text, at, "workspace") && text[skip_trivia(&text, end)..].starts_with('=')
+        {
+            return true;
+        }
+    }
+    false
 }
 
 /// Make the fabricated crate in `crate_rel` a package, as `cargo package`
@@ -536,39 +603,67 @@ fn is_optics_example(body: &str) -> bool {
     names_the_crate_directly(body) || reaches_optics_through_std(body)
 }
 
-/// The tokens through which a runnable fence can produce an item its own
-/// text does not contain -- and so reach this crate without naming it.
+/// The token sequences through which a runnable fence can produce an item its
+/// own text does not contain -- and so reach this crate without naming it.
 ///
-/// Each is one token, or a short token sequence that only *trivia* (whitespace
-/// and comments) can come between. Trivia cannot split a token, so no
-/// spelling of these escapes by inserting either. (Round 4 refused three
-/// substrings -- `${`, `#[path`, `include!`. Round 5, R5-1, walked past
-/// `include!` with `include /* … */ !(…)`, and the probes that followed
-/// compiled `$ { concat(a, b) }`, a macro whose *name* is a metavariable
-/// (`$m!(…)` called with `include`), and `#[cfg_attr(all(), path = "…")]`,
-/// which contains no `#[path` at all. Every entry below was compiled as a
-/// doctest of this crate before being written down.)
+/// Each is one token, or a short sequence of tokens that only *trivia*
+/// (whitespace and comments) can come between. Trivia cannot split a token,
+/// so no spelling escapes by inserting either. (Round 4 refused three
+/// *substrings*, and round 5's reviewer walked past `include!` with
+/// `include /* … */ !(…)`. Round 5 refused four token sequences, and round
+/// 6's reviewer walked past all four with a plain `mod x;` -- a route round 4
+/// had written down as refuted, in the one form rustdoc rejects, without
+/// noticing the other.) Every entry was compiled as a doctest of a crate
+/// depending on this one before it was written down; so was every candidate
+/// on the record that ends this comment.
 ///
 /// - **`$ {`** -- a metavariable expression assembles the crate's name.
 /// - **`$m!(`** -- a macro invoked through a metavariable can be any macro,
-///   including `include`. A metavariable on its own is not refused: without
-///   `${…}`, the body of a `macro_rules!` is fixed text, so anything it brings
-///   in is written in the fence -- and three book pages legitimately teach
-///   macros.
+///   including `include`. The identifier may be raw (`$r#m!`) or non-ASCII.
 /// - **`include`** -- file inclusion, in any spelling.
-/// - **`path =`** -- the path attribute of an out-of-line module, in any
-///   spelling.
+/// - **`path =`** -- the path attribute of an out-of-line module.
+/// - **`mod x;`** -- an out-of-line module, however its path is given. rustdoc
+///   resolves it **beside the doctest source**, so `mod x;` reads `x.rs` or
+///   `x/mod.rs` from this crate's directory with no attribute at all. (An
+///   inline `mod x { … }` is not refused.)
 ///
-/// A fence that uses none of these can obtain items only through `use` and
-/// `extern crate` paths, which name the crate they reach -- and no dependency
-/// of this crate re-exports it ([`dependencies_do_not_reexport_this_crate`]
-/// reads the repository's copies of them).
-/// [`is_optics_example`] then classifies the fence by that name. **That is
-/// the whole argument** -- a convention on the books, enforced where it can
-/// be, not a parser of Rust. The test runs on raw text and is deliberately
-/// conservative: a `$ {` in a string, a variable called `include`, or a
-/// binding `path = …` is refused too, and the message says what to do.
-const REFUSED_TOKENS: [(&str, &str); 4] = [
+/// What makes this a boundary and not a list, as what is **checked** and what
+/// is **assumed**:
+///
+/// 1. *Checked here.* A fence using none of the sequences above brings in no
+///    file and expands no metavariable. What it obtains, it obtains through
+///    `use` and `extern crate` paths -- which name the crate they reach, and
+///    [`is_optics_example`] classifies by that name -- or through what a
+///    dependency re-exports, or what a dependency's macro expands to.
+/// 2. *Checked by [`dependencies_do_not_reexport_this_crate`].* Every crate a
+///    fence can name without naming this one -- this crate's dependencies,
+///    and theirs -- is a workspace crate; none is a proc-macro crate; none's
+///    source mentions this crate. So a `macro_rules!` body in them is fixed
+///    text that does not name this crate, and nothing of theirs can expand
+///    to it.
+/// 3. *Assumed, not checked.* The registry dev-dependencies `proptest` and
+///    `pulldown-cmark` are available to doctests. This guard assumes they do
+///    not mention this crate and export no macro that could.
+///
+/// **A convention on the books, enforced where it can be -- not a parser of
+/// Rust.** The test runs on raw text and is deliberately conservative: a
+/// `$ {` in a string, a variable called `include`, a field assigned
+/// `path = …`, or a `mod x;` in a lesson is refused too, and the message says
+/// what to do. No runnable fence in either book contains the word `mod`.
+///
+/// Routes probed and found **not** to compile as doctests of a crate
+/// depending on this one, on this toolchain -- on record so that none is
+/// "refuted" twice, and so that the form in which each was refuted is stated:
+///
+/// - `karpal_\u{6f}ptics` in a path -- rustc rejects a `\u{…}` escape there.
+/// - `# [path = "…"]` -- rustc rejects an attribute whose `#` and `[` are
+///   separate tokens.
+/// - `concat_idents!(karpal_, optics)` -- the `concat_idents` feature has been
+///   removed from the compiler.
+/// - `mod x;` in a fence with no explicit `main` -- rustdoc wraps such a fence
+///   in a block, and an out-of-line module cannot be declared in one. The
+///   form *with* a `main` compiles, and is refused above.
+const REFUSED_TOKENS: [(&str, &str); 5] = [
     (
         "$ {",
         "a macro metavariable expression can assemble the crate's name",
@@ -584,6 +679,11 @@ const REFUSED_TOKENS: [(&str, &str); 4] = [
     (
         "path =",
         "the path attribute of an out-of-line module can carry the import in from another file",
+    ),
+    (
+        "mod x;",
+        "an out-of-line module reads a file beside the doctest source -- `x.rs` or `x/mod.rs` \
+         from this crate's directory -- with nothing in the fence to say what is in it",
     ),
 ];
 
@@ -626,8 +726,20 @@ fn skip_trivia(text: &str, mut at: usize) -> usize {
     }
 }
 
+/// Is `c` a character this guard treats as part of an identifier? Rust's are
+/// XID_Start / XID_Continue, optionally raw (`r#name`). This is wider on
+/// purpose -- any alphanumeric, `_` or `#`, in any script -- so that `$r#m!`
+/// and `$名!` are seen; wider can only over-report.
 fn is_ident_char(c: char) -> bool {
-    c.is_ascii_alphanumeric() || c == '_'
+    c.is_alphanumeric() || c == '_' || c == '#'
+}
+
+/// Does `word` occur in `body` at `at`, standing alone -- not glued to an
+/// identifier character on either side?
+fn stands_alone(body: &str, at: usize, word: &str) -> bool {
+    let end = at + word.len();
+    !body[..at].chars().next_back().is_some_and(is_ident_char)
+        && !body[end..].chars().next().is_some_and(is_ident_char)
 }
 
 /// Does `first` occur -- as a whole word when `word` -- followed, after trivia
@@ -638,29 +750,40 @@ fn token_then(body: &str, first: &str, then: &str, word: bool) -> bool {
         let at = from + i;
         let end = at + first.len();
         from = end;
-        let stands_alone = !word
-            || (!body[..at].chars().next_back().is_some_and(is_ident_char)
-                && !body[end..].chars().next().is_some_and(is_ident_char));
-        if stands_alone && body[skip_trivia(body, end)..].starts_with(then) {
+        if (!word || stands_alone(body, at, first))
+            && body[skip_trivia(body, end)..].starts_with(then)
+        {
             return true;
         }
     }
     false
 }
 
+/// The length, in bytes, of the run of identifier characters starting at
+/// `at` -- where a `$` may stand for the first character (a metavariable used
+/// as a name). Zero when there is no such run.
+fn ident_run(body: &str, at: usize) -> usize {
+    body[at..]
+        .chars()
+        .scan(true, |first, c| {
+            let allowed = c.is_alphanumeric() || c == '_' || c == '#' || (*first && c == '$');
+            *first = false;
+            Some(allowed.then_some(c.len_utf8()))
+        })
+        .map_while(|n| n)
+        .sum()
+}
+
 /// Does `$` occur followed -- after trivia, then one identifier, then trivia
-/// -- by `!`? A macro invoked through a metavariable: `$m!(…)`.
+/// -- by `!`? A macro invoked through a metavariable: `$m!(…)`, `$r#m!(…)`,
+/// `$名!(…)`.
 fn dollar_ident_bang(body: &str) -> bool {
     let mut from = 0;
     while let Some(i) = body[from..].find('$') {
         let at = from + i;
         from = at + 1;
         let ident_at = skip_trivia(body, at + 1);
-        let ident_len = body[ident_at..]
-            .chars()
-            .take_while(|c| is_ident_char(*c))
-            .map(char::len_utf8)
-            .sum::<usize>();
+        let ident_len = ident_run(body, ident_at);
         if ident_len > 0 && body[skip_trivia(body, ident_at + ident_len)..].starts_with('!') {
             return true;
         }
@@ -668,22 +791,45 @@ fn dollar_ident_bang(body: &str) -> bool {
     false
 }
 
-/// The first refused token or token sequence in `body`, by the name a failure
-/// message uses, with its reason ([`REFUSED_TOKENS`] in order).
+/// Does `mod` occur -- as a whole word -- followed, after trivia, by a name,
+/// then trivia, then `;`? An out-of-line module: `mod x;`. The name may be
+/// raw or non-ASCII, and a metavariable name (`mod $m;`) counts. An inline
+/// module (`mod x { … }`) does not.
+fn out_of_line_module(body: &str) -> bool {
+    let mut from = 0;
+    while let Some(i) = body[from..].find("mod") {
+        let at = from + i;
+        let end = at + "mod".len();
+        from = end;
+        if !stands_alone(body, at, "mod") {
+            continue;
+        }
+        let name_at = skip_trivia(body, end);
+        let name_len = ident_run(body, name_at);
+        if name_len > 0 && body[skip_trivia(body, name_at + name_len)..].starts_with(';') {
+            return true;
+        }
+    }
+    false
+}
+
+/// The first refused token sequence in `body`, by the name a failure message
+/// uses, with its reason ([`REFUSED_TOKENS`] in order).
 fn refused_token(body: &str) -> Option<(&'static str, &'static str)> {
     [
         ("$ {", token_then(body, "$", "{", false)),
         ("$m!(", dollar_ident_bang(body)),
         ("include", has_word(body, "include")),
         ("path =", token_then(body, "path", "=", true)),
+        ("mod x;", out_of_line_module(body)),
     ]
     .into_iter()
     .zip(REFUSED_TOKENS.iter().map(|(_, why)| *why))
     .find_map(|((name, hit), why)| hit.then_some((name, why)))
 }
 
-/// Does `body` contain a token through which it could reach the crate
-/// without naming it?
+/// Does `body` contain a token sequence through which it could reach the
+/// crate without naming it?
 fn hides_the_crate(body: &str) -> bool {
     refused_token(body).is_some()
 }
@@ -1007,14 +1153,12 @@ impl GuardPaths {
         let manifest = crate_dir.join("Cargo.toml");
         let is_package = packaged.exists() && manifest_is_normalised(&manifest).unwrap_or(false);
         let (books, unreadable) = if is_package {
-            // The known pages, present or not -- and nothing discovered.
-            (
-                KNOWN_OPTICS_PAGES
-                    .iter()
-                    .map(|rel| repo_root.join(rel))
-                    .collect(),
-                Vec::new(),
-            )
+            // Nothing beside the crate is read -- not discovered, and not the
+            // known pages either. A package unpacked inside a checkout sits
+            // beside that checkout's books; they are not its. (Round 5 listed
+            // the known pages "present or not" and then read them, so a
+            // package beside one was refused: round 6, R6-2.)
+            (Vec::new(), Vec::new())
         } else {
             optic_pages_under(repo_root)
         };
@@ -1135,20 +1279,6 @@ fn check(paths: &GuardPaths) -> Result<Outcome, String> {
             Ok(None) => absent.push(path.as_path()),
             Err(e) => return Err(unreadable(path, e)),
         }
-    }
-
-    // A package marker and a book page beside it cannot both be right: a
-    // package has no books, and a checkout has no marker. Say so rather than
-    // pick one to believe.
-    if let Some((path, _)) = present.first().filter(|_| paths.is_package) {
-        return Err(format!(
-            "a package marker and a book page cannot both be right: {} says this is a \
-             packaged crate, yet {} is beside it. A package has no books and a checkout has \
-             no marker; remove whichever is stray -- the guard will not guess which half to \
-             believe",
-            paths.packaged.display(),
-            path.display()
-        ));
     }
 
     // Only the known pages can be absent: a discovered page exists by
@@ -2187,6 +2317,12 @@ fn code_that_reaches_the_crate_without_naming_it_is_refused() {
     const CFG_ATTR: &str = "#[cfg_attr(all(), path = \"/elsewhere/hidden.rs\")]\nmod hidden;\nlet l = hidden::Lens::new(|s: &i32| *s, |_, b: i32| b);\nassert_eq!(l.get(&7), 7);\n";
     const DOLLAR_BRACE: &str = "#![feature(macro_metavar_expr_concat)]\nmacro_rules! import_optic {\n    ($a:ident, $b:ident) => { use $ { concat($a, $b) } ::SimpleLens; };\n}\nimport_optic!(karpal_, optics);\nlet l = SimpleLens::new(|s: &i32| *s, |_, b| b);\nassert_eq!(l.get(&7), 7);\n";
     const INDIRECTION: &str = "macro_rules! call {\n    ($m:ident) => { $m!(\"/elsewhere/hidden.rs\"); };\n}\ncall!(include);\nfn main() {\n    let l = Lens::new(|s: &i32| *s, |_, b: i32| b);\n    assert_eq!(l.get(&7), 7);\n}\n";
+    // Round 6, R6-1: a plain out-of-line module, in the form that compiles --
+    // rustdoc resolves it beside the doctest source -- and the two
+    // metavariable spellings the matcher did not see.
+    const MODULE: &str = "mod r6hidden;\nfn main() {\n    r6hidden::check();\n}\n";
+    const RAW_IDENT: &str = "macro_rules! invoke {\n    ($r#m:ident, $f:expr) => { $r#m!($f); };\n}\ninvoke!(include, \"/elsewhere/hidden.rs\");\nfn main() {}\n";
+    const UNICODE_IDENT: &str = "macro_rules! invoke {\n    ($名:ident, $f:expr) => { $名!($f); };\n}\ninvoke!(include, \"/elsewhere/hidden.rs\");\nfn main() {}\n";
 
     // None of them is recognised as an optics example -- that is the hole.
     for body in [
@@ -2197,6 +2333,9 @@ fn code_that_reaches_the_crate_without_naming_it_is_refused() {
         CFG_ATTR,
         DOLLAR_BRACE,
         INDIRECTION,
+        MODULE,
+        RAW_IDENT,
+        UNICODE_IDENT,
     ] {
         assert!(
             !is_optics_example(body),
@@ -2232,6 +2371,9 @@ fn code_that_reaches_the_crate_without_naming_it_is_refused() {
         (SEPARATED, "contains `include`"),
         (DOLLAR_BRACE, "contains `$ {`"),
         (INDIRECTION, "contains `$m!(`"),
+        (RAW_IDENT, "contains `$m!(`"),
+        (UNICODE_IDENT, "contains `$m!(`"),
+        (MODULE, "contains `mod x;`"),
     ] {
         write_under(
             &root,
@@ -2264,7 +2406,35 @@ fn code_that_reaches_the_crate_without_naming_it_is_refused() {
     assert_eq!(refused_token("($x:expr) => { $x * 3 }"), None);
     assert_eq!(refused_token("($f:expr) => { $f }"), None);
     assert_eq!(refused_token("let price = \"$5\";"), None);
+    // ... and neither is a word that merely ends like a refused one, nor a
+    // `$` with no identifier after it (round-6 mutants D2 and D3 survived
+    // until these two lines).
     assert_eq!(refused_token("filepath.clear();"), None);
+    assert_eq!(refused_token("let filepath = 3;"), None);
+    assert_eq!(refused_token("$ ! ()"), None);
+    // Out-of-line modules, and an inline one.
+    for body in [
+        "mod x;",
+        "pub mod x /* { */ ;",
+        "mod\n    x\n    ;",
+        "mod r#type;",
+        "mod 名;",
+        "mod $m;",
+    ] {
+        assert_eq!(
+            refused_token(body).map(|(t, _)| t),
+            Some("mod x;"),
+            "{body}"
+        );
+    }
+    for body in [
+        "mod x { fn f() {} }",
+        "let module = 3;",
+        "mod",
+        "headmod x;",
+    ] {
+        assert_eq!(refused_token(body), None, "{body}");
+    }
     // Raw text, deliberately: a mention in a comment is refused too.
     assert_eq!(
         refused_token("// as in include!(x)").map(|(t, _)| t),
@@ -2557,18 +2727,74 @@ fn a_stray_marker_in_a_checkout_does_not_turn_the_books_off() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
-/// (w″) A package marker and a real book page beside it cannot both be
-/// right. The guard says so instead of picking one to believe (round 5,
-/// R5-3's fix makes the marker decide; this is the other half of that rule).
+/// (w″) A package unpacked inside a checkout sits beside that checkout's
+/// ten known pages. They are not its: nothing beside the crate is read, so
+/// the guard is the same skip as alone. (Round 5 refused this as "a marker
+/// and a book page cannot both be right", which made a package depend on its
+/// unpacker's files: round 6, R6-2. The stray marker that check was really
+/// after is (w⁗).)
 #[test]
-fn a_package_with_a_checkout_s_book_beside_it_is_refused_as_ambiguous() {
-    let root = in_step_tree("package-beside-books");
+fn a_package_beside_a_checkout_s_pages_is_still_a_package() {
+    let root = in_step_tree("package-beside-known-pages");
     package_crate(&root, "karpal-optics");
-    let err =
-        check(&paths_under(&root)).expect_err("a marker and a known book page are a contradiction");
-    assert!(err.contains("cannot both be right"), "{err}");
-    assert!(err.contains("book/src/reference/optics.md"), "{err}");
-    assert!(err.contains(PACKAGED_MARKER), "{err}");
+
+    let paths = paths_under(&root);
+    assert!(paths.is_package, "two facts, both present");
+    assert!(
+        paths.books.is_empty(),
+        "nothing beside the crate is listed: {:?}",
+        paths.books
+    );
+    let outcome = check(&paths).expect("the checkout's pages beside a package are not its");
+    assert_eq!(outcome.notice, Some(NO_BOOKS_SKIP));
+    assert_eq!(outcome.pages.len(), 1, "only the crate README is compared");
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// (w″′) The same, with the book directory beside the package unreadable --
+/// it is not a package's to read.
+#[cfg(unix)]
+#[test]
+fn a_package_beside_an_unreadable_book_is_still_a_package() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = in_step_tree("package-beside-unreadable-book");
+    package_crate(&root, "karpal-optics");
+    let book = root.join("book");
+    std::fs::set_permissions(&book, std::fs::Permissions::from_mode(0o000)).expect("chmod 000");
+
+    let paths = paths_under(&root);
+    let result = check(&paths);
+    std::fs::set_permissions(&book, std::fs::Permissions::from_mode(0o700)).expect("chmod 700");
+    assert!(
+        paths.books.is_empty() && paths.unreadable.is_empty(),
+        "the book beside a package was not so much as listed: {:?} {:?}",
+        paths.books,
+        paths.unreadable
+    );
+    let outcome = result.expect("an unreadable neighbour is not a package's to read");
+    assert_eq!(outcome.notice, Some(NO_BOOKS_SKIP));
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// (w″″) And with the checkout's READMEs beside it too -- the workspace one
+/// and crate ones, carrying optics examples that are not in the package's
+/// copy.
+#[test]
+fn a_package_beside_a_checkout_s_readmes_is_still_a_package() {
+    let root = in_step_tree("package-beside-readmes");
+    package_crate(&root, "karpal-optics");
+    write_under(&root, "README.md", &format!("```rust\n{NEW_BODY}```\n"));
+    write_under(
+        &root,
+        "karpal-std/README.md",
+        &format!("```rust\n{NEW_BODY}```\n"),
+    );
+
+    let outcome = check(&paths_under(&root)).expect("the checkout's READMEs are not its");
+    assert_eq!(outcome.notice, Some(NO_BOOKS_SKIP));
 
     let _ = std::fs::remove_dir_all(&root);
 }
@@ -2622,6 +2848,119 @@ fn in_a_package_nothing_beside_the_crate_is_walked() {
     assert_eq!(outcome.notice, Some(NO_BOOKS_SKIP));
 
     let _ = std::fs::remove_dir_all(&root);
+}
+
+/// (z) A value is not a key. A genuine package whose description says
+/// `.workspace` -- produced by `cargo package` in the round-6 review -- was
+/// refused as "not a package" by a substring search. The test is now on
+/// keys: strings and comments are blanked first.
+#[test]
+fn a_value_mentioning_workspace_is_not_an_inheritance_key() {
+    // The blanking itself, on every string form TOML has. A raw string,
+    // because the document holds both quote characters and a `#`.
+    let doc = r##"a = "x # y" # c
+b = 'p # q'
+c = """m # n
+"""
+d = '''r # s'''
+e = "f\"#g" # h
+f = 1
+"##;
+    assert_eq!(
+        without_strings_and_comments(doc),
+        // Strings become one space each; comments go entirely.
+        "a =   \nb =  \nc =  \nd =  \ne =   \nf = 1\n"
+    );
+
+    // Keys inherit; values and comments do not.
+    let packaged = format!(
+        "{PACKAGED_MANIFEST}description = \"A .workspace value: optics\"\nrepository = \
+         \"https://x/y.workspace.git\"\n"
+    );
+    assert!(!inherits_from_a_workspace(&packaged));
+    assert!(!inherits_from_a_workspace(&format!(
+        "{packaged}# karpal-core.workspace = true\n"
+    )));
+    assert!(!inherits_from_a_workspace(
+        "description = \"\"\"\nversion.workspace = true\n\"\"\"\n"
+    ));
+    assert!(inherits_from_a_workspace(CHECKOUT_MANIFEST));
+    assert!(inherits_from_a_workspace(
+        "karpal-core = { workspace = true }"
+    ));
+    assert!(inherits_from_a_workspace("version.workspace=true"));
+
+    // And through the real question: both files are read from disk.
+    let root = scratch_dir("workspace-in-a-value");
+    package_crate(&root, "karpal-optics");
+    write_under(&root, &crate_file("Cargo.toml"), &packaged);
+    write_under(&root, &crate_file("README.md"), "No examples.\n");
+    write_under(&root, &crate_file("book-examples.md"), "");
+    assert!(
+        GuardPaths::at(&root).is_package,
+        "a value is not a key: a package is a package"
+    );
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// (z′) The other conjunct, on its own: a normalised manifest with no marker
+/// is a checkout, and the checkout's rules apply. (Round 6, mutant D7
+/// survived: no fixture had one fact without the other in this direction.)
+#[test]
+fn a_normalised_manifest_without_the_marker_is_a_checkout() {
+    let root = in_step_tree("normalised-without-marker");
+    write_under(&root, &crate_file("Cargo.toml"), PACKAGED_MANIFEST);
+
+    let paths = paths_under(&root);
+    assert!(!paths.is_package, "one fact is not two");
+    let outcome = check(&paths).expect("a checkout with its pages is checked as one");
+    assert_eq!(outcome.notice, None, "the books were compared, not skipped");
+
+    for rel in KNOWN_OPTICS_PAGES {
+        std::fs::remove_file(root.join(rel)).expect("remove a known page");
+    }
+    let err = check(&paths_under(&root)).expect_err("no marker, no books: a broken checkout");
+    assert!(err.contains("not a packaged crate"), "{err}");
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// (aa) The fifth token sequence, end to end: a page whose fence declares an
+/// out-of-line module is discovered and refused, whether or not the module
+/// file is beside the copy -- the declaration is what is refused, because the
+/// file can always be added.
+#[test]
+fn an_out_of_line_module_on_a_new_page_is_refused() {
+    const PAGE: &str =
+        "# Route\n\n```rust\nmod r6hidden;\nfn main() {\n    r6hidden::check();\n}\n```\n";
+    const MODULE_FILE: &str = "pub fn check() {\n    let l = karpal_optics::SimpleLens::new(|s: &i32| *s, |_, b| b);\n    \
+         assert_eq!(l.get(&7), 7);\n}\n";
+
+    for with_file in [false, true] {
+        let root = in_step_tree(&format!("out-of-line-module-{with_file}"));
+        write_under(&root, "book/src/r6-route.md", PAGE);
+        if with_file {
+            write_under(&root, &crate_file("r6hidden.rs"), MODULE_FILE);
+        }
+        let paths = paths_under(&root);
+        assert!(
+            paths.books.iter().any(|p| p.ends_with("r6-route.md")),
+            "with_file = {with_file}: the page is kept so that it can be refused: {:?}",
+            paths.books
+        );
+        let err = check(&paths).expect_err("an out-of-line module is refused");
+        assert!(
+            err.contains("r6-route.md line 3"),
+            "with_file = {with_file}: {err}"
+        );
+        assert!(
+            err.contains("contains `mod x;`"),
+            "with_file = {with_file}: {err}"
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }
 
 /// (y) An optics README inside a crate directory the guard may not enter is a
@@ -2703,10 +3042,20 @@ fn a_readme_that_is_a_directory_is_a_failure() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
-/// The one assumption the token boundary rests on, read from the sources
-/// rather than argued: no direct dependency of this crate mentions it, so
-/// none re-exports it. (A dependency cannot depend on this crate -- a cycle
-/// -- but this guard has been wrong about "cannot" before.)
+/// Fact 2 of the token boundary ([`REFUSED_TOKENS`]), read from the tree
+/// rather than argued. Round 5 wrote it as a theorem -- "a dependency of a
+/// dependency that named this crate would be a cycle" -- and round 6's
+/// reviewer pointed out that a macro can *emit* a name at its expansion site
+/// with no dependency edge at all. So what is checked is what makes that
+/// impossible here: every crate a doctest of this crate can name without
+/// naming this one -- its dependencies, theirs, and its own dev-dependencies
+/// -- is either a **workspace crate** that is not a proc-macro crate and
+/// whose sources do not mention this crate, or a **registry crate** named in
+/// [`ASSUMED_REGISTRY_DEV_DEPENDENCIES`]. Anything else is refused, with the
+/// reason. So is a manifest line or table this parser does not read.
+///
+/// The walk is a function of two directories, so that every refusal can be
+/// driven on a fabricated tree ([`the_dependency_walk_refuses_what_it_cannot_check`]).
 #[test]
 fn dependencies_do_not_reexport_this_crate() {
     let crate_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -2714,50 +3063,409 @@ fn dependencies_do_not_reexport_this_crate() {
         println!("skip: a package has no dependencies' sources beside it");
         return;
     }
-    let manifest =
-        std::fs::read_to_string(crate_dir.join("Cargo.toml")).expect("read the crate manifest");
-    let deps: Vec<String> = manifest
-        .split("[dependencies]")
-        .nth(1)
-        .and_then(|rest| rest.split("\n[").next())
-        .expect("a [dependencies] section")
-        .lines()
-        .filter_map(|line| line.trim().strip_prefix("karpal-"))
-        .filter(|rest| rest.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '-'))
-        .map(|rest| format!("karpal-{}", rest.split('.').next().unwrap_or("")))
+    let root = crate_dir
+        .parent()
+        .expect("the crate directory has a parent");
+    let closure = dependency_closure(crate_dir, root).unwrap_or_else(|e| panic!("{e}"));
+    let sources = read_closure_sources(&closure, crate_dir).unwrap_or_else(|e| panic!("{e}"));
+    let culprits: Vec<String> = sources
+        .iter()
+        .filter(|(_, text)| text.contains("karpal_optics"))
+        .map(|(file, _)| file.display().to_string())
         .collect();
     assert!(
-        !deps.is_empty(),
-        "the crate's direct workspace dependencies could not be read:\n{manifest}"
+        culprits.is_empty(),
+        "a dependency's source mentions `karpal_optics`: {} -- a dependency of this crate must \
+         not re-export it or emit its name; the token boundary in this guard rests on that",
+        culprits.join(", ")
     );
-
-    let mut files_read = 0usize;
-    for dep in &deps {
-        let src = crate_dir
-            .parent()
-            .expect("the crate directory has a parent")
-            .join(dep)
-            .join("src");
-        let (files, errors) = files_under(&src, "rs");
-        assert!(errors.is_empty(), "{}", errors.join("\n"));
-        assert!(!files.is_empty(), "no sources under {}", src.display());
-        for file in files {
-            files_read += 1;
-            let text = std::fs::read_to_string(&file).expect("read a dependency's source");
-            assert!(
-                !text.contains("karpal_optics"),
-                "{} mentions `karpal_optics`: a dependency of this crate must not re-export \
-                 it -- the token boundary in this guard rests on that",
-                file.display()
-            );
-        }
-    }
+    let unnamed = unnamed_registry_dev_dependencies(&closure);
+    assert!(
+        unnamed.is_empty(),
+        "registry dev-dependencies the boundary does not name: {} -- extend the assumption in \
+         `REFUSED_TOKENS` deliberately (after checking the crate), or replace the dependency",
+        unnamed.join(", ")
+    );
     println!(
-        "{} direct workspace dependencies, {files_read} source files, none mentions this crate",
-        deps.len()
+        "checked: {} workspace crates ({}), {} source files: none a proc-macro crate, none \
+         mentioning this crate",
+        closure.workspace.len() - 1,
+        crate_names(&closure)
+            .iter()
+            .filter(|n| n.as_str() != "karpal-optics")
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(", "),
+        sources.len()
+    );
+    println!(
+        "assumed, not checked: {} registry dev-dependencies: {}",
+        closure.registry.len(),
+        closure
+            .registry
+            .iter()
+            .map(|(name, package)| {
+                if name == package {
+                    name.clone()
+                } else {
+                    format!("{name} (= {package})")
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
     );
 }
 
+/// One dependency as a manifest declares it: `(section, name, package, dir)`.
+type DeclaredDependency = (String, String, String, Option<std::path::PathBuf>);
+
+/// The registry crates [`REFUSED_TOKENS`] names as its one assumption, as the
+/// packages a manifest would name them by. A dev-dependency outside this list
+/// fails the test until the assumption is extended on purpose.
+const ASSUMED_REGISTRY_DEV_DEPENDENCIES: [&str; 2] = ["proptest", "pulldown-cmark"];
+
+/// What the walk found: the workspace crates in the closure (by directory),
+/// and the registry dev-dependencies as `(name, package)`.
+#[derive(Debug)]
+struct DependencyClosure {
+    workspace: std::collections::BTreeSet<std::path::PathBuf>,
+    registry: Vec<(String, String)>,
+}
+
+/// Walk the dependencies a doctest of the crate at `crate_dir` can name,
+/// without naming that crate: its normal and dev dependencies, and every
+/// dependency's normal dependencies. A workspace crate is a directory with a
+/// `Cargo.toml` where the manifest points (a `path =`, or `<root>/<name>`).
+/// Refused, with the reason: a proc-macro crate in the closure; a normal
+/// dependency that is not a workspace crate; a dependency table or line this
+/// parser does not read.
+fn dependency_closure(
+    crate_dir: &std::path::Path,
+    root: &std::path::Path,
+) -> Result<DependencyClosure, String> {
+    use std::collections::BTreeSet;
+    use std::path::{Path, PathBuf};
+
+    /// The dependencies a manifest declares, as
+    /// `(section, name, package, dir)` -- `dir` the directory a path
+    /// dependency points at, `None` for one resolved by name. Sections are
+    /// `dependencies`, `dev-dependencies` or `build-dependencies`, possibly
+    /// under a `[target.'…'.…]` prefix; a table form (`[dependencies.NAME]`)
+    /// is one entry.
+    fn dependencies(dir: &Path, manifest: &str) -> Result<Vec<DeclaredDependency>, String> {
+        let mut section = String::new();
+        let mut out = Vec::new();
+        for raw in manifest.lines() {
+            let raw = raw.trim();
+            let line = without_strings_and_comments(raw);
+            let line = line.trim();
+            if line.is_empty() {
+                continue;
+            }
+            if line.starts_with('[') {
+                let header = line.trim_matches(|c| c == '[' || c == ']').to_string();
+                let inner = header.rsplit('.').next().unwrap_or("");
+                section = match inner {
+                    "dependencies" | "dev-dependencies" | "build-dependencies" => inner.to_string(),
+                    _ if header.contains("dependencies") => {
+                        return Err(format!(
+                            "{}: a dependency table this parser does not read: [{header}] -- \
+                             extend the parser; do not let it skip",
+                            dir.display()
+                        ));
+                    }
+                    _ => String::new(),
+                };
+                continue;
+            }
+            if section.is_empty() {
+                continue;
+            }
+            let Some((name, _value)) = line.split_once('=') else {
+                return Err(format!(
+                    "{}: a line in [{section}] this parser does not read: {raw}",
+                    dir.display()
+                ));
+            };
+            let name = name.trim().trim_end_matches(".workspace").to_string();
+            let path = raw
+                .split("path =")
+                .nth(1)
+                .and_then(|rest| rest.split('"').nth(1))
+                .map(|rel| dir.join(rel));
+            let package = if raw.contains("package =") {
+                raw.split("package =")
+                    .nth(1)
+                    .and_then(|rest| rest.split('"').nth(1))
+                    .unwrap_or("")
+            } else {
+                name.as_str()
+            }
+            .to_string();
+            out.push((section.clone(), name, package, path));
+        }
+        // `[dependencies.NAME]` tables, read from the raw text: their names
+        // may be quoted.
+        for raw in manifest.lines().map(str::trim) {
+            if let Some(name) = raw.strip_prefix("[dependencies.") {
+                let name = name.trim_end_matches(']').trim_matches('"').to_string();
+                out.push(("dependencies".into(), name.clone(), name, None));
+            }
+        }
+        Ok(out)
+    }
+
+    let mut to_visit = vec![(crate_dir.to_path_buf(), true)];
+    let mut seen: BTreeSet<PathBuf> = BTreeSet::new();
+    let mut closure = DependencyClosure {
+        workspace: BTreeSet::new(),
+        registry: Vec::new(),
+    };
+    while let Some((dir, is_the_crate)) = to_visit.pop() {
+        if !seen.insert(dir.clone()) {
+            continue;
+        }
+        let manifest = std::fs::read_to_string(dir.join("Cargo.toml"))
+            .map_err(|e| format!("{}: {e}", dir.display()))?;
+        if manifest.contains("proc-macro = true") || manifest.contains("proc_macro = true") {
+            return Err(format!(
+                "{} is a proc-macro crate: it can emit any token into a doctest, and the token \
+                 boundary does not cover it",
+                dir.display()
+            ));
+        }
+        for (kind, name, package, path) in dependencies(&dir, &manifest)? {
+            // Doctests see a crate's normal and dev dependencies, and a
+            // dependency's normal dependencies. Never a build dependency, and
+            // never a dependency's dev dependencies.
+            let visible = kind == "dependencies" || (is_the_crate && kind == "dev-dependencies");
+            if !visible {
+                continue;
+            }
+            // One crate, one path: a dependency reached by name and the same
+            // one reached by `path = "../…"` are one entry.
+            let dep_dir = path.unwrap_or_else(|| root.join(&package));
+            let dep_dir = dep_dir.canonicalize().unwrap_or(dep_dir);
+            if dep_dir.join("Cargo.toml").is_file() {
+                closure.workspace.insert(dep_dir.clone());
+                to_visit.push((dep_dir, false));
+            } else if is_the_crate && kind == "dev-dependencies" {
+                closure.registry.push((name, package));
+            } else {
+                return Err(format!(
+                    "{} depends on `{name}` ({}), which is not a workspace crate: the token \
+                     boundary has not been extended to it. Check its sources, or refuse the \
+                     route it opens",
+                    dir.display(),
+                    dep_dir.display()
+                ));
+            }
+        }
+    }
+    Ok(closure)
+}
+
+/// The workspace crates in the closure, by directory name.
+fn crate_names(closure: &DependencyClosure) -> Vec<String> {
+    closure
+        .workspace
+        .iter()
+        .map(|d| {
+            d.file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default()
+        })
+        .collect()
+}
+
+/// The closure's `.rs` files under `src/`, excluding the crate under test
+/// (which names itself), with every file read: `(files, contents)`.
+fn read_closure_sources(
+    closure: &DependencyClosure,
+    crate_dir: &std::path::Path,
+) -> Result<Vec<(std::path::PathBuf, String)>, String> {
+    let mut out = Vec::new();
+    for dir in &closure.workspace {
+        if dir == crate_dir || dir.canonicalize().ok() == crate_dir.canonicalize().ok() {
+            continue;
+        }
+        let (files, errors) = files_under(&dir.join("src"), "rs");
+        if !errors.is_empty() {
+            return Err(errors.join("\n"));
+        }
+        if files.is_empty() {
+            return Err(format!("no sources under {}", dir.display()));
+        }
+        for file in files {
+            let text =
+                std::fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+            out.push((file, text));
+        }
+    }
+    Ok(out)
+}
+
+/// Registry dev-dependencies in the closure that [`ASSUMED_REGISTRY_DEV_DEPENDENCIES`]
+/// does not name.
+fn unnamed_registry_dev_dependencies(closure: &DependencyClosure) -> Vec<String> {
+    closure
+        .registry
+        .iter()
+        .filter(|(_, package)| !ASSUMED_REGISTRY_DEV_DEPENDENCIES.contains(&package.as_str()))
+        .map(|(name, package)| format!("{name} (= {package})"))
+        .collect()
+}
+
+/// Every refusal arm of the walk, on fabricated trees -- each must fire, and
+/// say why. A tree with nothing to refuse must pass, and say what it read.
+#[test]
+fn the_dependency_walk_refuses_what_it_cannot_check() {
+    const CRATE: &str = "[package]\nname = \"karpal-optics\"\n\n[dependencies]\nkarpal-core = { \
+                        path = \"../karpal-core\" }\n\n[dev-dependencies]\nproptest.workspace = \
+                        true\n";
+    const DEP: &str = "[package]\nname = \"karpal-core\"\n";
+
+    /// A tree with the crate, one dependency `karpal-core`, and whatever the
+    /// two closures write into their manifests.
+    fn tree(
+        roots: &mut Vec<std::path::PathBuf>,
+        tag: &str,
+        crate_manifest: &str,
+        dep_manifest: &str,
+        dep_source: &str,
+    ) -> std::path::PathBuf {
+        let root = scratch_dir(tag);
+        write_under(&root, &crate_file("Cargo.toml"), crate_manifest);
+        write_under(&root, "karpal-core/Cargo.toml", dep_manifest);
+        write_under(&root, "karpal-core/src/lib.rs", dep_source);
+        roots.push(root.clone());
+        root
+    }
+    let mut roots = Vec::new();
+
+    // Nothing to refuse: one workspace crate, one registry dev-dependency.
+    let root = tree(
+        &mut roots,
+        "dep-closure-clean",
+        CRATE,
+        DEP,
+        "pub fn f() {}\n",
+    );
+    let closure = dependency_closure(&root.join(CRATE_DIR), &root).expect("a clean closure");
+    assert_eq!(crate_names(&closure), vec!["karpal-core"]);
+    assert_eq!(
+        closure.registry,
+        vec![("proptest".to_string(), "proptest".to_string())]
+    );
+    assert!(unnamed_registry_dev_dependencies(&closure).is_empty());
+    assert!(
+        read_closure_sources(&closure, &root.join(CRATE_DIR))
+            .unwrap()
+            .iter()
+            .all(|(_, text)| !text.contains("karpal_optics"))
+    );
+
+    // A proc-macro crate in the closure.
+    let root = tree(
+        &mut roots,
+        "dep-closure-proc-macro",
+        CRATE,
+        &format!("{DEP}\n[lib]\nproc-macro = true\n"),
+        "pub fn f() {}\n",
+    );
+    let err = dependency_closure(&root.join(CRATE_DIR), &root).expect_err("a proc-macro crate");
+    assert!(err.contains("is a proc-macro crate"), "{err}");
+
+    // A normal dependency that is not a workspace crate.
+    // (In `[dependencies]`, not at the end of the manifest, which is
+    // `[dev-dependencies]`.)
+    let root = tree(
+        &mut roots,
+        "dep-closure-registry-normal",
+        &CRATE.replace("[dev-dependencies]", "serde = \"1\"\n\n[dev-dependencies]"),
+        DEP,
+        "pub fn f() {}\n",
+    );
+    let err = dependency_closure(&root.join(CRATE_DIR), &root).expect_err("a registry dependency");
+    assert!(
+        err.contains("which is not a workspace crate") && err.contains("serde"),
+        "{err}"
+    );
+
+    // A dependency table this parser does not read.
+    let root = tree(
+        &mut roots,
+        "dep-closure-unread-table",
+        CRATE,
+        &format!("{DEP}\n[target.'cfg(unix)'.dependencies.foo]\nversion = \"1\"\n"),
+        "pub fn f() {}\n",
+    );
+    let err = dependency_closure(&root.join(CRATE_DIR), &root).expect_err("an unread table");
+    assert!(
+        err.contains("a dependency table this parser does not read"),
+        "{err}"
+    );
+
+    // A dependency line this parser does not read.
+    let root = tree(
+        &mut roots,
+        "dep-closure-unread-line",
+        &CRATE.replace("[dev-dependencies]", "karpal-core\n\n[dev-dependencies]"),
+        DEP,
+        "pub fn f() {}\n",
+    );
+    let err = dependency_closure(&root.join(CRATE_DIR), &root).expect_err("an unread line");
+    assert!(
+        err.contains("a line in [dependencies] this parser does not read"),
+        "{err}"
+    );
+
+    // A dependency's source that names this crate.
+    let root = tree(
+        &mut roots,
+        "dep-closure-mentions",
+        CRATE,
+        DEP,
+        "// see karpal_optics\npub fn f() {}\n",
+    );
+    let closure = dependency_closure(&root.join(CRATE_DIR), &root).expect("the closure is closed");
+    let mentioning = read_closure_sources(&closure, &root.join(CRATE_DIR))
+        .unwrap()
+        .into_iter()
+        .filter(|(_, text)| text.contains("karpal_optics"))
+        .count();
+    assert_eq!(mentioning, 1, "the one file that names this crate is seen");
+
+    // A dependency's own dev-dependency, a registry crate: not visible to
+    // this crate's doctests, so neither followed nor listed.
+    let root = tree(
+        &mut roots,
+        "dep-closure-dep-dev-dep",
+        CRATE,
+        &format!("{DEP}\n[dev-dependencies]\nrand = \"0.8\"\n"),
+        "pub fn f() {}\n",
+    );
+    let closure =
+        dependency_closure(&root.join(CRATE_DIR), &root).expect("dev of a dep is invisible");
+    assert_eq!(closure.registry.len(), 1);
+    assert_eq!(closure.registry[0].0, "proptest");
+
+    // A registry dev-dependency the assumption does not name.
+    let root = tree(
+        &mut roots,
+        "dep-closure-unnamed-dev-dep",
+        &format!("{CRATE}rstest = \"0.1\"\n"),
+        DEP,
+        "pub fn f() {}\n",
+    );
+    let closure = dependency_closure(&root.join(CRATE_DIR), &root).expect("listed, then judged");
+    let unnamed = unnamed_registry_dev_dependencies(&closure);
+    assert_eq!(unnamed, vec!["rstest (= rstest)".to_string()]);
+
+    for root in roots {
+        let _ = std::fs::remove_dir_all(root);
+    }
+}
 /// (x) The umbrella form is recognised, and refused with its reason: this
 /// crate's doctests have no `karpal-std` dependency and could not compile it.
 /// The path `karpal_std::karpal_optics` is not the crate's name and does not

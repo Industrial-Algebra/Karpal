@@ -9,17 +9,25 @@ for granted: code can reach the crate without writing its name -- by assembling
 the identifier inside a macro, or by importing it from another file. No text
 rule sees through generated code, so the guard refuses the **tokens** through
 which it can be done, wherever it finds them: a metavariable expression
-(`$ { … }`), a macro invoked through a metavariable (`$m!(…)`), `include`,
-and a module's `path =` attribute. Tokens cannot be split by whitespace or
-comments, so no spelling escapes. A fence that uses none of them can only
-`use` the crate by name, and no dependency of this crate re-exports it --
-which the guard checks rather than assumes.
+(`$ { … }`), a macro invoked through a metavariable (`$m!(…)`, with a raw or
+non-ASCII name too), `include`, a module's `path =` attribute, and an
+out-of-line module (`mod x;`), which rustdoc resolves beside this file. Tokens
+cannot be split by whitespace or comments, so no spelling escapes. What a
+fence uses none of those to obtain, it obtains through a `use` or
+`extern crate` path, which names what it reaches, or through a dependency.
+Of the dependencies, what is **checked** is that every crate a doctest here
+can name without naming this one is a workspace crate that is not a
+proc-macro crate and whose sources do not mention this one; what is
+**assumed** is the same of the two registry dev-dependencies, `proptest` and
+`pulldown-cmark`. This is a convention on the books, enforced where it can be,
+not a parser of Rust.
+
 The guard
 (`karpal-optics/tests/book_examples_sync.rs`) finds such fences by walking
 `book/src` and `book-ja/src`, and, in a repository checkout, the workspace
 `README.md` and every crate README one directory below the repository root
-(in a package, the package marker is read first and nothing beside the crate
-is looked at); today they are on the optics
+(in a package -- the package marker beside a manifest `cargo package` wrote
+-- nothing beside the crate is read); today they are on the optics
 reference, the domain-model example, the basic example, the data-transformation
 example and the introduction, in both languages, the crate README
 (`karpal-optics/README.md`) and the workspace `README.md`. An example that
