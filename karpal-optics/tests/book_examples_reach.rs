@@ -763,6 +763,7 @@ fn a_fence_returning_result_with_question_mark_compiles_as_rustdoc_does() {
         "let _x: i32 = \"7\".parse()?;\nreturn Ok::<(), std::num::ParseIntError>(());\n/* done */\n",
         "let _x: i32 = \"7\".parse()?;\n{ Ok::<(), std::num::ParseIntError>(()) }\n",
         "let _x: i32 = \"7\".parse()?;\nErr::<(), std::num::ParseIntError>(\"x\".parse::<i32>().unwrap_err())\n",
+        "let _x: i32 = \"7\".parse()?;\nOk::<(), std::num::ParseIntError>( /*\n x\n*/ ())\n",
     ] {
         assert!(
             environment()
@@ -776,6 +777,11 @@ fn a_fence_returning_result_with_question_mark_compiles_as_rustdoc_does() {
         "let _x: i32 = \"7\".parse()?;\nOk::<(), std::num::ParseIntError>(()) // done\n",
         "let _x: i32 = \"7\".parse()?;\nOk::<(), std::num::ParseIntError>(()) /* done */\n",
         "let _x: i32 = \"7\".parse()?;\nreturn Ok::<(), std::num::ParseIntError>(())\n",
+        "let _x: i32 = \"7\".parse()?;\nOk::<(),\n std::num::ParseIntError>(())\n",
+        "let _x: i32 = \"7\".parse()?;\nOk :: < (), std::num::ParseIntError > (())\n",
+        "let _x: i32 = \"7\".parse()?;\nif true {} Ok::<(), std::num::ParseIntError>(())\n",
+        "let _x: i32 = \"7\".parse()?;\nlet _quote = '\"';\nOk::<(), std::num::ParseIntError>(()) // done\n",
+        "let _x: i32 = \"7\".parse()?;\nlet _text = r#\"a\" /* not comment\"#;\nOk::<(), std::num::ParseIntError>(())\n",
     ] {
         assert_eq!(
             environment().stands_alone("rust", accepted).unwrap(),

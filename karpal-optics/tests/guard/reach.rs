@@ -557,10 +557,26 @@ impl DoctestEnvironment {
                     limit,
                 })
             };
-            if compiles_in(&self.arguments.without_crate, body, &attempt)?.0 {
+            let rustdoc_attempt = |arguments: &[OsString], source: &str| {
+                self.compile_with_rustdoc(&Attempt {
+                    arguments,
+                    edition: &edition,
+                    source,
+                    out_dir: &out,
+                    limit,
+                })
+            };
+            if compiles_in(
+                &self.arguments.without_crate,
+                body,
+                &attempt,
+                &rustdoc_attempt,
+            )?
+            .0
+            {
                 return Ok(Verdict::CompilesWithout);
             }
-            if compiles_in(&self.arguments.with_crate, body, &attempt)?.0 {
+            if compiles_in(&self.arguments.with_crate, body, &attempt, &rustdoc_attempt)?.0 {
                 return Ok(Verdict::NeedsTheCrate);
             }
             Ok(Verdict::CompilesNowhere)
@@ -629,7 +645,17 @@ impl DoctestEnvironment {
                     limit,
                 })
             };
-            let (compiles, why) = compiles_in(&self.arguments.with_crate, body, &attempt)?;
+            let rustdoc_attempt = |arguments: &[OsString], source: &str| {
+                self.compile_with_rustdoc(&Attempt {
+                    arguments,
+                    edition: &edition,
+                    source,
+                    out_dir: &out,
+                    limit,
+                })
+            };
+            let (compiles, why) =
+                compiles_in(&self.arguments.with_crate, body, &attempt, &rustdoc_attempt)?;
             Ok(if compiles { None } else { Some(why) })
         })();
         let _ = std::fs::remove_dir_all(&scratch);
@@ -701,6 +727,83 @@ impl DoctestEnvironment {
             .trim();
         Ok((false, first.chars().take(240).collect()))
     }
+
+    /// Locate the `rustdoc` binary beside `self.rustc`, if this environment
+    /// uses a real toolchain compiler (rather than a scripted test compiler).
+    fn sibling_rustdoc(&self) -> Option<OsString> {
+        let candidate = Path::new(&self.rustc).with_file_name("rustdoc");
+        if candidate.is_file() {
+            Some(candidate.into_os_string())
+        } else if self.rustc == "rustc" {
+            Some(OsString::from("rustdoc"))
+        } else {
+            None
+        }
+    }
+
+    /// Ask `rustdoc --test` to compile `attempt.source` as a `rust,no_run`
+    /// fence in `attempt.out_dir`, without executing it. Returns `Ok((false, ""))`
+    /// when `self.rustc` is a scripted compiler with no sibling `rustdoc`.
+    fn compile_with_rustdoc(&self, attempt: &Attempt<'_>) -> Result<(bool, String), String> {
+        let Some(rustdoc) = self.sibling_rustdoc() else {
+            return Ok((false, String::new()));
+        };
+        let md = attempt.out_dir.join("fence.md");
+        let fence = longer_backtick_fence(attempt.source);
+        let content = format!("{fence}rust,no_run\n{}\n{fence}\n", attempt.source);
+        std::fs::write(&md, content)
+            .map_err(|e| format!("could not write {}: {e}", md.display()))?;
+        let errors = attempt.out_dir.join("rustdoc-errors");
+        let err_file = std::fs::File::create(&errors)
+            .map_err(|e| format!("could not create {}: {e}", errors.display()))?;
+        let out_file = err_file
+            .try_clone()
+            .map_err(|e| format!("could not clone {}: {e}", errors.display()))?;
+        let child = Command::new(&rustdoc)
+            .arg("--test")
+            .arg(&md)
+            .arg(attempt.edition)
+            .args(attempt.arguments)
+            .current_dir(attempt.out_dir)
+            .stdin(Stdio::null())
+            .stdout(out_file)
+            .stderr(err_file)
+            .spawn()
+            .map_err(|e| format!("could not run rustdoc ({}): {e}", rustdoc.to_string_lossy()))?;
+        let status = finish_within(child, attempt.limit)?;
+        let code = status.code().ok_or_else(|| {
+            format!(
+                "rustdoc ended by a signal ({status}), with no exit status: its verdict \
+                 cannot be read"
+            )
+        })?;
+        if code == 0 {
+            return Ok((true, String::new()));
+        }
+        let errors_text = std::fs::read_to_string(&errors).unwrap_or_default();
+        let first = errors_text
+            .lines()
+            .find(|line| line.contains("error[") || line.starts_with("error:"))
+            .or_else(|| errors_text.lines().find(|line| !line.trim().is_empty()))
+            .unwrap_or("")
+            .trim();
+        Ok((false, first.chars().take(240).collect()))
+    }
+}
+
+/// A backtick fence strictly longer than any run of backticks in `body`.
+fn longer_backtick_fence(body: &str) -> String {
+    let mut max_run = 2usize;
+    let mut cur = 0usize;
+    for b in body.bytes() {
+        if b == b'`' {
+            cur += 1;
+            max_run = max_run.max(cur);
+        } else {
+            cur = 0;
+        }
+    }
+    "`".repeat(max_run + 1)
 }
 
 impl Reach for DoctestEnvironment {
@@ -776,7 +879,9 @@ struct Attempt<'a> {
 /// One compilation of one text under one environment.
 type Compilation<'a> = dyn Fn(&[OsString], &str) -> Result<(bool, String), String> + 'a;
 
-/// Does the fence `body` compile under `attempt` in any shape rustdoc uses?
+/// Does the fence `body` compile under `attempt` in either direct `rustc`
+/// shape, or under real `rustdoc --test` (`rust,no_run`) for rustdoc's own
+/// inferred-`Result` and other doctest transformations?
 ///
 /// The second element is the compiler's reason when none does: the last
 /// shape's, a line.
@@ -784,6 +889,7 @@ fn compiles_in(
     arguments: &[OsString],
     body: &str,
     attempt: &Compilation<'_>,
+    rustdoc_attempt: &Compilation<'_>,
 ) -> Result<(bool, String), String> {
     let shown = unhidden(body);
     let (first, why) = attempt(arguments, &shown)?;
@@ -795,101 +901,8 @@ fn compiles_in(
         return Ok((true, String::new()));
     }
     let why = if why2.is_empty() { why } else { why2 };
-    if !has_tail_expression(&shown) {
-        return Ok((false, why));
-    }
-    attempt(arguments, &wrapped_in_result_main(body))
-        .map(|(third, why3)| (third, if why3.is_empty() { why } else { why3 }))
-}
-
-/// Does `shown` end with a rustdoc-inferred `Ok(...)` tail expression?
-///
-/// Strips `//` and `/* ... */` comments (respecting string literals), then
-/// checks that the remaining text ends with `)` (not `;` or `}`) and that
-/// the final expression invokes `Ok` (`Ok(`, `Ok::<`, `::Ok(`, `::Ok::<`).
-fn has_tail_expression(shown: &str) -> bool {
-    let stripped = strip_comments(shown);
-    let trimmed = stripped.trim_end();
-    if !trimmed.ends_with(')') {
-        return false;
-    }
-    let last_stmt = trimmed
-        .rsplit([';', '\n'])
-        .map(str::trim)
-        .find(|s| !s.is_empty())
-        .unwrap_or("");
-    let expr = last_stmt
-        .strip_prefix("return")
-        .filter(|rest| rest.starts_with(char::is_whitespace))
-        .map_or(last_stmt, str::trim_start);
-    if expr.starts_with('{') {
-        return false;
-    }
-    // Check that the leading path ends with `Ok` followed by `(` or `::<`.
-    let head = expr
-        .split_once('(')
-        .map_or(expr, |(before, _)| before)
-        .split_once("::<")
-        .map_or_else(
-            || expr.split_once('(').map_or("", |(b, _)| b),
-            |(before, _)| before,
-        )
-        .trim();
-    head == "Ok" || head.ends_with("::Ok")
-}
-
-/// Remove `//` line comments and nested `/* ... */` block comments from Rust
-/// source, preserving string literals.
-fn strip_comments(src: &str) -> String {
-    let bytes = src.as_bytes();
-    let mut out = String::with_capacity(src.len());
-    let mut i = 0;
-    let mut in_string = false;
-    let mut escaped = false;
-    while i < bytes.len() {
-        if in_string {
-            let ch = src[i..].chars().next().unwrap();
-            out.push(ch);
-            if escaped {
-                escaped = false;
-            } else if ch == '\\' {
-                escaped = true;
-            } else if ch == '"' {
-                in_string = false;
-            }
-            i += ch.len_utf8();
-            continue;
-        }
-        if bytes[i] == b'"' {
-            in_string = true;
-            out.push('"');
-            i += 1;
-        } else if bytes[i..].starts_with(b"//") {
-            while i < bytes.len() && bytes[i] != b'\n' {
-                i += 1;
-            }
-        } else if bytes[i..].starts_with(b"/*") {
-            let mut depth = 1usize;
-            i += 2;
-            while i < bytes.len() && depth > 0 {
-                if bytes[i..].starts_with(b"/*") {
-                    depth += 1;
-                    i += 2;
-                } else if bytes[i..].starts_with(b"*/") {
-                    depth -= 1;
-                    i += 2;
-                } else {
-                    i += 1;
-                }
-            }
-            out.push(' ');
-        } else {
-            let ch = src[i..].chars().next().unwrap();
-            out.push(ch);
-            i += ch.len_utf8();
-        }
-    }
-    out
+    rustdoc_attempt(arguments, body)
+        .map(|(third, why3)| (third, if why.is_empty() { why3 } else { why }))
 }
 
 /// The text rustdoc compiles for a fence: a line whose first non-whitespace
@@ -922,17 +935,6 @@ pub fn wrapped_in_main(body: &str) -> String {
     let (attributes, rest) = leading_inner_attributes(&unhidden(body));
     let rest = rest.trim_end_matches(['\n', '\r']);
     format!("{attributes}fn main() {{\n{rest}\n}}\n")
-}
-
-/// The text rustdoc compiles for a fence with no `main` whose body uses `?`
-/// and returns `Result<(), _>`: the inner attributes that open it, then the
-/// rest inside an inferred-`Result<(), _>` closure in `main`.
-pub fn wrapped_in_result_main(body: &str) -> String {
-    let (attributes, rest) = leading_inner_attributes(&unhidden(body));
-    let rest = rest.trim_end_matches(['\n', '\r']);
-    format!(
-        "{attributes}fn main() {{ let _ = (|| -> ::core::result::Result<(), _> {{\n{rest}\n}})(); }}\n"
-    )
 }
 
 /// `(the inner attributes that open the text, each ending in a line break;
