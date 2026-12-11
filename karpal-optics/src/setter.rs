@@ -436,13 +436,17 @@ mod tests {
     }
 
     /// Teeth: the composition-only violator named in the type's docs —
-    /// `s + 2 * (f(s) - s)` satisfies identity and fails composition.
+    /// `s + 2 * (f(s) - s)` satisfies identity (the callback leaves `s` alone,
+    /// so there is nothing to double) and fails composition. Written with
+    /// wrapping arithmetic so the setter is total on `i32`.
     mod law_teeth {
         use super::*;
 
         #[test]
         fn composition_violator_is_caught() {
-            let dodgy = Setter::new(|s: i32, f: &dyn Fn(i32) -> i32| s + 2 * (f(s) - s));
+            let dodgy = Setter::new(|s: i32, f: &dyn Fn(i32) -> i32| {
+                s.wrapping_add(f(s).wrapping_sub(s).wrapping_mul(2))
+            });
             // Law 1 holds ...
             assert_eq!(dodgy.over(3, |x| x), 3);
             // ... law 2 fails.

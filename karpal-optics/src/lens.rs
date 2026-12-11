@@ -939,17 +939,30 @@ mod tests {
         /// was given), and PutGet fails whenever the replacement differs from
         /// the source. Total on all of `i32`.
         ///
-        /// It has to be this plain. For a *simple* lens on a finite type whose
-        /// setter ignores its source, `set(s, b) = f(b)`, GetPut says `f ∘ get
-        /// = id`, which makes `get` injective and `f` surjective — so on a
-        /// finite set `f` is a bijection with inverse `get`, and PutGet
-        /// follows. A total PutGet-only witness must therefore have a setter
-        /// that consults the source, and PutPut forces it to forget what it
-        /// learned after one write; what is left is a setter that discards the
-        /// replacement. (Two earlier witnesses here — a clamping setter, then a
-        /// doubles-getter/halves-setter — were not total on `i32`: the second
-        /// overflowed in GetPut at `i32::MAX`, and its PutPut argument was
-        /// wrong. Rounds 2 and 3.)
+        /// It is chosen because it is the plainest such lens — not because it
+        /// is the only shape. What *can* be said needs its hypotheses stated;
+        /// `put_get_only_shapes` compiles and law-tests both clauses.
+        ///
+        /// - Take `S = A`, finite, and a setter that ignores its source,
+        ///   `set(s, b) = f(b)`. GetPut says `f ∘ get = id`, so `get` is
+        ///   injective and `f` surjective; between two finite sets of the
+        ///   *same* size each is then the other's inverse, and PutGet follows.
+        ///   So no source-ignoring witness exists on `i32`. Neither hypothesis
+        ///   is optional: "simple" means `S = T` and `A = B`, **not** `S = A`,
+        ///   and `SimpleLens<bool, u8>` below is a finite simple lens with a
+        ///   source-ignoring setter that satisfies GetPut and PutPut and fails
+        ///   PutGet.
+        /// - A setter that consults its source is not thereby forced to
+        ///   discard the replacement. On `i32`, `set(s, b) = (s & 1) | (b &
+        ///   !1)` keeps the source's low bit through every write and takes the
+        ///   other 31 bits from the latest replacement: total, GetPut and
+        ///   PutPut hold, and PutGet fails whenever the parities differ.
+        ///
+        /// (An earlier comment here asserted a stronger necessity argument for
+        /// this witness; both of its clauses were refuted by the two lenses
+        /// below — round 4, R4-3. Two earlier witnesses in this slot — a
+        /// clamping setter, then a doubles-getter/halves-setter — were not
+        /// total on `i32`; rounds 2 and 3.)
         fn put_get_only_violator() -> SimpleLens<i32, i32> {
             Lens::new(|s: &i32| *s, |s: i32, _: i32| s)
         }
@@ -978,21 +991,98 @@ mod tests {
             }
         }
 
+        /// The two delimiters of the PutGet-only shape, each compiled and
+        /// law-tested: a finite simple lens with a source-ignoring setter that
+        /// fails PutGet (`S ≠ A`), and a same-type lens whose setter consults
+        /// both arguments yet satisfies PutPut.
+        #[test]
+        fn put_get_only_shapes() {
+            // S = T = bool, A = B = u8: finite, simple, and S != A. The source
+            // is not a singleton, so GetPut and PutPut below hold for a reason,
+            // not vacuously (a `SimpleLens<(), bool>` would also refute the old
+            // claim, but every equation on `()` is true by default). The
+            // domain is small enough to check exhaustively.
+            let trunc: SimpleLens<bool, u8> =
+                Lens::new(|s: &bool| *s as u8, |_: bool, b: u8| (b & 1) == 1);
+            for s in [false, true] {
+                assert_eq!(trunc.set(s, trunc.get(&s)), s, "GetPut at {s}");
+                for a in 0u8..=255 {
+                    for b in 0u8..=255 {
+                        assert_eq!(
+                            trunc.set(trunc.set(s, a), b),
+                            trunc.set(s, b),
+                            "PutPut {s} {a} {b}"
+                        );
+                    }
+                }
+            }
+            // ... and PutGet fails for every replacement above 1.
+            assert_eq!(trunc.get(&trunc.set(false, 2)), 0);
+            for b in 2u8..=255 {
+                assert_ne!(trunc.get(&trunc.set(false, b)), b, "PutGet at {b}");
+            }
+
+            // S = A = i32: the setter keeps the source's low bit.
+            let parity: SimpleLens<i32, i32> =
+                Lens::new(|s: &i32| *s, |s: i32, b: i32| (s & 1) | (b & !1));
+            let values = [
+                i32::MIN,
+                i32::MIN + 1,
+                -2,
+                -1,
+                0,
+                1,
+                2,
+                i32::MAX - 1,
+                i32::MAX,
+            ];
+            for s in values {
+                assert_eq!(parity.set(s, parity.get(&s)), s, "GetPut at {s}");
+                for a in values {
+                    for b in values {
+                        assert_eq!(
+                            parity.set(parity.set(s, a), b),
+                            parity.set(s, b),
+                            "PutPut {s} {a} {b}"
+                        );
+                    }
+                }
+            }
+            // PutGet holds exactly when the low bits agree, and fails otherwise.
+            assert_eq!(parity.set(1, 2), 3);
+            assert_eq!(parity.set(parity.set(1, 2), 4), 5);
+            for s in values {
+                for a in values {
+                    assert_eq!(parity.get(&parity.set(s, a)), (a & !1) | (s & 1));
+                    assert_eq!(parity.get(&parity.set(s, a)) == a, s & 1 == a & 1);
+                }
+            }
+        }
+
         #[derive(Debug, Clone, PartialEq)]
         struct Counted {
             a: i32,
             changes: u32,
         }
 
-        /// PutPut-only: the setter counts *changes* to the focus. GetPut holds
+        /// PutPut-only: the setter counts *changes* to the focus, wrapping at
+        /// the counter's edge so it is total on all of `Counted`. GetPut holds
         /// (an unchanged focus leaves the counter alone) and PutGet holds, but
         /// two writes do not collapse into one.
+        ///
+        /// (Round 4, R4-4: the counter used checked `+ 1`, so the witness
+        /// panicked inside PutGet at `changes: u32::MAX` — not total, for the
+        /// third fixture running. The corners are asserted below.)
         fn put_put_only_violator() -> SimpleLens<Counted, i32> {
             Lens::new(
                 |c: &Counted| c.a,
                 |c, a| Counted {
                     a,
-                    changes: if a == c.a { c.changes } else { c.changes + 1 },
+                    changes: if a == c.a {
+                        c.changes
+                    } else {
+                        c.changes.wrapping_add(1)
+                    },
                 },
             )
         }
@@ -1008,10 +1098,15 @@ mod tests {
                 Counted { a: 2, changes: 2 }
             );
             assert_eq!(lens.set(s.clone(), 2), Counted { a: 2, changes: 1 });
-            // Laws 1 and 2 hold.
-            assert_eq!(lens.set(s.clone(), lens.get(&s)), s);
-            for x in [-1, 0, 1] {
-                assert_eq!(lens.get(&lens.set(s.clone(), x)), x);
+            // Laws 1 and 2 hold -- including at both ends of the counter.
+            for changes in [0u32, 1, u32::MAX - 1, u32::MAX] {
+                let s = Counted { a: 0, changes };
+                assert_eq!(lens.set(s.clone(), lens.get(&s)), s, "GetPut at {changes}");
+                for x in [-1, 0, 1] {
+                    assert_eq!(lens.get(&lens.set(s.clone(), x)), x, "PutGet {changes} {x}");
+                }
+                // ... and law 3 still fails there: two changes are not one.
+                assert_ne!(lens.set(lens.set(s.clone(), 1), 2), lens.set(s.clone(), 2));
             }
         }
     }

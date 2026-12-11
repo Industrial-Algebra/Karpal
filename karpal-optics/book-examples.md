@@ -2,8 +2,14 @@
 
 Verbatim copies of every runnable optics example in the books and the crate
 README. An example is a `rust` fence that has not opted out with `ignore` and
-that imports the crate -- `karpal_optics`, or `karpal_std` together with an
-optic name -- because that is what lets it compile standalone here. The guard
+that names the crate literally -- `karpal_optics`, or `karpal_std` together
+with an optic name -- which is what lets it compile standalone here. Naming
+the crate is a convention the books follow, not something the guard can take
+for granted: code can reach the crate without writing its name (by assembling
+the identifier inside a macro, or by importing it from another file), and no
+text rule sees through that. So the books must not do it, and the guard
+refuses the constructs through which it can be done wherever it finds them.
+The guard
 (`karpal-optics/tests/book_examples_sync.rs`) finds such fences by walking
 `book/src` and `book-ja/src`; today they are on the optics reference, the
 domain-model example, the basic example, the data-transformation example and
@@ -18,9 +24,11 @@ and are deliberately absent here.
 `karpal-optics/src/book_examples.rs` includes this file as a doctest source
 under `cfg(doctest)`, so `cargo test --doc -p karpal-optics` compiles every one
 of them. `karpal-optics/tests/book_examples_sync.rs` derives the inventory from
-the pages on every run, in both directions: an optics example added anywhere in
-either book without being copied here fails that test naming it, and so does a
-fence left here after its page dropped it or marked it `ignore`.
+the pages on every run, in both directions: an optics example added on any
+page under either book root without being copied here fails that test naming
+it, and so does a fence left here after its page dropped it or marked it
+`ignore`. A page or directory the guard cannot read fails it as well; it
+never treats one as absent.
 
 Do not edit the blocks by hand. Change the page, then regenerate this file with
 `cargo test -p karpal-optics --test book_examples_sync -- --ignored write_the_copy_from_the_pages --nocapture`.

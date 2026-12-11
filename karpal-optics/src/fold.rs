@@ -627,16 +627,19 @@ mod tests {
         use super::*;
         use karpal_core::{Monoid, Semigroup};
 
-        /// A deliberately **unlawful** monoid: `combine` is `a * b + 1`, which
-        /// is neither associative nor has `0` as an identity. The `fold_map`
-        /// morphism law is a theorem for *lawful* monoids, so the only way to
-        /// exhibit a failure is to break the monoid side.
+        /// A deliberately **unlawful** monoid: `combine` is `a * b + 1`, with
+        /// wrapping arithmetic so that it is total on `i32`. It is not
+        /// associative — `(a ∘ b) ∘ c` is `abc + c + 1` and `a ∘ (b ∘ c)` is
+        /// `abc + a + 1` (mod 2^32), which differ whenever `a ≠ c` — and `0`
+        /// is not its identity (`0 ∘ b = 1`). The `fold_map` morphism law is a
+        /// theorem for *lawful* monoids, so the only way to exhibit a failure
+        /// is to break the monoid side.
         #[derive(Debug, Clone, Copy, PartialEq)]
         struct BadMonoid(i32);
 
         impl Semigroup for BadMonoid {
             fn combine(self, other: Self) -> Self {
-                BadMonoid(self.0 * other.0 + 1)
+                BadMonoid(self.0.wrapping_mul(other.0).wrapping_add(1))
             }
         }
 

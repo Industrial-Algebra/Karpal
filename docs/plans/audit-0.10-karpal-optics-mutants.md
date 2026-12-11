@@ -466,6 +466,21 @@ PutGet-only witness of that shape can exist. PutPut forces a source-consulting s
 what it learned after one write. What remains is `set(s, _) = s`: total, GetPut and PutPut on the
 corners and a range, PutGet failing for any other replacement.
 
+**Corrected in round 4 (R4-3) — both clauses of that "why" are false.** (i) "Simple" is `S = T`
+and `A = B`, **not** `S = A`. Without equal cardinalities an injection `S → A` and a surjection
+`A → S` do not make `f` the inverse of `get`. Counterexample, compiled and checked on the whole
+domain in `put_get_only_shapes`: `SimpleLens<bool, u8>`, `get(s) = s as u8`,
+`set(_, b) = (b & 1) == 1` — the setter ignores its source, GetPut and PutPut hold on all of
+`bool × u8 × u8`, PutGet fails for every replacement above 1. (A `SimpleLens<(), bool>` also
+refutes the old claim, but only vacuously — every equation on `()` holds — so it is not the
+compiled one.) (ii) Even at `S = A = i32` a source-consulting setter is not forced to "discard the
+replacement": `set(s, b) = (s & 1) | (b & !1)` keeps the source's low bit through every write,
+satisfies GetPut and PutPut, and fails PutGet when the parities differ (`set(1, 2) = 3`,
+`set(set(1, 2), 4) = 5`). What survives, with both hypotheses named: *`S = A` finite, setter
+ignoring the source, GetPut ⟹ PutGet.* The witness itself was and is valid; only its justification
+was wrong. This is the third false *reason* attached to a correct compiled fact in this crate
+(R3-1, R3-3/4, R4-3).
+
 ### 12.3 Two sentences about prisms were backwards or false (R3-3, R3-4)
 
 - `Prism::then` does **not** repair an unlawful inner: `outer.then(inner).over(Some(None), id)` is
@@ -497,6 +512,39 @@ The copy's generator now lives beside its checker (`write_the_copy_from_the_page
 - A page-level rule was my first attempt and was wrong: it demanded every runnable fence of the
   mixed pages (26 misses, `karpal_core` and `karpal_diagram` included).
 
+**Corrected in round 4 (R4-1, R4-2).** "Exactly what can compile standalone" was false, and so was
+"anywhere in either book" — in the one place that mattered, the walk's own failure modes.
+
+- *Naming is a convention, not a characterisation.* A fence compiles against this crate without
+  the literal `karpal_optics`: the reviewer's `use ${concat($a, $b)}::SimpleLens;` (a
+  `macro_rules!` metavariable expression — a nightly feature, and this toolchain is a nightly)
+  passed as a doctest and left the guard at **23/23** on a book page. Probing found two more
+  routes: `#[path = "…"] mod hidden;` and `include!("…")` in a fence with its own `fn main`, each
+  carrying `pub use karpal_optics::Lens;` in from another file. A fourth candidate — a unicode
+  escape in an identifier, `karpal_\u{6f}ptics` — was **refuted by rustc** before it reached a
+  doc comment; it is not a route. The guard now refuses the three compiled routes wherever the
+  walk finds them (`UNSUPPORTED_IN_EXAMPLES`, checked on every runnable fence of every guarded
+  page, README included) and keeps a page that carries one so that it can be refused. The public
+  claim was narrowed to the convention (guard header, `book-examples.md` header, migration §6).
+  `macro_rules!` alone is not refused: three non-optics book pages teach macros. **The list is not
+  a proof that no other route exists**, and the guard's header says so in those words.
+- *The walk went quiet three ways, under a header that claimed it could not.* `read_dir` failure
+  → `return` (an optics page inside a mode-000 directory); `entries.flatten()` (an entry that
+  could not be read); `to_string_lossy()` before reading (a page named `bad-\xff.md` was "found"
+  at a path that did not exist, and the `NotFound` was discarded). Each left the guard at 23/23.
+  Now paths are `Path`s end to end; every walk error is returned and fails the guard; a page with
+  a non-UTF-8 name is read at its real name and demanded (only its *label* is lossy); a page whose
+  bytes are not UTF-8 is reported; symlinked directories are still followed, with a
+  canonical-identity cycle check and a depth cap.
+- *One more rustdoc input no fence parser sees.* rustdoc compiles an indented code block in the
+  copy (the reviewer's four-space-indented probe); mdBook does not, so a book page cannot produce
+  one, but a hand edit of the copy could. The copy must now carry none (read with the parsers, not
+  a line scanner).
+- Red-team, real checkout, each previously silent: the macro fence → `zz-r4.md line 1 … contains
+  `${``; the mode-000 subtree → failure naming the directory; `bad-\xff.md` → demanded at its
+  real path; an indented block appended to the copy → two failures; `include!` appended to the
+  README → `README.md line 255 … contains `include!``.
+
 ### 12.5 Bookkeeping (R3-6, R3-7, and what the reviewer corrected in passing)
 
 - **R3-6:** my round-2 Japanese edit anchored on a sentence that ends the *Setter* paragraph, and
@@ -518,3 +566,119 @@ The copy's generator now lives beside its checker (`write_the_copy_from_the_page
 `compile_fail`) · workspace **1,624** · discovery + lonis 150 · clippy `-D warnings` 0 · rustdoc
 `-D warnings -D missing-docs` 0 · fmt clean · mdBook EN + JA 0 · `PROPTEST_CASES=4096` green ·
 packaged suite **252** against the published `karpal-core` 0.9.1 · no `proptest-regressions/`.
+
+---
+
+## 13. Round 4 (2026-12-11) — the guard that went quiet, a third false reason, and a number nobody measured
+
+Reviewer: **2 P1 / 2 P2 / 1 P3 — not converged**, at `bd7285f` (code `8ebb804`). All five
+reproduced before adoption; none refuted. Four of the five were in text or code written in
+round 3. The round-4 account of §12.2 and §12.4 is given in place, above.
+
+### 13.1 The PutPut-only witness was not total (R4-4) — and neither were two more
+
+`Counted { changes }` used checked `+ 1`: at `changes: u32::MAX` the witness **panicked inside
+PutGet**, the law it was supposed to satisfy. Now `wrapping_add`, and the test asserts GetPut and
+PutGet at `0`, `1`, `MAX − 1` and `MAX`, with PutPut still failing there.
+
+That made three fixtures in three rounds found non-total by a reviewer and none by a gate, so
+every teeth fixture that does arithmetic was read again, mine, before the next dispatch:
+
+| fixture | claim in its doc | was | now |
+|---|---|---|---|
+| `put_put_only_violator` | "GetPut holds and PutGet holds" | `changes + 1` | `wrapping_add`, corners asserted |
+| `fold::BadMonoid` | "neither associative nor has `0` as an identity" | `a * b + 1`, checked | `wrapping_mul` · `wrapping_add(1)`; still non-associative (`abc + c + 1` vs `abc + a + 1`) |
+| `setter` composition violator | "satisfies identity and fails composition" | `s + 2 * (f(s) − s)`, checked | all three operations wrapping; identity still exact (the callback leaves `s` alone) |
+| `traversal` `twice` | applies the callback twice | total for total `f` | unchanged |
+
+A universal law claim on a fixture now comes with its corners asserted in the same test. That is
+the only rule that would have caught any of the three.
+
+### 13.2 The reviewer's two survivors are killed, and the gap it noted without filing is closed
+
+| survivor (round 4, Part D) | blind spot | killing test |
+|---|---|---|
+| "guard stops discovery after the English root" | only new-*English*-page discovery was tested | `a_new_japanese_optics_page_is_discovered_too` |
+| "`render_copy` drops the preserved header" | the tool is ignored; nothing compared its output | `the_regenerator_preserves_the_header` (byte-identical regen, header kept) |
+
+Noted without a finding: a copy whose header had been deleted regenerated with an empty header.
+`render_copy` now refuses a headerless copy — it preserves a header, it does not invent one.
+
+### 13.3 Stale header (R4-5)
+
+The guard's module header still described the abandoned body-independent rule. It now states the
+two stages separately: runnable-fence classification (info string only) and optics-example
+classification (the crate's name).
+
+### 13.4 What the reviewer verified independently
+
+- **All 37 retained `'static` clauses removed one at a time, on all 12 bounded conversion edges** —
+  ten beyond the two probed in round 3 — every removal `E0310` at the freshly built closure. The
+  capture rule stands *for these implementations*, not as a theorem about every rewrite.
+- Old and new borrowed-source behaviour confirmed at `7bbd428` and at HEAD.
+- Ten mutants in previously unmutated code: eight killed, two survivors (above, now killed).
+- The reviewer's 16 guard attacks (its Part A.4 table): direct, grouped and qualified imports; workspace re-exports; hidden
+  directories; directory symlinks and a symlinked root; repeat walks (deterministic); indented
+  Rust; fences inside and beside raw HTML; the regenerator (byte-identical; marker required).
+  Two reproduced failures — the two P1s — and the indented-Rust probe.
+- Japanese compared paragraph by paragraph against English for every round-2/3 change: no
+  remaining difference of meaning.
+- CI: three successful runs at `8ebb804` (the full SHA; a short-SHA query returns nothing).
+
+### 13.5 My errors this round
+
+Running count for this crate: **fifteen → twenty**. The five:
+
+16. The round-3 discovery walk was **fail-open in three ways** while its header claimed
+    "anywhere in either book" and the round-2 hardening claimed "a skip needs a positive marker"
+    (R4-2). The doctrine was applied to the skip and not to the walk.
+17. A third false **reason** on a correct compiled fact (R4-3) — after writing "compile probes
+    before writing reasons" in round 2 and violating it in round 3.
+18. A fixture inherited from unit 2 was not total (R4-4), and the audit it triggered found two more
+    of mine with the same defect under a universal claim.
+19. A header left stating a rule that had been replaced (R4-5).
+20. **The workspace total was wrong for three rounds and nobody measured it.** Rounds 2–4 recorded
+    `1,615` / `1,624` passed, `11` ignored, `74` suites. At `bd7285f` the identical command gives
+    **1,664 / 12 / 75**. The round-4 report lists `1,624` as "independently measured"; it was not
+    an independent measurement of this number. I cannot reconstruct the lossy pipeline that
+    produced it, and will not guess. From here a gate number is reported only with the command
+    that produced it (§13.7).
+
+Caught inside the round, before any reviewer saw them, by the same discipline the rounds impose:
+
+- Of four candidate "routes that hide the crate's name", one (`\u{…}` in an identifier) was
+  refuted by a compile probe before it could become a doc comment with an invented reason.
+- Three of my own new tests failed on first run for defects in the *tests* (a line-number
+  off-by-one, twice; a README not restored before the next case). The guard was right each time.
+  Reading the failure before touching the code is what kept them test fixes and not "fixes" to a
+  correct guard.
+- Clippy flagged `assert_eq!` on `()` in the new counterexample as vacuous — it was: every
+  equation on `()` holds. Replaced by a non-degenerate, exhaustively checked counterexample.
+- The mdBook gate in my script passed `-q`, which mdBook 0.5.3 rejects. It printed an argument
+  error; the script counted `1` "warning" line. It would have been reported as a number instead
+  of a failure had `1` not differed from the expected `0`. Gate scripts check exit codes now.
+
+### 13.6 What is *not* claimed
+
+The import rule is a convention with an enforced boundary of three compiled routes, not a
+characterisation of what compiles. The walk is cycle-safe by canonical identity plus a depth cap;
+adversarial directory races and native Windows path labels were not tested. The skip in the
+unreadable-directory test is taken when mode bits do not deny a listing (root, or a filesystem
+that ignores them) and prints that it did.
+
+### 13.7 Gates after round 4
+
+Every number below was produced by the commands named, in a checkout at `8ebb804` plus this
+round's edits.
+
+| gate | command | result |
+|---|---|---|
+| `karpal-optics` | `cargo test -p karpal-optics` | **261** = 195 lib + 31 guard + 35 doctests (34 + 1 `compile_fail`) |
+| workspace | `cargo test --workspace --all-features` | **1,673** passed / 0 failed / 12 ignored / 75 suites (was **1,664 / 12 / 75** at `bd7285f`; +9 = this round's tests) |
+| discovery + lonis | `cargo test -p karpal-discovery --features lonis` | **150** |
+| clippy, five cleared crates | `cargo clippy -p karpal-core -p karpal-algebra -p karpal-profunctor -p karpal-free -p karpal-optics --all-targets --all-features -- -D warnings` | exit 0 |
+| rustdoc | `RUSTDOCFLAGS="-D warnings -D missing-docs" cargo doc -p karpal-optics --no-deps` | exit 0 |
+| fmt | `cargo fmt --all --check` | exit 0 |
+| mdBook | `mdbook-0.5.3 build book`, `… book-ja` | exit 0 / 0 warning lines, both |
+| proptest | `PROPTEST_CASES=4096 cargo test -p karpal-optics` | 261 passed, 0 failed, no `proptest-regressions/` |
+| packaged suite | `cargo package -p karpal-optics --no-verify --allow-dirty`, unpack outside the workspace, `cargo test` | **261** = 195 + 31 + 34 + 1, against the **published** `karpal-core` 0.9.1 |
