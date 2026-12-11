@@ -627,7 +627,7 @@ classification (the crate's name).
 
 ### 13.5 My errors this round
 
-Running count for this crate: **fifteen → twenty**. The five:
+Running count for this crate: **fifteen → twenty-three**. The first five (§13.8 has the rest):
 
 16. The round-3 discovery walk was **fail-open in three ways** while its header claimed
     "anywhere in either book" and the round-2 hardening claimed "a skip needs a positive marker"
@@ -660,6 +660,9 @@ Caught inside the round, before any reviewer saw them, by the same discipline th
 
 ### 13.6 What is *not* claimed
 
+The import rule's `karpal_std` arm is an explicit refusal, not a capability: this crate has no
+`karpal-std` dependency, so an umbrella-form optics example cannot be compiled here.
+
 The import rule is a convention with an enforced boundary of three compiled routes, not a
 characterisation of what compiles. The walk is cycle-safe by canonical identity plus a depth cap;
 adversarial directory races and native Windows path labels were not tested. The skip in the
@@ -673,12 +676,66 @@ round's edits.
 
 | gate | command | result |
 |---|---|---|
-| `karpal-optics` | `cargo test -p karpal-optics` | **261** = 195 lib + 31 guard + 35 doctests (34 + 1 `compile_fail`) |
-| workspace | `cargo test --workspace --all-features` | **1,673** passed / 0 failed / 12 ignored / 75 suites (was **1,664 / 12 / 75** at `bd7285f`; +9 = this round's tests) |
+| `karpal-optics` | `cargo test -p karpal-optics` | **267** = 195 lib + 34 guard + 38 doctests (37 + 1 `compile_fail`) |
+| workspace | `cargo test --workspace --all-features` | **1,679** passed / 0 failed / 12 ignored / 75 suites (**1,664** at `bd7285f`; +6 over `320181f` = this pass's 3 guard tests and 3 doctests) |
 | discovery + lonis | `cargo test -p karpal-discovery --features lonis` | **150** |
 | clippy, five cleared crates | `cargo clippy -p karpal-core -p karpal-algebra -p karpal-profunctor -p karpal-free -p karpal-optics --all-targets --all-features -- -D warnings` | exit 0 |
 | rustdoc | `RUSTDOCFLAGS="-D warnings -D missing-docs" cargo doc -p karpal-optics --no-deps` | exit 0 |
 | fmt | `cargo fmt --all --check` | exit 0 |
 | mdBook | `mdbook-0.5.3 build book`, `… book-ja` | exit 0 / 0 warning lines, both |
-| proptest | `PROPTEST_CASES=4096 cargo test -p karpal-optics` | 261 passed, 0 failed, no `proptest-regressions/` |
-| packaged suite | `cargo package -p karpal-optics --no-verify --allow-dirty`, unpack outside the workspace, `cargo test` | **261** = 195 + 31 + 34 + 1, against the **published** `karpal-core` 0.9.1 |
+| proptest | `PROPTEST_CASES=4096 cargo test -p karpal-optics` | 267 passed, 0 failed, no `proptest-regressions/` |
+| packaged suite | `cargo package -p karpal-optics --no-verify --allow-dirty`, unpack outside the workspace, `cargo test` | **267** = 195 + 34 + 37 + 1, against the **published** `karpal-core` 0.9.1 |
+
+### 13.8 Three more of mine, found while writing the round-5 contract
+
+The contract's job is to list what I believe and have not verified. Testing each belief before
+writing it down found three defects no reviewer had filed.
+
+21. **The READMEs outside the walk.** The round-3 fix replaced a list of four pages with a walk
+    of the two book roots and stopped there. A scan of every other Markdown file in the
+    repository found three runnable optics fences on the workspace `README.md` — the front page —
+    and no test anywhere that reads that file. The guard now walks, in a repository checkout, the
+    workspace README and every crate README one directory below the root (discovered, not listed;
+    in a package nothing beside the crate is walked, because there the parent directory belongs
+    to whoever unpacked it). Labels distinguish the two READMEs (`README.md` is the crate's;
+    `README.md (workspace root)` is the front page's).
+22. **The `karpal_std` arm was vacuous, and uncompilable.** Added in round 3 because `karpal-std`
+    re-exports fourteen optic names, it matched **no fence on any page** — and this crate has no
+    `karpal-std` dependency, not even a dev one, so its doctests could not have compiled a fence
+    it matched. The one `karpal_std` string in the copy was a sentence in my own header. Now: the
+    arm recognises the form and `check` **refuses it with that reason**, instead of demanding a
+    copy that fails to build; and `karpal_std::karpal_optics` no longer counts as *naming the
+    crate* (that path is the umbrella's). A rule that matches nothing and would break the build
+    if it matched something is worse than no rule.
+23. **A probe that tested nothing.** To check whether the front page's three examples compiled on
+    this branch, I generated a doctest per fence — and my generator started each body on the
+    opening fence line, so all three bodies were **empty**. Three green doctests. On that
+    evidence I wrote that my suspicion about the first example was wrong and that the three
+    fences "compile and pass on the branch." Then the real guard compiled them: the third
+    **does not build** — `c.ceo.clone()` on a `Person` without `Clone` — and had not since it was
+    written (`10fbfbb`, 2026-03-04). Fixed in the README (`#[derive(Clone)]`), and the copy now
+    compiles it. The first example *does* compile (`transform` takes a profunctor value, and for
+    `FnP` that value is a boxed function) — but that is a tested statement only since the guard
+    ran it, not since the probe did. **Lesson: an empty doctest passes. A probe must show its
+    own body — name each doctest after its first line and check that the test count is the
+    fence count — or it is a green light with nothing behind it.** Second vacuous check of the
+    day, after `assert_eq!((), ())`.
+
+Forwarded, not fixed here: **74 runnable fences in the two books (37 per language) use
+`karpal_std`** (`getting-started`, `functor-family`, `macros`, …). This crate cannot compile them
+and does not claim to, and no other test does: the two `book_examples_sync` guards (`karpal-free`,
+`karpal-optics`) are the only things in the repository that compile book fences, and neither copy
+holds a `karpal_std` body (checked by reading every copy and by grepping every `.rs` for a reader
+of a book page). Who should is for crate 16 (`karpal-std`) or the Phase 17 end-to-end gate to
+answer; until then they are in the state the front page was. *(The count was first written as 62
+— eyeballed from a printed list, an hour after correcting an invented "forty" two sections up.
+It is now 74, by a script. Count with a script or do not count.)*
+
+### 13.9 Gates after this pass
+
+The §13.7 table is this pass's: `karpal-optics` **267**, workspace **1,679 / 12 / 75**, discovery + lonis 150,
+clippy on the five cleared crates exit 0, rustdoc exit 0, fmt exit 0, mdBook 0.5.3 built both books with exit 0 and
+zero warning lines (the first run of the round-4 gate script passed `-q`, which mdBook 0.5.3 rejects; it printed an
+argument error and the script counted `1`. It would have been written down as a number had `1` not differed from
+`0`. Gate scripts check exit codes.), `PROPTEST_CASES=4096` 267 / 0, packaged suite **267** against the published
+`karpal-core` 0.9.1. The copy carries **35** bodies from **12** pages.

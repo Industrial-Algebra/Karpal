@@ -1,7 +1,7 @@
-# Runnable examples from the published `karpal-optics` books and README
+# Runnable examples from the published `karpal-optics` books and READMEs
 
-Verbatim copies of every runnable optics example in the books and the crate
-README. An example is a `rust` fence that has not opted out with `ignore` and
+Verbatim copies of every runnable optics example in the books, the crate
+README and the workspace README. An example is a `rust` fence that has not opted out with `ignore` and
 that names the crate literally -- `karpal_optics`, or `karpal_std` together
 with an optic name -- which is what lets it compile standalone here. Naming
 the crate is a convention the books follow, not something the guard can take
@@ -11,9 +11,13 @@ text rule sees through that. So the books must not do it, and the guard
 refuses the constructs through which it can be done wherever it finds them.
 The guard
 (`karpal-optics/tests/book_examples_sync.rs`) finds such fences by walking
-`book/src` and `book-ja/src`; today they are on the optics reference, the
-domain-model example, the basic example, the data-transformation example and
-the introduction, in both languages, plus the README (`karpal-optics/README.md`).
+`book/src` and `book-ja/src`, and, in a repository checkout, the workspace
+`README.md` and every crate README beside them; today they are on the optics
+reference, the domain-model example, the basic example, the data-transformation
+example and the introduction, in both languages, the crate README
+(`karpal-optics/README.md`) and the workspace `README.md`. An example that
+reaches the optics only through `karpal_std` is refused rather than copied:
+this crate's doctests cannot compile that form.
 An example whose comments are translated appears once per distinct body, so the
 same code can be here twice.
 
@@ -25,9 +29,10 @@ and are deliberately absent here.
 under `cfg(doctest)`, so `cargo test --doc -p karpal-optics` compiles every one
 of them. `karpal-optics/tests/book_examples_sync.rs` derives the inventory from
 the pages on every run, in both directions: an optics example added on any
-page under either book root without being copied here fails that test naming
-it, and so does a fence left here after its page dropped it or marked it
-`ignore`. A page or directory the guard cannot read fails it as well; it
+page the guard walks without being copied here fails that test naming it, and
+so does a fence left here after its page dropped it or marked it `ignore`. A
+README that stops existing is simply no longer walked; a page or directory
+the guard cannot read is a failure, never an absence. A page or directory the guard cannot read fails it as well; it
 never treats one as absent.
 
 Do not edit the blocks by hand. Change the page, then regenerate this file with
@@ -1196,4 +1201,95 @@ let updated = hq_street.over(co, |s| format!("{s} (HQ)"));
 // レンズは street のみを変え、それ以外は変えない
 assert_eq!(updated.hq.street, "1 Main St (HQ)");
 assert_eq!(updated.hq.city, "Springfield");
+```
+
+<!-- example 33: README.md (workspace root) line 189 -->
+
+```rust
+use karpal_optics::Lens;
+use karpal_profunctor::FnP;
+
+struct Sensor { id: u32, reading: f64, location: String }
+
+let reading_lens = Lens::new(
+    |s: &Sensor| s.reading,
+    |s, r| Sensor { reading: r, ..s },
+);
+
+// Build a reusable calibration function — it's just a Box<dyn Fn>
+let calibrate: Box<dyn Fn(f64) -> f64> = Box::new(|r| r * 1.02 + 0.5);
+let calibrate_sensor = reading_lens.transform::<FnP>(calibrate);
+
+// Apply it to any sensor — the function carries the "which field" knowledge
+let raw = Sensor { id: 1, reading: 98.6, location: "Lab A".into() };
+let calibrated = calibrate_sensor(raw);
+assert!((calibrated.reading - 101.072).abs() < 0.001);
+
+// The same lens also gives you direct get/set/over
+let s = Sensor { id: 2, reading: 50.0, location: "Lab B".into() };
+assert_eq!(reading_lens.get(&s), 50.0);
+let zeroed = reading_lens.set(s, 0.0);
+assert_eq!(zeroed.reading, 0.0);
+```
+
+<!-- example 34: README.md (workspace root) line 220 -->
+
+```rust
+use karpal_optics::Prism;
+
+#[derive(Debug, Clone, PartialEq)]
+enum Shape {
+    Circle(f64),
+    Rectangle(f64, f64),
+}
+
+let circle = Prism::new(
+    |s| match s {
+        Shape::Circle(r) => Ok(r),
+        Shape::Rectangle(w, h) => Err(Shape::Rectangle(w, h)),
+    },
+    Shape::Circle,
+);
+
+// preview — extract focus if variant matches
+assert_eq!(circle.preview(&Shape::Circle(5.0)), Some(5.0));
+assert_eq!(circle.preview(&Shape::Rectangle(3.0, 4.0)), None);
+
+// over — modify focus only if matched, pass through otherwise
+let doubled = circle.over(Shape::Circle(5.0), |r| r * 2.0);
+assert_eq!(doubled, Shape::Circle(10.0));
+
+// review — construct the variant
+assert_eq!(circle.review(7.0), Shape::Circle(7.0));
+```
+
+<!-- example 35: README.md (workspace root) line 432 -->
+
+```rust
+use karpal_optics::Lens;
+
+struct Company { name: String, ceo: Person }
+#[derive(Clone)]
+struct Person  { name: String, age: u32 }
+
+let ceo = Lens::new(
+    |c: &Company| c.ceo.clone(),
+    |c, ceo| Company { ceo, ..c },
+);
+let age = Lens::new(
+    |p: &Person| p.age,
+    |p, age| Person { age, ..p },
+);
+
+// Compose: Company → ceo → age
+let ceo_age = ceo.then(age);
+
+let co = Company {
+    name: "Acme".into(),
+    ceo: Person { name: "Alice".into(), age: 30 },
+};
+
+assert_eq!(ceo_age.get(&co), 30);
+let updated = ceo_age.over(co, |a| a + 1);
+assert_eq!(updated.ceo.age, 31);
 ```

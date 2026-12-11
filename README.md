@@ -433,6 +433,7 @@ Chain lenses with `.then()` to focus multiple levels deep:
 use karpal_optics::Lens;
 
 struct Company { name: String, ceo: Person }
+#[derive(Clone)]
 struct Person  { name: String, age: u32 }
 
 let ceo = Lens::new(

@@ -27,6 +27,17 @@
 //! dropped entries it could not read, and opened pages through a lossy string
 //! conversion -- so three more cases passed in silence.)
 //!
+//! Beside the books, in a repository checkout, it also walks the **workspace
+//! README and every crate README** one directory below the root. The front
+//! page carried three optics examples that no test compiled; one of them had
+//! not built since it was written. In a package nothing beside the crate is
+//! walked -- there the parent directory belongs to whoever unpacked it.
+//!
+//! One form is recognised and then refused with its reason: an example that
+//! reaches the optics only through `karpal_std`
+//! ([`reaches_optics_through_std`]). This crate has no `karpal-std`
+//! dependency, so its doctests cannot compile that form.
+//!
 //! `cargo test --doc -p karpal-optics` can only compile code that lives inside
 //! the crate, so every example is copied verbatim into
 //! `karpal-optics/book-examples.md`, which `src/book_examples.rs` includes as a
@@ -322,10 +333,9 @@ fn book_label(path: &std::path::Path) -> String {
 ///
 /// The two languages translate their comments, so the same example can appear
 /// twice with different bodies; both must be copied.
-fn inventory(books: &[(&std::path::Path, String)]) -> Vec<(String, Fence)> {
+fn inventory(pages: &[(String, String)]) -> Vec<(String, Fence)> {
     let mut inv: Vec<(String, Fence)> = Vec::new();
-    for (path, md) in books {
-        let label = book_label(path);
+    for (label, md) in pages {
         for f in optics_examples(md) {
             if !inv.iter().any(|(_, g)| g.body == f.body) {
                 inv.push((label.clone(), f));
@@ -339,10 +349,9 @@ fn inventory(books: &[(&std::path::Path, String)]) -> Vec<(String, Fence)> {
 ///
 /// **All** misses are collected, so one run names every one of them instead of
 /// fix-one-see-the-next.
-fn uncopied(books: &[(&std::path::Path, String)], copy: &[Fence]) -> Vec<String> {
+fn uncopied(pages: &[(String, String)], copy: &[Fence]) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
-    for (path, md) in books {
-        let label = book_label(path);
+    for (label, md) in pages {
         for f in optics_examples(md) {
             if !copy.iter().any(|c| c.body == f.body) {
                 out.push(format!(
@@ -449,6 +458,31 @@ fn has_word(hay: &str, needle: &str) -> bool {
     })
 }
 
+/// Does `body` name this crate as a crate path -- `karpal_optics::…`,
+/// `use karpal_optics…`, `extern crate karpal_optics`?
+///
+/// `karpal_std::karpal_optics` does **not** count: that path reaches this
+/// crate through the umbrella crate, and is [`reaches_optics_through_std`]'s
+/// business.
+fn names_the_crate_directly(body: &str) -> bool {
+    body.replace("karpal_std::karpal_optics", "")
+        .contains("karpal_optics")
+}
+
+/// Does `body` reach the optics only through `karpal_std` -- naming it, and
+/// one of the fourteen optic names it re-exports?
+///
+/// This crate has no `karpal-std` dependency, not even a dev one, so its
+/// doctests cannot compile this form. [`check`] refuses such a fence with that
+/// reason rather than demanding a copy that fails to build. No page carried
+/// one when the arm was written (round 3) or since; it exists so that the
+/// refusal is explicit if one appears.
+fn reaches_optics_through_std(body: &str) -> bool {
+    !names_the_crate_directly(body)
+        && body.contains("karpal_std")
+        && OPTIC_NAMES.iter().any(|n| has_word(body, n))
+}
+
 /// Is this runnable fence an *optics* example?
 ///
 /// It is one when it **names the crate literally**: `karpal_optics`, or
@@ -461,8 +495,7 @@ fn has_word(hay: &str, needle: &str) -> bool {
 /// diagram mis-fenced as `rust`, or a `karpal_core` example with "fold" in a
 /// comment is not an example, and is left to its own page.
 fn is_optics_example(body: &str) -> bool {
-    body.contains("karpal_optics")
-        || (body.contains("karpal_std") && OPTIC_NAMES.iter().any(|n| has_word(body, n)))
+    names_the_crate_directly(body) || reaches_optics_through_std(body)
 }
 
 /// Constructs through which a runnable fence can reach this crate **without
@@ -601,9 +634,100 @@ fn markdown_pages_under(dir: &std::path::Path) -> (Vec<std::path::PathBuf>, Vec<
     (pages, errors)
 }
 
+/// The directory of the crate this guard ships in, under the repository root.
+const CRATE_DIR: &str = "karpal-optics";
+
+/// Reader-facing Markdown beside the books: the workspace README, then every
+/// crate README one directory below the repository root, by directory name.
+///
+/// Walked only in a repository checkout -- told by the presence of a book
+/// root -- and never in a package, where the crate's parent directory belongs
+/// to whoever unpacked it (in a registry it holds thousands of unrelated
+/// crates). The crate's own README is not repeated here: [`GuardPaths::readme`]
+/// checks it in every layout. Only files that exist are listed, and a
+/// directory that cannot be listed is an error; the fence rule decides what
+/// on them is this guard's.
+///
+/// (Round 4: three optics examples on the workspace README compiled in no
+/// test at all -- correctly, by luck. The round-3 fix had replaced a list of
+/// pages with a walk of the two book roots and stopped there.)
+fn readme_pages_under(root: &std::path::Path) -> (Vec<std::path::PathBuf>, Vec<String>) {
+    if !BOOK_ROOTS.iter().any(|rel| root.join(rel).is_dir()) {
+        return (Vec::new(), Vec::new());
+    }
+    let mut pages = Vec::new();
+    let mut errors = Vec::new();
+    let own = root.join(CRATE_DIR).join("README.md");
+    let workspace = root.join("README.md");
+    if workspace.is_file() {
+        pages.push(workspace);
+    }
+    match std::fs::read_dir(root) {
+        Ok(entries) => {
+            let mut crate_readmes = Vec::new();
+            for entry in entries {
+                match entry {
+                    Ok(entry) if entry.path().is_dir() => {
+                        let readme = entry.path().join("README.md");
+                        if readme != own && readme.is_file() {
+                            crate_readmes.push(readme);
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(e) => errors.push(format!(
+                        "{}: an entry could not be read ({e}) -- not skipped over",
+                        root.display()
+                    )),
+                }
+            }
+            crate_readmes.sort();
+            pages.extend(crate_readmes);
+        }
+        Err(e) => errors.push(format!(
+            "{}: cannot be read ({e}) -- the READMEs beside the books cannot be discovered; \
+             an unreadable directory is a guard failure, not an empty one",
+            root.display()
+        )),
+    }
+    (pages, errors)
+}
+
+/// Read one discovered page and keep it if the guard has business with it.
+fn keep_page(
+    page: std::path::PathBuf,
+    pages: &mut Vec<std::path::PathBuf>,
+    unreadable: &mut Vec<String>,
+) {
+    if pages.contains(&page) {
+        return;
+    }
+    match read_book(&page) {
+        Ok(Some(md)) => {
+            let runnable = runnable(&md);
+            let inventories = runnable.iter().any(|f| is_optics_example(&f.body));
+            let hides = runnable.iter().any(|f| hides_the_crate(&f.body));
+            if inventories || hides {
+                pages.push(page);
+            }
+        }
+        // The walk has just listed it; if it is gone now, say so rather than
+        // conclude it was never there.
+        Ok(None) => unreadable.push(format!(
+            "{}: vanished between the walk and the read -- discovery does not \
+             assume a page is absent because it stopped existing",
+            page.display()
+        )),
+        Err(e) => unreadable.push(format!(
+            "{}: {e} -- discovery walked into a page it cannot read",
+            page.display()
+        )),
+    }
+}
+
 /// The optics pages under `root`: the known ones, present or not, plus every
-/// other page discovery finds, English tree first, each once -- and every
-/// place discovery could not read, which [`check`] reports as failures.
+/// other page discovery finds -- the two books, then the READMEs beside them
+/// -- English first, each once; and every place discovery could not read,
+/// which [`check`] reports as failures.
 ///
 /// A discovered page is kept when it carries an optics example, or when any
 /// runnable fence on it hides the crate's name ([`hides_the_crate`]): the
@@ -618,37 +742,22 @@ fn optic_pages_under(root: &std::path::Path) -> (Vec<std::path::PathBuf>, Vec<St
         let (found, mut errors) = markdown_pages_under(&root.join(rel));
         unreadable.append(&mut errors);
         for page in found {
-            if pages.contains(&page) {
-                continue;
-            }
-            match read_book(&page) {
-                Ok(Some(md)) => {
-                    let runnable = runnable(&md);
-                    let inventories = runnable.iter().any(|f| is_optics_example(&f.body));
-                    let hides = runnable.iter().any(|f| hides_the_crate(&f.body));
-                    if inventories || hides {
-                        pages.push(page);
-                    }
-                }
-                // The walk has just listed it; if it is gone now, say so rather
-                // than conclude it was never there.
-                Ok(None) => unreadable.push(format!(
-                    "{}: vanished between the walk and the read -- discovery does not \
-                     assume a page is absent because it stopped existing",
-                    page.display()
-                )),
-                Err(e) => unreadable.push(format!(
-                    "{}: {e} -- discovery walked into a page it cannot read",
-                    page.display()
-                )),
-            }
+            keep_page(page, &mut pages, &mut unreadable);
         }
+    }
+    let (readmes, mut errors) = readme_pages_under(root);
+    unreadable.append(&mut errors);
+    for page in readmes {
+        keep_page(page, &mut pages, &mut unreadable);
     }
     (pages, unreadable)
 }
 
 /// The paths the guard compares, so a test can point it at a fabricated tree.
 struct GuardPaths {
+    /// The directory the guard is rooted at: the repository for the real
+    /// checkout. Labels are relative to it.
+    root: std::path::PathBuf,
     /// [`PACKAGED_MARKER`], in the crate root.
     packaged: std::path::PathBuf,
     /// The doctest source rustdoc compiles; always present in the crate.
@@ -663,19 +772,40 @@ struct GuardPaths {
 }
 
 impl GuardPaths {
-    /// The real checkout: `book/` and `book-ja/` beside the crate directory.
+    /// The real checkout: the repository root, with the crate in a directory
+    /// of its own and the books beside it.
     fn repository() -> Self {
-        let crate_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let crate_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).to_path_buf();
         let root = crate_dir
             .parent()
-            .expect("the crate directory has a parent");
-        let (books, unreadable) = optic_pages_under(root);
+            .expect("the crate directory has a parent")
+            .to_path_buf();
+        let (books, unreadable) = optic_pages_under(&root);
         Self {
+            root,
             packaged: crate_dir.join(PACKAGED_MARKER),
             copy: crate_dir.join("book-examples.md"),
             readme: crate_dir.join("README.md"),
             books,
             unreadable,
+        }
+    }
+
+    /// What a failure message calls `path`.
+    ///
+    /// The crate's own README is `README.md`, as it has always been. The
+    /// workspace README is `README.md (workspace root)`, so the two are never
+    /// confused. Everything else is its path from the repository root.
+    fn label(&self, path: &std::path::Path) -> String {
+        if path == self.readme {
+            return "README.md".to_string();
+        }
+        match path.strip_prefix(&self.root) {
+            Ok(rel) if rel == std::path::Path::new("README.md") => {
+                "README.md (workspace root)".to_string()
+            }
+            Ok(rel) => rel.to_string_lossy().into_owned(),
+            Err(_) => book_label(path),
         }
     }
 }
@@ -810,15 +940,19 @@ fn check(paths: &GuardPaths) -> Result<Outcome, String> {
 
     // README first, then the books, English first -- the order the inventory has
     // always been built in.
-    let mut pages: Vec<(&std::path::Path, String)> = Vec::with_capacity(1 + present.len());
-    pages.push((paths.readme.as_path(), readme));
-    pages.extend(present);
+    let mut pages: Vec<(String, String)> = Vec::with_capacity(1 + present.len());
+    pages.push((paths.label(&paths.readme), readme));
+    pages.extend(
+        present
+            .iter()
+            .map(|(path, md)| (paths.label(path), md.clone())),
+    );
 
     // 0. No page reaches the crate without naming it. This is checked on every
     //    runnable fence, not only the inventoried ones -- a fence that hides
     //    the crate is by construction not inventoried. It does not depend on
     //    the books either: the README is checked in the packaged crate too.
-    for (path, md) in &pages {
+    for (label, md) in &pages {
         for f in runnable(md) {
             if let Some((needle, why)) = generated_code(&f.body) {
                 return Err(format!(
@@ -826,10 +960,30 @@ fn check(paths: &GuardPaths) -> Result<Outcome, String> {
                      by the crate's literal name (`karpal_optics`, or `karpal_std` with an \
                      optic name) and cannot see through generated code, so a book example \
                      must not reach the crate that way. Write the import out.",
-                    book_label(path),
+                    label,
                     describe(&f)
                 ));
             }
+        }
+    }
+
+    // 0b. Nor does a page reach the optics only through `karpal_std`. This
+    //     crate's doctests have no `karpal-std` dependency, so the copy could
+    //     not compile that form. Said here, where it can be acted on, rather
+    //     than left to an unresolved-crate error in `cargo test --doc`.
+    for (label, md) in &pages {
+        if let Some(f) = runnable(md)
+            .into_iter()
+            .find(|f| reaches_optics_through_std(&f.body))
+        {
+            return Err(format!(
+                "{label} {} reaches the optics only through `karpal_std`. This crate's \
+                 doctests have no `karpal-std` dependency, so the guard cannot compile that \
+                 form here: write the example against `karpal_optics` directly, or -- if the \
+                 books are to show the umbrella form -- make `karpal-std` a dev-dependency \
+                 of this crate and delete this refusal",
+                describe(&f)
+            ));
         }
     }
 
@@ -878,13 +1032,7 @@ fn check(paths: &GuardPaths) -> Result<Outcome, String> {
         notice: books_skipped.then_some(NO_BOOKS_SKIP),
         pages: pages
             .iter()
-            .map(|(path, md)| {
-                (
-                    book_label(path),
-                    fences(md).len(),
-                    optics_examples(md).len(),
-                )
-            })
+            .map(|(label, md)| (label.clone(), fences(md).len(), optics_examples(md).len()))
             .collect(),
         inventory: inv.len(),
         copy_fences: copy_fences.len(),
@@ -1199,8 +1347,8 @@ fn footnote_nested_rust_fence_is_selected() {
 /// the failure mode this test pins down.
 #[test]
 fn every_missing_copy_is_reported() {
-    let books: Vec<(&std::path::Path, String)> = vec![(
-        std::path::Path::new("/repo/book/src/reference/optics.md"),
+    let books: Vec<(String, String)> = vec![(
+        "book/src/reference/optics.md".to_string(),
         "```rust\nlet a = karpal_optics::Getter::<u8, u8>::new(|b: &u8| *b);\n```\n\n```rust\nlet b = karpal_optics::Review::<u8, u8>::new(|b| b);\n```\n".to_string(),
     )];
     let missing = uncopied(&books, &[]);
@@ -1292,15 +1440,25 @@ fn scratch_dir(tag: &str) -> std::path::PathBuf {
 
 /// `GuardPaths` rooted at `root`, with the README and the copy at its top and
 /// the book pages wherever discovery finds them.
-fn paths_under(root: &std::path::Path) -> GuardPaths {
-    let (books, unreadable) = optic_pages_under(root);
+/// `GuardPaths` for a fabricated repository: the crate in `karpal-optics/`
+/// under `repo_root`, the README and the copy there, the book pages and the
+/// READMEs beside them wherever discovery finds them.
+fn paths_under(repo_root: &std::path::Path) -> GuardPaths {
+    let crate_dir = repo_root.join(CRATE_DIR);
+    let (books, unreadable) = optic_pages_under(repo_root);
     GuardPaths {
-        packaged: root.join(PACKAGED_MARKER),
-        copy: root.join("book-examples.md"),
-        readme: root.join("README.md"),
+        root: repo_root.to_path_buf(),
+        packaged: crate_dir.join(PACKAGED_MARKER),
+        copy: crate_dir.join("book-examples.md"),
+        readme: crate_dir.join("README.md"),
         books,
         unreadable,
     }
+}
+
+/// A path under the fabricated crate directory.
+fn crate_file(rel: &str) -> String {
+    format!("{CRATE_DIR}/{rel}")
 }
 
 /// Write `rel` (creating parents) under `root`.
@@ -1352,18 +1510,18 @@ fn packaged_crate_skips_the_book_comparison() {
     // `cargo package` leaves this beside the normalised manifest in every crate.
     write_under(
         &root,
-        PACKAGED_MARKER,
+        &crate_file(PACKAGED_MARKER),
         "# the original manifest
 ",
     );
     write_under(
         &root,
-        "README.md",
+        &crate_file("README.md"),
         "```rust\nlet readme = karpal_optics::Lens::<u8, u8, u8, u8>::new(|b: &u8| *b, |_, b| b);\n```\n",
     );
     write_under(
         &root,
-        "book-examples.md",
+        &crate_file("book-examples.md"),
         "```rust\nlet readme = karpal_optics::Lens::<u8, u8, u8, u8>::new(|b: &u8| *b, |_, b| b);\n```\n\n```rust\nlet only_in_the_book = karpal_optics::Review::<u8, u8>::new(|b| b);\n```\n",
     );
 
@@ -1397,7 +1555,7 @@ fn packaged_crate_skips_the_book_comparison() {
     // from the copy still fails, naming it and its line.
     write_under(
         &root,
-        "README.md",
+        &crate_file("README.md"),
         "```rust\nlet readme = karpal_optics::Lens::<u8, u8, u8, u8>::new(|b: &u8| *b, |_, b| b);\n```\n\n```rust\nlet readme_again = karpal_optics::Getter::<u8, u8>::new(|b: &u8| *b);\n```\n",
     );
     let err = check(&paths_under(&root))
@@ -1420,12 +1578,12 @@ fn removed_books_do_not_skip_the_guard_without_the_packaged_marker() {
     let root = scratch_dir("books-removed");
     write_under(
         &root,
-        "README.md",
+        &crate_file("README.md"),
         "```rust\nlet readme = karpal_optics::Lens::<u8, u8, u8, u8>::new(|b: &u8| *b, |_, b| b);\n```\n",
     );
     write_under(
         &root,
-        "book-examples.md",
+        &crate_file("book-examples.md"),
         "```rust\nlet readme = karpal_optics::Lens::<u8, u8, u8, u8>::new(|b: &u8| *b, |_, b| b);\n```\n",
     );
 
@@ -1437,7 +1595,11 @@ fn removed_books_do_not_skip_the_guard_without_the_packaged_marker() {
     );
     assert!(err.contains("not a packaged crate"), "{err}");
 
-    write_under(&root, PACKAGED_MARKER, "# the original manifest\n");
+    write_under(
+        &root,
+        &crate_file(PACKAGED_MARKER),
+        "# the original manifest\n",
+    );
     let outcome = check(&paths_under(&root))
         .unwrap_or_else(|e| panic!("with the marker this is the packaged layout:\n{e}"));
     assert_eq!(outcome.notice, Some(NO_BOOKS_SKIP));
@@ -1452,12 +1614,12 @@ fn a_partially_missing_book_tree_fails_closed() {
     let root = scratch_dir("one-book-missing");
     write_under(
         &root,
-        "README.md",
+        &crate_file("README.md"),
         "```rust\nlet readme = karpal_optics::Lens::<u8, u8, u8, u8>::new(|b: &u8| *b, |_, b| b);\n```\n",
     );
     write_under(
         &root,
-        "book-examples.md",
+        &crate_file("book-examples.md"),
         "```rust\nlet readme = karpal_optics::Lens::<u8, u8, u8, u8>::new(|b: &u8| *b, |_, b| b);\n```\n",
     );
     let missing = "book-ja/src/examples/domain-model-optics.md";
@@ -1501,7 +1663,7 @@ fn a_new_optics_page_is_discovered_and_must_be_in_the_copy() {
     let root = scratch_dir("new-optics-page");
     write_under(
         &root,
-        "README.md",
+        &crate_file("README.md"),
         "```rust\nlet readme = karpal_optics::Lens::<u8, u8, u8, u8>::new(|b: &u8| *b, |_, b| b);\n```\n",
     );
     let mut copy = String::from(
@@ -1517,7 +1679,7 @@ fn a_new_optics_page_is_discovered_and_must_be_in_the_copy() {
     let new_page = "book/src/examples/new.md";
     let body = "use karpal_optics::SimpleLens;\nlet doubled: SimpleLens<u8, u8> = SimpleLens::new(|b: &u8| b * 2, |_, b| b / 2);\nassert_eq!(doubled.get(&3), 6);\n";
     write_under(&root, new_page, &format!("Prose.\n\n```rust\n{body}```\n"));
-    write_under(&root, "book-examples.md", &copy);
+    write_under(&root, &crate_file("book-examples.md"), &copy);
 
     let paths = paths_under(&root);
     assert!(
@@ -1530,7 +1692,7 @@ fn a_new_optics_page_is_discovered_and_must_be_in_the_copy() {
     assert!(err.contains("use karpal_optics::SimpleLens;"), "{err}");
 
     copy.push_str(&format!("\n```rust\n{body}```\n"));
-    write_under(&root, "book-examples.md", &copy);
+    write_under(&root, &crate_file("book-examples.md"), &copy);
     let outcome = check(&paths_under(&root)).unwrap_or_else(|e| panic!("copied, so in step:\n{e}"));
     assert_eq!(
         outcome.inventory, 2,
@@ -1583,11 +1745,19 @@ fn discovery_recognises_exactly_an_import_of_the_crate() {
 fn in_step_tree(tag: &str) -> std::path::PathBuf {
     let root = scratch_dir(tag);
     let body = "let readme = karpal_optics::Lens::<u8, u8, u8, u8>::new(|b: &u8| *b, |_, b| b);\n";
-    write_under(&root, "README.md", &format!("```rust\n{body}```\n"));
+    write_under(
+        &root,
+        &crate_file("README.md"),
+        &format!("```rust\n{body}```\n"),
+    );
     for rel in KNOWN_OPTICS_PAGES {
         write_under(&root, rel, &format!("```rust\n{body}```\n"));
     }
-    write_under(&root, "book-examples.md", &format!("```rust\n{body}```\n"));
+    write_under(
+        &root,
+        &crate_file("book-examples.md"),
+        &format!("```rust\n{body}```\n"),
+    );
     root
 }
 
@@ -1772,18 +1942,26 @@ fn code_that_reaches_the_crate_without_naming_it_is_refused() {
     }
 
     // ... and the README is covered in every layout, the packaged one included.
-    write_under(&root, "README.md", &format!("```rust\n{INCLUDE}```\n"));
-    write_under(&root, PACKAGED_MARKER, "# the original manifest\n");
+    write_under(
+        &root,
+        &crate_file("README.md"),
+        &format!("```rust\n{INCLUDE}```\n"),
+    );
+    write_under(
+        &root,
+        &crate_file(PACKAGED_MARKER),
+        "# the original manifest\n",
+    );
     let err = check(&paths_under(&root)).expect_err("the README is always guarded");
     assert!(err.contains("README.md line 1"), "{err}");
     assert!(err.contains("`include!`"), "{err}");
 
     // A `macro_rules!` example that assembles nothing is none of the guard's
     // business: three real book pages teach macros.
-    std::fs::remove_file(root.join(PACKAGED_MARKER)).expect("drop the marker");
+    std::fs::remove_file(root.join(crate_file(PACKAGED_MARKER))).expect("drop the marker");
     write_under(
         &root,
-        "README.md",
+        &crate_file("README.md"),
         "```rust\nlet readme = karpal_optics::Lens::<u8, u8, u8, u8>::new(|b: &u8| *b, |_, b| b);\n```\n",
     );
     write_under(
@@ -1820,7 +1998,7 @@ fn an_indented_code_block_in_the_copy_is_refused() {
     let root = in_step_tree("indented-copy");
     write_under(
         &root,
-        "book-examples.md",
+        &crate_file("book-examples.md"),
         "Intro.\n\n    let hidden = karpal_optics::Getter::<u8, u8>::new(|b: &u8| *b);\n",
     );
     let err = check(&paths_under(&root)).expect_err("an indented block is a hidden doctest");
@@ -1863,7 +2041,7 @@ fn a_new_japanese_optics_page_is_discovered_too() {
 fn the_regenerator_preserves_the_header() {
     let root = in_step_tree("regen-header");
     let current = "HAND-WRITTEN HEADER\n===============\n\nSome prose that must survive.\n\n<!-- example 1: README.md line 1 -->\n\n```rust\nlet readme = karpal_optics::Lens::<u8, u8, u8, u8>::new(|b: &u8| *b, |_, b| b);\n```\n";
-    write_under(&root, "book-examples.md", current);
+    write_under(&root, &crate_file("book-examples.md"), current);
     assert_eq!(
         render_copy(&paths_under(&root), current).expect("the copy is in step"),
         current,
@@ -1888,6 +2066,167 @@ fn the_regenerator_preserves_the_header() {
     );
 }
 
+/// (w) The READMEs beside the books are discovered too, in a checkout: the
+/// workspace README first, then every crate README, by directory name. Three
+/// optics examples on the real workspace README were compiled by nothing until
+/// this -- correctly, by luck.
+#[test]
+fn readmes_beside_the_books_are_discovered_and_must_be_in_the_copy() {
+    let root = in_step_tree("readmes-beside-the-books");
+    let other = "use karpal_optics::Prism;\nlet even = Prism::new(|n: i32| if n % 2 == 0 { Ok(n) } else { Err(n) }, |n| n);\nassert_eq!(even.preview(&4), Some(4));\n";
+    write_under(&root, "README.md", &format!("```rust\n{NEW_BODY}```\n"));
+    write_under(
+        &root,
+        "karpal-recursion/README.md",
+        &format!("Prose.\n\n```rust\n{other}```\n"),
+    );
+    // A crate README with nothing of this crate's in it is left alone.
+    write_under(
+        &root,
+        "karpal-topos/README.md",
+        "```rust\nuse karpal_topos::Presheaf;\nlet _ = Presheaf::<u8, u8>::empty();\n```\n",
+    );
+
+    let paths = paths_under(&root);
+    assert!(paths.unreadable.is_empty(), "{:?}", paths.unreadable);
+    let labels: Vec<String> = paths.books.iter().map(|p| paths.label(p)).collect();
+    assert!(
+        labels.contains(&"README.md (workspace root)".to_string()),
+        "{labels:?}"
+    );
+    assert!(
+        labels.contains(&"karpal-recursion/README.md".to_string()),
+        "{labels:?}"
+    );
+    assert!(
+        !labels.contains(&"karpal-topos/README.md".to_string()),
+        "{labels:?}"
+    );
+    // The crate's own README keeps its label, and is not listed twice.
+    assert_eq!(paths.label(&paths.readme), "README.md");
+    assert_eq!(
+        labels.iter().filter(|l| *l == "README.md").count(),
+        0,
+        "{labels:?}"
+    );
+
+    let err = check(&paths).expect_err("two optics examples are not in the copy");
+    assert!(err.contains("README.md (workspace root) line 1"), "{err}");
+    assert!(err.contains("karpal-recursion/README.md line 3"), "{err}");
+
+    let mut copy = std::fs::read_to_string(&paths.copy).expect("read the copy");
+    copy.push_str(&format!(
+        "\n```rust\n{NEW_BODY}```\n\n```rust\n{other}```\n"
+    ));
+    std::fs::write(&paths.copy, &copy).expect("write the copy");
+    let outcome = check(&paths).expect("copied, so in step");
+    assert_eq!(outcome.inventory, 3, "{outcome:?}");
+    // Guard order: the crate README, the known pages, then the discovered
+    // READMEs -- the workspace's before any crate's.
+    let position = |want: &str| {
+        outcome
+            .pages
+            .iter()
+            .position(|(label, _, _)| label == want)
+            .unwrap_or_else(|| panic!("{want} missing: {:?}", outcome.pages))
+    };
+    assert_eq!(outcome.pages[0].0, "README.md");
+    assert!(
+        position("README.md (workspace root)") < position("karpal-recursion/README.md"),
+        "{:?}",
+        outcome.pages
+    );
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// (w′) In a package nothing beside the crate is walked: there, the parent
+/// directory belongs to whoever unpacked the crate.
+#[test]
+fn in_a_package_nothing_beside_the_crate_is_walked() {
+    let root = scratch_dir("package-no-neighbours");
+    write_under(
+        &root,
+        &crate_file(PACKAGED_MARKER),
+        "# the original manifest\n",
+    );
+    write_under(
+        &root,
+        &crate_file("README.md"),
+        "```rust\nlet readme = karpal_optics::Lens::<u8, u8, u8, u8>::new(|b: &u8| *b, |_, b| b);\n```\n",
+    );
+    write_under(
+        &root,
+        &crate_file("book-examples.md"),
+        "```rust\nlet readme = karpal_optics::Lens::<u8, u8, u8, u8>::new(|b: &u8| *b, |_, b| b);\n```\n",
+    );
+    // Neighbours an unpacked package may have, carrying optics examples.
+    write_under(&root, "README.md", &format!("```rust\n{NEW_BODY}```\n"));
+    write_under(
+        &root,
+        "karpal-std/README.md",
+        &format!("```rust\n{NEW_BODY}```\n"),
+    );
+
+    let paths = paths_under(&root);
+    // The known pages are listed present-or-not by construction; what must
+    // not appear is anything *discovered* -- neither README is among them.
+    assert!(
+        paths
+            .books
+            .iter()
+            .all(|p| KNOWN_OPTICS_PAGES.iter().any(|rel| p == &root.join(rel))),
+        "a package discovers nothing beside the crate: {:?}",
+        paths.books
+    );
+    assert!(!paths.books.contains(&root.join("README.md")));
+    assert!(!paths.books.contains(&root.join("karpal-std/README.md")));
+    let outcome = check(&paths).expect("the packaged layout is a skip");
+    assert_eq!(outcome.notice, Some(NO_BOOKS_SKIP));
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// (x) The umbrella form is recognised, and refused with its reason: this
+/// crate's doctests have no `karpal-std` dependency and could not compile it.
+/// The path `karpal_std::karpal_optics` is not the crate's name and does not
+/// make a fence an optics example by itself.
+#[test]
+fn an_umbrella_form_optics_example_is_refused_with_the_reason() {
+    const UMBRELLA: &str = "use karpal_std::prelude::*;\nlet t = Traversal::<u8, u8, u8, u8>::new(|v: &u8| vec![*v], |v, k: &dyn Fn(u8) -> u8| k(v));\n";
+    const MODULES: &str = "use karpal_std::karpal_core;\nuse karpal_std::karpal_optics;\nuse karpal_std::karpal_profunctor;\n";
+
+    assert!(reaches_optics_through_std(UMBRELLA) && !names_the_crate_directly(UMBRELLA));
+    // Naming the crate directly outranks the umbrella, as the rule has always read.
+    assert!(names_the_crate_directly("use karpal_optics::Traversal;"));
+    assert!(!reaches_optics_through_std("use karpal_optics::Traversal;"));
+    // The umbrella crate's own module listing is not an optics example.
+    assert!(
+        !names_the_crate_directly(MODULES),
+        "`karpal_std::karpal_optics` is the umbrella's path"
+    );
+    assert!(!is_optics_example(MODULES));
+
+    let root = in_step_tree("umbrella-form");
+    write_under(
+        &root,
+        "book/src/examples/umbrella.md",
+        &format!("```rust\n{UMBRELLA}```\n"),
+    );
+    let paths = paths_under(&root);
+    assert!(
+        paths.books.iter().any(|p| p.ends_with("umbrella.md")),
+        "{:?}",
+        paths.books
+    );
+    let err = check(&paths).expect_err("the umbrella form cannot be compiled by this crate");
+    assert!(err.contains("examples/umbrella.md line 1"), "{err}");
+    assert!(err.contains("only through `karpal_std`"), "{err}");
+    assert!(err.contains("no `karpal-std` dependency"), "{err}");
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// The text `book-examples.md` should have: the hand-written header it already
 /// carries, then one fenced block per distinct runnable example -- README
 /// first, then the pages in guard order.
@@ -1905,14 +2244,14 @@ fn render_copy(paths: &GuardPaths, current: &str) -> Result<String, String> {
                 .to_string(),
         );
     }
-    let mut pages: Vec<(&std::path::Path, String)> = Vec::new();
+    let mut pages: Vec<(String, String)> = Vec::new();
     let readme = read_book(&paths.readme)
         .map_err(|e| format!("cannot read {}: {e}", paths.readme.display()))?
         .ok_or_else(|| format!("{} is missing", paths.readme.display()))?;
-    pages.push((paths.readme.as_path(), readme));
+    pages.push((paths.label(&paths.readme), readme));
     for path in &paths.books {
         match read_book(path) {
-            Ok(Some(md)) => pages.push((path.as_path(), md)),
+            Ok(Some(md)) => pages.push((paths.label(path), md)),
             Ok(None) => {}
             Err(e) => return Err(unreadable(path, e)),
         }
