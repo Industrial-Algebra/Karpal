@@ -3248,16 +3248,24 @@ fn dependencies_do_not_reexport_this_crate() {
          `REFUSED_TOKENS` deliberately (after checking the crate), or replace the dependency",
         unnamed.join(", ")
     );
+    // The count and the names in the next line are one list: the crate
+    // under test is not one of its own dependencies. (The line used to print
+    // `len() - 1`, a leftover from a reading that counted the crate itself:
+    // "1 workspace crates (karpal-core, karpal-profunctor)".)
+    let checked: Vec<String> = crate_names(&closure)
+        .into_iter()
+        .filter(|n| n.as_str() != "karpal-optics")
+        .collect();
+    assert_eq!(
+        closure.workspace.len(),
+        checked.len(),
+        "the crate under test is not among its dependencies"
+    );
     println!(
         "checked: {} workspace crates ({}), {} source files: none a proc-macro crate, none \
          mentioning this crate",
-        closure.workspace.len() - 1,
-        crate_names(&closure)
-            .iter()
-            .filter(|n| n.as_str() != "karpal-optics")
-            .cloned()
-            .collect::<Vec<_>>()
-            .join(", "),
+        checked.len(),
+        checked.join(", "),
         sources.len()
     );
     println!(
