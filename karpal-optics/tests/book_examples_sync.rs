@@ -431,19 +431,24 @@ const CHECKOUT_MANIFEST: &str = "[package]\nname = \"karpal-optics\"\nversion.wo
 /// Does the manifest at `path` look packaged -- no workspace-inheritance key
 /// left? `Err` when it cannot be read.
 fn manifest_is_normalised(path: &std::path::Path) -> Result<bool, String> {
-    std::fs::read_to_string(path)
-        .map(|m| !inherits_from_a_workspace(&m))
-        .map_err(|e| format!("{} cannot be read ({e})", path.display()))
+    let m = std::fs::read_to_string(path)
+        .map_err(|e| format!("{} cannot be read ({e})", path.display()))?;
+    inherits_from_a_workspace(&m)
+        .map(|inherits| !inherits)
+        .map_err(|e| format!("{} cannot be read as TOML text: {e}", path.display()))
 }
 
 /// A TOML document with every string and comment blanked, so that a key can
 /// be told from a *value*. Basic and literal strings, single-line and
-/// multi-line; `#` comments to the end of their line.
+/// multi-line; `#` comments to the end of their line. Line breaks are kept,
+/// so a string that spans lines cannot hand its interior to a line reader.
+/// `Err` on a string that is never closed: nothing after it can be read, and
+/// unreadable is not blank.
 ///
 /// (Round 6, R6-3: the packaged-manifest test was a substring search for
 /// `.workspace`, and a genuine package whose *description* said
 /// `.workspace` was refused as "not a package".)
-fn without_strings_and_comments(text: &str) -> String {
+fn without_strings_and_comments(text: &str) -> Result<String, String> {
     let bytes = text.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
@@ -457,33 +462,57 @@ fn without_strings_and_comments(text: &str) -> String {
             let triple: &[u8] = if b == b'"' { b"\"\"\"" } else { b"'''" };
             let multiline = bytes[i..].starts_with(triple);
             let mut j = i + if multiline { 3 } else { 1 };
+            let mut closed = false;
+            // The string's one space stands where the string opens; the
+            // lines it spans stay as empty lines after it.
+            out.push(b' ');
             while j < bytes.len() {
                 if bytes[j] == b && (!multiline || bytes[j..].starts_with(triple)) {
                     j += if multiline { 3 } else { 1 };
+                    closed = true;
                     break;
                 }
-                // A backslash escapes the next character in a basic string.
-                if b == b'"' && bytes[j] == b'\\' {
+                // A newline inside a single-line string is not TOML: the
+                // string was never closed. A multi-line string's newlines are
+                // kept, so the lines after it stay where they were.
+                if bytes[j] == b'\n' {
+                    if !multiline {
+                        break;
+                    }
+                    out.push(b'\n');
+                    j += 1;
+                } else if b == b'"' && bytes[j] == b'\\' {
+                    // A backslash escapes the next character in a basic
+                    // string. A line-ending backslash swallows its newline;
+                    // the line break is kept anyway.
+                    if bytes.get(j + 1) == Some(&b'\n') {
+                        out.push(b'\n');
+                    }
                     j += 2;
                 } else {
                     j += 1;
                 }
             }
-            out.push(b' ');
+            if !closed {
+                return Err(format!(
+                    "a string opened at byte {i} is never closed, so nothing after it can be read"
+                ));
+            }
             i = j;
         } else {
             out.push(b);
             i += 1;
         }
     }
-    String::from_utf8(out).expect("bytes copied from a &str")
+    String::from_utf8(out).map_err(|e| e.to_string())
 }
 
 /// Does a manifest still carry a key that inherits from the workspace --
 /// `name.workspace = …` or `{ workspace = true }`? `cargo package` resolves
-/// every such key, and writes values out in full.
-fn inherits_from_a_workspace(manifest: &str) -> bool {
-    let text = without_strings_and_comments(manifest);
+/// every such key, and writes values out in full. `Err` when the text cannot
+/// be walked to its end.
+fn inherits_from_a_workspace(manifest: &str) -> Result<bool, String> {
+    let text = without_strings_and_comments(manifest)?;
     let mut from = 0;
     while let Some(i) = text[from..].find("workspace") {
         let at = from + i;
@@ -491,10 +520,10 @@ fn inherits_from_a_workspace(manifest: &str) -> bool {
         from = end;
         if stands_alone(&text, at, "workspace") && text[skip_trivia(&text, end)..].starts_with('=')
         {
-            return true;
+            return Ok(true);
         }
     }
-    false
+    Ok(false)
 }
 
 /// Make the fabricated crate in `crate_rel` a package, as `cargo package`
@@ -1099,7 +1128,8 @@ struct GuardPaths {
     /// The crate's `Cargo.toml`, read to decide whether this is a package.
     manifest: std::path::PathBuf,
     /// **A package is two facts**: the marker is there, *and* the manifest
-    /// beside it is one `cargo package` wrote -- no `.workspace` key left. A
+    /// beside it is one `cargo package` wrote -- no key left that inherits from
+    /// the workspace. A
     /// stray marker in a checkout, where the manifest still says
     /// `karpal-core.workspace = true`, is not a package ([`check`] refuses
     /// it). The marker alone used to turn the books off.
@@ -1238,8 +1268,9 @@ fn check(paths: &GuardPaths) -> Result<Outcome, String> {
     if paths.packaged.exists() && !paths.is_package {
         let why = match manifest_is_normalised(&paths.manifest) {
             Ok(false) => format!(
-                "{} still carries workspace keys (`.workspace`), and `cargo package` \
-                 resolves every one of them away",
+                "{} still carries keys that inherit from the workspace (`name.workspace = …`, \
+                 or `workspace = true` in an inline table), and `cargo package` resolves \
+                 every one of them away",
                 paths.manifest.display()
             ),
             Err(e) => e,
@@ -2002,7 +2033,10 @@ fn removed_books_do_not_skip_the_guard_without_the_packaged_marker() {
     let err = check(&paths_under(&root))
         .expect_err("a stray marker beside a checkout manifest is refused");
     assert!(err.contains("must never turn off the books"), "{err}");
-    assert!(err.contains("still carries workspace keys"), "{err}");
+    assert!(
+        err.contains("still carries keys that inherit from the workspace"),
+        "{err}"
+    );
 
     write_under(&root, &crate_file("Cargo.toml"), PACKAGED_MANIFEST);
     let outcome = check(&paths_under(&root))
@@ -2727,6 +2761,76 @@ fn a_stray_marker_in_a_checkout_does_not_turn_the_books_off() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// A string the blanker cannot close is not blank, and a manifest that has
+/// one cannot be walked: nothing after it is read, a real inheritance key
+/// included. Both answers are `Err` -- for a manifest that would have been
+/// judged a package's and for one that would not.
+#[test]
+fn a_string_that_never_closes_fails_the_reading_of_the_manifest() {
+    for text in [
+        "description = \"open\nkarpal-core.workspace = true\n",
+        // Later quotes would close it, and hide the key in between.
+        "description = \"open\nkarpal-core.workspace = true\ntitle = \"x\"\n",
+        "description = \"\"\"open\nkarpal-core.workspace = true\n",
+        "description = \"\"\"open\n\"\"\"\nkarpal-core = { workspace = true }\nd = \"open\n",
+    ] {
+        assert!(without_strings_and_comments(text).is_err(), "{text:?}");
+        assert!(inherits_from_a_workspace(text).is_err(), "{text:?}");
+    }
+    // With later quotes in the file, the string reported unclosed is the
+    // first one -- the one on the line that has a newline in it -- not
+    // whichever one a looser reading would leave open at the end.
+    let err = without_strings_and_comments(
+        "description = \"open\nkarpal-core.workspace = true\ntitle = \"x\"\n",
+    )
+    .expect_err("a newline ends a single-line string");
+    assert!(err.contains("opened at byte 14 is never closed"), "{err}");
+    // A closed multi-line string keeps its line breaks: its interior stays on
+    // its own lines, which no line reader is given.
+    let kept = without_strings_and_comments("a = \"\"\"x\nworkspace = true\n\"\"\"\nb = 1\n")
+        .expect("the string closes");
+    assert_eq!(kept, "a =  \n\n\nb = 1\n");
+    // A line-ending backslash swallows its newline in TOML; the line break
+    // is kept for the reader all the same.
+    let kept =
+        without_strings_and_comments("a = \"\"\"x\\\ny\"\"\"\nb = 1\n").expect("the string closes");
+    assert_eq!(kept, "a =  \n\nb = 1\n");
+    assert!(
+        !inherits_from_a_workspace("a = \"\"\"x\nworkspace = true\n\"\"\"\nb = 1\n")
+            .expect("the string closes")
+    );
+}
+
+/// (w⁗′) A manifest that cannot be walked to its end is not evidence of a
+/// package. With the marker beside it the refusal is the stray-marker one,
+/// naming why -- whether what follows the unclosed string is a checkout's
+/// manifest or a package's.
+#[test]
+fn a_manifest_that_cannot_be_walked_is_not_evidence_of_a_package() {
+    let root = in_step_tree("unwalkable-manifest");
+    write_under(
+        &root,
+        &crate_file(PACKAGED_MARKER),
+        "# the original manifest\n",
+    );
+    for rest in [CHECKOUT_MANIFEST, PACKAGED_MANIFEST] {
+        write_under(
+            &root,
+            &crate_file("Cargo.toml"),
+            &format!("description = \"open\n{rest}"),
+        );
+        let paths = paths_under(&root);
+        assert!(paths.packaged.exists() && !paths.is_package);
+        let err = check(&paths).expect_err("a manifest that cannot be walked is not a package's");
+        assert!(
+            err.contains("never closed") && err.contains("must never turn off the books"),
+            "{err}"
+        );
+        assert!(!err.contains("skip: no books"), "{err}");
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// (w″) A package unpacked inside a checkout sits beside that checkout's
 /// ten known pages. They are not its: nothing beside the crate is read, so
 /// the guard is the same skip as alone. (Round 5 refused this as "a marker
@@ -2867,9 +2971,10 @@ e = "f\"#g" # h
 f = 1
 "##;
     assert_eq!(
-        without_strings_and_comments(doc),
-        // Strings become one space each; comments go entirely.
-        "a =   \nb =  \nc =  \nd =  \ne =   \nf = 1\n"
+        without_strings_and_comments(doc).expect("the document closes every string"),
+        // Strings become one space each, their line breaks kept; comments
+        // go entirely.
+        "a =   \nb =  \nc =  \n\nd =  \ne =   \nf = 1\n"
     );
 
     // Keys inherit; values and comments do not.
@@ -2877,18 +2982,21 @@ f = 1
         "{PACKAGED_MANIFEST}description = \"A .workspace value: optics\"\nrepository = \
          \"https://x/y.workspace.git\"\n"
     );
-    assert!(!inherits_from_a_workspace(&packaged));
-    assert!(!inherits_from_a_workspace(&format!(
-        "{packaged}# karpal-core.workspace = true\n"
-    )));
-    assert!(!inherits_from_a_workspace(
-        "description = \"\"\"\nversion.workspace = true\n\"\"\"\n"
-    ));
-    assert!(inherits_from_a_workspace(CHECKOUT_MANIFEST));
-    assert!(inherits_from_a_workspace(
-        "karpal-core = { workspace = true }"
-    ));
-    assert!(inherits_from_a_workspace("version.workspace=true"));
+    assert!(!inherits_from_a_workspace(&packaged).expect("closes every string"));
+    assert!(
+        !inherits_from_a_workspace(&format!("{packaged}# karpal-core.workspace = true\n"))
+            .expect("closes every string")
+    );
+    assert!(
+        !inherits_from_a_workspace("description = \"\"\"\nversion.workspace = true\n\"\"\"\n")
+            .expect("closes every string")
+    );
+    assert!(inherits_from_a_workspace(CHECKOUT_MANIFEST).expect("closes every string"));
+    assert!(
+        inherits_from_a_workspace("karpal-core = { workspace = true }")
+            .expect("closes every string")
+    );
+    assert!(inherits_from_a_workspace("version.workspace=true").expect("closes every string"));
 
     // And through the real question: both files are read from disk.
     let root = scratch_dir("workspace-in-a-value");
@@ -3153,18 +3261,36 @@ fn dependency_closure(
     /// under a `[target.'…'.…]` prefix; a table form (`[dependencies.NAME]`)
     /// is one entry.
     fn dependencies(dir: &Path, manifest: &str) -> Result<Vec<DeclaredDependency>, String> {
+        // Blanked once, whole: a string spanning lines would otherwise hand
+        // its interior to the line reader below, one line at a time.
+        let blanked = without_strings_and_comments(manifest)
+            .map_err(|e| format!("{} cannot be read as TOML text: {e}", dir.display()))?;
         let mut section = String::new();
-        let mut out = Vec::new();
-        for raw in manifest.lines() {
-            let raw = raw.trim();
-            let line = without_strings_and_comments(raw);
-            let line = line.trim();
+        let mut out = Vec::new(); // Keys from the blanked line, values from the raw one beside it: the
+        // blanker keeps line breaks, so the two walk together.
+        for (raw, blank) in manifest.lines().zip(blanked.as_str().lines()) {
+            let line = blank.trim();
             if line.is_empty() {
                 continue;
             }
             if line.starts_with('[') {
                 let header = line.trim_matches(|c| c == '[' || c == ']').to_string();
+                // `[workspace…]` is the inheritance table of a workspace root,
+                // not a dependency of whichever crate's manifest carries it.
+                if header == "workspace" || header.starts_with("workspace.") {
+                    section = String::new();
+                    continue;
+                }
                 let inner = header.rsplit('.').next().unwrap_or("");
+                // A per-dependency table (`[dependencies.NAME]`) is read
+                // with its own body below, not as a section.
+                if ["dependencies.", "dev-dependencies.", "build-dependencies."]
+                    .iter()
+                    .any(|prefix| header.starts_with(prefix))
+                {
+                    section = String::new();
+                    continue;
+                }
                 section = match inner {
                     "dependencies" | "dev-dependencies" | "build-dependencies" => inner.to_string(),
                     _ if header.contains("dependencies") => {
@@ -3188,29 +3314,98 @@ fn dependency_closure(
                 ));
             };
             let name = name.trim().trim_end_matches(".workspace").to_string();
-            let path = raw
-                .split("path =")
-                .nth(1)
-                .and_then(|rest| rest.split('"').nth(1))
-                .map(|rel| dir.join(rel));
-            let package = if raw.contains("package =") {
-                raw.split("package =")
+            // A value is whatever the raw line puts in double quotes after
+            // the key. A key that is there and cannot be read that way is not
+            // skipped -- it is refused -- and so is an empty name, which
+            // would otherwise stand for the workspace root itself.
+            let quoted = |key: &str| {
+                raw.split(key)
                     .nth(1)
                     .and_then(|rest| rest.split('"').nth(1))
-                    .unwrap_or("")
+            };
+            let unreadable = |what: &str| {
+                format!(
+                    "{}: `{name}` names its {what} in a form this parser does not read: {raw} -- \
+                     extend the parser; do not let it guess",
+                    dir.display()
+                )
+            };
+            let path = if line.contains("path =") {
+                Some(dir.join(quoted("path =").ok_or_else(|| unreadable("path"))?))
             } else {
-                name.as_str()
-            }
-            .to_string();
+                None
+            };
+            let package: String = if line.contains("package =") {
+                quoted("package =")
+                    .filter(|package| !package.is_empty())
+                    .ok_or_else(|| unreadable("package"))?
+                    .to_string()
+            } else {
+                name.clone()
+            };
             out.push((section.clone(), name, package, path));
         }
-        // `[dependencies.NAME]` tables, read from the raw text: their names
-        // may be quoted.
-        for raw in manifest.lines().map(str::trim) {
-            if let Some(name) = raw.strip_prefix("[dependencies.") {
-                let name = name.trim_end_matches(']').trim_matches('"').to_string();
-                out.push(("dependencies".into(), name.clone(), name, None));
+        // `[dependencies.NAME]` tables: the header from the blanked text, so
+        // that one inside a string is not a table; the name from the raw one,
+        // since it may be quoted. The table's body lines carry its keys.
+        let mut table: Option<(String, Option<std::path::PathBuf>, Option<String>)> = None;
+        for (raw, blank) in manifest.lines().zip(blanked.as_str().lines()) {
+            let line = blank.trim();
+            if line.starts_with('[') {
+                if let Some((name, path, package)) = table.take() {
+                    out.push((
+                        "dependencies".into(),
+                        name.clone(),
+                        package.unwrap_or(name),
+                        path,
+                    ));
+                }
+                if line.starts_with("[dependencies.") && line.ends_with(']') {
+                    let name = raw
+                        .trim()
+                        .trim_start_matches("[dependencies.")
+                        .trim_end_matches(']')
+                        .trim_matches('"')
+                        .to_string();
+                    table = Some((name, None, None));
+                }
+                continue;
             }
+            let Some((_, path, package)) = table.as_mut() else {
+                continue;
+            };
+            let quoted = |key: &str| {
+                raw.split(key)
+                    .nth(1)
+                    .and_then(|rest| rest.split('"').nth(1))
+            };
+            if line.contains("path =") {
+                *path = Some(dir.join(quoted("path =").ok_or_else(|| {
+                    format!(
+                        "{}: a dependency table names its path in a form this parser does not \
+                         read: {raw} -- extend the parser; do not let it guess",
+                        dir.display()
+                    )
+                })?));
+            }
+            if line.contains("package =") {
+                *package = Some(quoted("package =").ok_or_else(|| {
+                    format!(
+                        "{}: a dependency table names its package in a form this parser does \
+                         not read: {raw} -- extend the parser; do not let it guess",
+                        dir.display()
+                    )
+                })?
+                .to_string());
+            }
+        }
+        if let Some((name, path, package)) = table.take() {
+            out.push((
+                "dependencies".into(),
+                name.clone(),
+                package.unwrap_or(name),
+                path,
+            ));
         }
         Ok(out)
     }
@@ -3461,6 +3656,149 @@ fn the_dependency_walk_refuses_what_it_cannot_check() {
     let closure = dependency_closure(&root.join(CRATE_DIR), &root).expect("listed, then judged");
     let unnamed = unnamed_registry_dev_dependencies(&closure);
     assert_eq!(unnamed, vec!["rstest (= rstest)".to_string()]);
+
+    // A dependency whose package name is empty. (Round 7's own finding: the
+    // empty name joined to the root *was* the root, and the walk then read
+    // the workspace manifest as a crate's.)
+    let root = tree(
+        &mut roots,
+        "dep-closure-empty-package",
+        &CRATE.replace(
+            "[dev-dependencies]",
+            "renamed = { package = \"\" }\n\n[dev-dependencies]",
+        ),
+        DEP,
+        "pub fn f() {}\n",
+    );
+    let err = dependency_closure(&root.join(CRATE_DIR), &root).expect_err("an empty package name");
+    assert!(
+        err.contains("`renamed` names its package in a form this parser does not read"),
+        "{err}"
+    );
+
+    // A path this parser cannot read: single quotes.
+    let root = tree(
+        &mut roots,
+        "dep-closure-single-quoted-path",
+        "[package]\nname = \"karpal-optics\"\n\n[dependencies]\nkarpal-core = { path = '../karpal-core' }\n",
+        DEP,
+        "pub fn f() {}\n",
+    );
+    let err = dependency_closure(&root.join(CRATE_DIR), &root).expect_err("an unreadable path");
+    assert!(
+        err.contains("`karpal-core` names its path in a form this parser does not read"),
+        "{err}"
+    );
+
+    // A workspace crate that is itself a workspace root: `[workspace.dependencies]`
+    // is its inheritance table, not what it depends on.
+    let root = tree(
+        &mut roots,
+        "dep-closure-workspace-table",
+        CRATE,
+        &format!("{DEP}\n[workspace.dependencies]\nproptest = \"1\"\n"),
+        "pub fn f() {}\n",
+    );
+    let closure = dependency_closure(&root.join(CRATE_DIR), &root)
+        .expect("an inheritance table is not a dependency");
+    assert_eq!(crate_names(&closure), vec!["karpal-core"], "{closure:?}");
+    assert_eq!(
+        closure.registry,
+        vec![("proptest".to_string(), "proptest".to_string())]
+    );
+
+    // A dependency named by a quoted table header, under a name that is not
+    // its directory: the body's `path =` says where it is.
+    let root = tree(
+        &mut roots,
+        "dep-closure-quoted-table",
+        "[package]\nname = \"karpal-optics\"\n\n[dependencies.\"core-alias\"]\npath = \"../karpal-core\"\n\n[dev-dependencies]\nproptest.workspace = true\n",
+        DEP,
+        "pub fn f() {}\n",
+    );
+    let closure = dependency_closure(&root.join(CRATE_DIR), &root).expect("a quoted table header");
+    assert_eq!(crate_names(&closure), vec!["karpal-core"], "{closure:?}");
+
+    // The same by `package =` in the table's body, and inline with another
+    // name in front of the path.
+    for (tag, lines) in [
+        (
+            "dep-closure-table-package",
+            "[dependencies.core-alias]\npackage = \"karpal-core\"\n\n[dev-dependencies]\nproptest.workspace = true\n",
+        ),
+        (
+            "dep-closure-inline-alias",
+            "[dependencies]\ncore-alias = { package = \"karpal-core\", path = \"../karpal-core\" }\n\n[dev-dependencies]\nproptest.workspace = true\n",
+        ),
+        // A dependency table that ends the manifest has no next header to
+        // close it.
+        (
+            "dep-closure-table-package-last",
+            "[dev-dependencies]\nproptest.workspace = true\n\n[dependencies.core-alias]\npackage = \"karpal-core\"\n",
+        ),
+    ] {
+        let root = tree(
+            &mut roots,
+            tag,
+            &format!("[package]\nname = \"karpal-optics\"\n\n{lines}\n"),
+            DEP,
+            "pub fn f() {}\n",
+        );
+        let closure =
+            dependency_closure(&root.join(CRATE_DIR), &root).expect("an aliased dependency");
+        assert_eq!(crate_names(&closure), vec!["karpal-core"], "{closure:?}");
+        assert_eq!(
+            closure.registry,
+            vec![("proptest".to_string(), "proptest".to_string())]
+        );
+    }
+
+    // A comment is not a key. `path =` inside one is not read -- neither a
+    // value-less one after a real path, nor a quoted one on a dependency
+    // that has none; a commented-out dependency line is not a dependency; a
+    // `package =` in a comment does not rename.
+    for (tag, from, to) in [
+        (
+            "dep-closure-comment-valueless",
+            "karpal-core = { path = \"../karpal-core\" }",
+            "karpal-core = { path = \"../karpal-core\" } # path = elsewhere, unquoted",
+        ),
+        (
+            "dep-closure-comment-quoted",
+            "karpal-core = { path = \"../karpal-core\" }",
+            "karpal-core.workspace = true # path = \"../elsewhere\"",
+        ),
+        (
+            "dep-closure-commented-dependency",
+            "karpal-core = { path = \"../karpal-core\" }",
+            "karpal-core = { path = \"../karpal-core\" }\n# serde = \"1\"",
+        ),
+        (
+            "dep-closure-commented-package",
+            "proptest.workspace = true",
+            "proptest.workspace = true # package = \"serde\"",
+        ),
+    ] {
+        let root = tree(
+            &mut roots,
+            tag,
+            &CRATE.replace(from, to),
+            DEP,
+            "pub fn f() {}\n",
+        );
+        let closure =
+            dependency_closure(&root.join(CRATE_DIR), &root).expect("a comment is not a key");
+        assert_eq!(
+            crate_names(&closure),
+            vec!["karpal-core"],
+            "{tag}: {closure:?}"
+        );
+        assert_eq!(
+            closure.registry,
+            vec![("proptest".to_string(), "proptest".to_string())],
+            "{tag}"
+        );
+    }
 
     for root in roots {
         let _ = std::fs::remove_dir_all(root);
