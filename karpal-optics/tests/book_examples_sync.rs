@@ -3278,7 +3278,7 @@ fn dependency_closure(
                 // `[workspace…]` is the inheritance table of a workspace root,
                 // not a dependency of whichever crate's manifest carries it.
                 if header == "workspace" || header.starts_with("workspace.") {
-                    section = String::new();
+                    section.clear();
                     continue;
                 }
                 let inner = header.rsplit('.').next().unwrap_or("");
@@ -3288,7 +3288,7 @@ fn dependency_closure(
                     .iter()
                     .any(|prefix| header.starts_with(prefix))
                 {
-                    section = String::new();
+                    section.clear();
                     continue;
                 }
                 section = match inner {
