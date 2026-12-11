@@ -455,6 +455,21 @@ mod tests {
             assert_eq!(left, 95);
             assert_eq!(right, 77);
             assert_ne!(left, right);
+
+            // The same arithmetic at the corners (round 5, R5-4), through the
+            // setter itself: with checked `+`, `-` and `*` instead of
+            // wrapping, the first case panics -- so "total on `i32`" is
+            // measured, not assumed.
+            for (s, f, want) in [
+                (i32::MAX, 0, -2_147_483_647),
+                (i32::MIN, i32::MAX, 2_147_483_646),
+                (i32::MAX, i32::MIN, -2_147_483_647),
+                (i32::MIN, 1, -2_147_483_646),
+                (0, i32::MAX, -2),
+                (i32::MAX, -2_147_483_647, -2_147_483_645),
+            ] {
+                assert_eq!(dodgy.over(s, move |_| f), want, "s = {s}, f(s) = {f}");
+            }
         }
     }
 }

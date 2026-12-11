@@ -8,10 +8,12 @@
 //! ([`is_optics_example`]). That is a convention the books follow, not a
 //! theorem about what compiles. Code *can* reach the crate without the
 //! literal -- by assembling the identifier inside a macro, or by importing it
-//! from another file -- and no substring rule sees through that. So the books
-//! must not, and the constructs through which it can be done on this
-//! toolchain are refused outright wherever the walk finds them
-//! ([`UNSUPPORTED_IN_EXAMPLES`]).
+//! from another file. So the books must not, and the **tokens** through which
+//! it can be done are refused wherever the walk finds them
+//! ([`REFUSED_TOKENS`]): a macro metavariable that assembles or invokes,
+//! file inclusion, a module's path attribute. Tokens cannot be split by
+//! whitespace or comments, so no spelling escapes; (round 5, R5-1: the
+//! previous substring `include!` was walked past by `include /* … */ !(…)`).
 //!
 //! The guard **finds the pages by walking `book/src` and `book-ja/src`** --
 //! ten carry optics examples today ([`KNOWN_OPTICS_PAGES`]: the optics
@@ -37,6 +39,13 @@
 //! reaches the optics only through `karpal_std`
 //! ([`reaches_optics_through_std`]). This crate has no `karpal-std`
 //! dependency, so its doctests cannot compile that form.
+//!
+//! **The package marker is read first and decides everything.** With
+//! [`PACKAGED_MARKER`] beside the crate, nothing beside it is looked at: a
+//! package's parent directory belongs to whoever unpacked it. Without it this
+//! is a checkout, and the books and READMEs are discovered. (Round 5, R5-3:
+//! discovery used to switch on "a book root exists beside me", so a package
+//! unpacked next to an empty `book/src/` failed claiming ten missing pages.)
 //!
 //! `cargo test --doc -p karpal-optics` can only compile code that lives inside
 //! the crate, so every example is copied verbatim into
@@ -489,7 +498,7 @@ fn reaches_optics_through_std(body: &str) -> bool {
 /// `karpal_std` together with an optic name. This is the convention the books
 /// follow, and it is what lets a fence compile standalone against this crate,
 /// which is what the copy does with it. It is *not* a characterisation of
-/// every fence that could compile: see [`UNSUPPORTED_IN_EXAMPLES`] for the
+/// every fence that could compile: see [`REFUSED_TOKENS`] for the tokens
 /// routes that do not name the crate, which the books therefore may not use.
 /// A fragment that merely sketches `pub struct Lens<…> { … }`, an ASCII
 /// diagram mis-fenced as `rust`, or a `karpal_core` example with "fold" in a
@@ -498,66 +507,164 @@ fn is_optics_example(body: &str) -> bool {
     names_the_crate_directly(body) || reaches_optics_through_std(body)
 }
 
-/// Constructs through which a runnable fence can reach this crate **without
-/// naming it**. Each was verified to compile as a doctest of this crate
-/// (round 4, R4-1, and the probes that followed it):
+/// The tokens through which a runnable fence can produce an item its own
+/// text does not contain -- and so reach this crate without naming it.
 ///
-/// - `${` -- a `macro_rules!` metavariable expression, `use ${concat($a,
-///   $b)}::SimpleLens;`, assembles the identifier at expansion (a nightly
-///   feature, and the project's toolchain is a nightly);
-/// - `#[path` -- an out-of-line module, `#[path = "…"] mod hidden;`, carries a
-///   `pub use karpal_optics::Lens;` in from another file;
-/// - `include!` -- file inclusion does the same, in a fence that brings its
-///   own `fn main`.
+/// Each is one token, or a short token sequence that only *trivia* (whitespace
+/// and comments) can come between. Trivia cannot split a token, so no
+/// spelling of these escapes by inserting either. (Round 4 refused three
+/// substrings -- `${`, `#[path`, `include!`. Round 5, R5-1, walked past
+/// `include!` with `include /* … */ !(…)`, and the probes that followed
+/// compiled `$ { concat(a, b) }`, a macro whose *name* is a metavariable
+/// (`$m!(…)` called with `include`), and `#[cfg_attr(all(), path = "…")]`,
+/// which contains no `#[path` at all. Every entry below was compiled as a
+/// doctest of this crate before being written down.)
 ///
-/// [`is_optics_example`] cannot see through any of them, so the guard refuses
-/// them wherever the walk finds them rather than staying quiet. **This list is
-/// not a proof that no other route exists**: it is the routes known to compile
-/// on this toolchain with the dependencies a doctest has. A fence that uses
-/// this crate without naming it is a defect against this guard -- add the
-/// route here, and its case to
-/// `code_that_reaches_the_crate_without_naming_it_is_refused`.
+/// - **`$ {`** -- a metavariable expression assembles the crate's name.
+/// - **`$m!(`** -- a macro invoked through a metavariable can be any macro,
+///   including `include`. A metavariable on its own is not refused: without
+///   `${…}`, the body of a `macro_rules!` is fixed text, so anything it brings
+///   in is written in the fence -- and three book pages legitimately teach
+///   macros.
+/// - **`include`** -- file inclusion, in any spelling.
+/// - **`path =`** -- the path attribute of an out-of-line module, in any
+///   spelling.
 ///
-/// A `macro_rules!` on its own is not on the list: three non-optics book pages
-/// teach macros, and a macro that assembles nothing hides nothing. A unicode
-/// escape in an identifier (`karpal_\u{6f}ptics`) is not on it either: rustc
-/// rejects `\u{…}` in a path.
-const UNSUPPORTED_IN_EXAMPLES: [(&str, &str); 3] = [
+/// A fence that uses none of these can obtain items only through `use` and
+/// `extern crate` paths, which name the crate they reach -- and no dependency
+/// of this crate re-exports it ([`dependencies_do_not_reexport_this_crate`]
+/// reads the repository's copies of them).
+/// [`is_optics_example`] then classifies the fence by that name. **That is
+/// the whole argument** -- a convention on the books, enforced where it can
+/// be, not a parser of Rust. The test runs on raw text and is deliberately
+/// conservative: a `$ {` in a string, a variable called `include`, or a
+/// binding `path = …` is refused too, and the message says what to do.
+const REFUSED_TOKENS: [(&str, &str); 4] = [
     (
-        "${",
+        "$ {",
         "a macro metavariable expression can assemble the crate's name",
     ),
     (
-        "#[path",
-        "an out-of-line module can carry the import in from another file",
+        "$m!(",
+        "a macro invoked through a metavariable can be any macro, including a refused one",
     ),
     (
-        "include!",
+        "include",
         "file inclusion can carry the import in from another file",
+    ),
+    (
+        "path =",
+        "the path attribute of an out-of-line module can carry the import in from another file",
     ),
 ];
 
-/// The first construct in `body` through which it could reach the crate
-/// without naming it, with the reason it is refused.
-fn generated_code(body: &str) -> Option<(&'static str, &'static str)> {
-    UNSUPPORTED_IN_EXAMPLES
-        .iter()
-        .copied()
-        .find(|(needle, _)| body.contains(needle))
+/// Skip the trivia Rust allows between two tokens: whitespace, `//` line
+/// comments and `/* … */` block comments, which nest. Returns a byte offset
+/// on a char boundary. Not string-aware, on purpose: it is ever only called
+/// *between* two tokens of a refused sequence, where valid Rust has trivia
+/// alone -- and running on text that is not valid Rust can only over-report.
+fn skip_trivia(text: &str, mut at: usize) -> usize {
+    loop {
+        let rest = &text[at..];
+        let trimmed = rest.trim_start();
+        at += rest.len() - trimmed.len();
+        if trimmed.starts_with("//") {
+            at += trimmed.find('\n').map_or(trimmed.len(), |n| n + 1);
+        } else if trimmed.starts_with("/*") {
+            // Nested block comments; byte comparison is safe because a UTF-8
+            // continuation byte never equals ASCII.
+            let bytes = trimmed.as_bytes();
+            let (mut depth, mut i) = (1usize, 2usize);
+            while depth > 0 && i < bytes.len() {
+                if bytes[i..].starts_with(b"/*") {
+                    depth += 1;
+                    i += 2;
+                } else if bytes[i..].starts_with(b"*/") {
+                    depth -= 1;
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+            // End on a char boundary: step back over any partial character.
+            while !text.is_char_boundary(at + i) {
+                i -= 1;
+            }
+            at += i;
+        } else {
+            return at;
+        }
+    }
 }
 
-/// Does `body` contain a construct the guard refuses because it could hide
-/// the crate's name?
+fn is_ident_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '_'
+}
+
+/// Does `first` occur -- as a whole word when `word` -- followed, after trivia
+/// only, by `then`?
+fn token_then(body: &str, first: &str, then: &str, word: bool) -> bool {
+    let mut from = 0;
+    while let Some(i) = body[from..].find(first) {
+        let at = from + i;
+        let end = at + first.len();
+        from = end;
+        let stands_alone = !word
+            || (!body[..at].chars().next_back().is_some_and(is_ident_char)
+                && !body[end..].chars().next().is_some_and(is_ident_char));
+        if stands_alone && body[skip_trivia(body, end)..].starts_with(then) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Does `$` occur followed -- after trivia, then one identifier, then trivia
+/// -- by `!`? A macro invoked through a metavariable: `$m!(…)`.
+fn dollar_ident_bang(body: &str) -> bool {
+    let mut from = 0;
+    while let Some(i) = body[from..].find('$') {
+        let at = from + i;
+        from = at + 1;
+        let ident_at = skip_trivia(body, at + 1);
+        let ident_len = body[ident_at..]
+            .chars()
+            .take_while(|c| is_ident_char(*c))
+            .map(char::len_utf8)
+            .sum::<usize>();
+        if ident_len > 0 && body[skip_trivia(body, ident_at + ident_len)..].starts_with('!') {
+            return true;
+        }
+    }
+    false
+}
+
+/// The first refused token or token sequence in `body`, by the name a failure
+/// message uses, with its reason ([`REFUSED_TOKENS`] in order).
+fn refused_token(body: &str) -> Option<(&'static str, &'static str)> {
+    [
+        ("$ {", token_then(body, "$", "{", false)),
+        ("$m!(", dollar_ident_bang(body)),
+        ("include", has_word(body, "include")),
+        ("path =", token_then(body, "path", "=", true)),
+    ]
+    .into_iter()
+    .zip(REFUSED_TOKENS.iter().map(|(_, why)| *why))
+    .find_map(|((name, hit), why)| hit.then_some((name, why)))
+}
+
+/// Does `body` contain a token through which it could reach the crate
+/// without naming it?
 fn hides_the_crate(body: &str) -> bool {
-    generated_code(body).is_some()
+    refused_token(body).is_some()
 }
 
 /// The deepest the walk goes: a second guard against cycles the canonical
 /// identity check does not catch.
 const MAX_DEPTH: u32 = 64;
 
-/// Every `*.md` under `dir`, recursively, sorted by path -- and every place
-/// the walk could not go.
+/// Every `*.{ext}` under `dir`, recursively, sorted by path -- and every
+/// place the walk could not go.
 ///
 /// Paths stay [`Path`]s end to end: a page whose name is not UTF-8 is found
 /// and read at its real name. An absent `dir` is simply empty (the published
@@ -569,9 +676,10 @@ const MAX_DEPTH: u32 = 64;
 /// Symlinked directories are followed (a book whose `src` is a symlink is
 /// still a book), with each directory's canonical target remembered so a
 /// cycle ends the walk instead of the stack.
-fn markdown_pages_under(dir: &std::path::Path) -> (Vec<std::path::PathBuf>, Vec<String>) {
+fn files_under(dir: &std::path::Path, ext: &str) -> (Vec<std::path::PathBuf>, Vec<String>) {
     fn walk(
         dir: &std::path::Path,
+        ext: &str,
         depth: u32,
         visited: &mut Vec<std::path::PathBuf>,
         out: &mut Vec<std::path::PathBuf>,
@@ -616,8 +724,8 @@ fn markdown_pages_under(dir: &std::path::Path) -> (Vec<std::path::PathBuf>, Vec<
                 Ok(entry) => {
                     let path = entry.path();
                     if path.is_dir() {
-                        walk(&path, depth + 1, visited, out, errors);
-                    } else if path.extension().is_some_and(|e| e == "md") {
+                        walk(&path, ext, depth + 1, visited, out, errors);
+                    } else if path.extension().is_some_and(|e| e == ext) {
                         out.push(path);
                     }
                 }
@@ -629,55 +737,108 @@ fn markdown_pages_under(dir: &std::path::Path) -> (Vec<std::path::PathBuf>, Vec<
         }
     }
     let (mut pages, mut errors) = (Vec::new(), Vec::new());
-    walk(dir, 0, &mut Vec::new(), &mut pages, &mut errors);
+    walk(dir, ext, 0, &mut Vec::new(), &mut pages, &mut errors);
     pages.sort();
     (pages, errors)
+}
+
+/// Every `*.md` under `dir`, recursively, sorted by path.
+fn markdown_pages_under(dir: &std::path::Path) -> (Vec<std::path::PathBuf>, Vec<String>) {
+    files_under(dir, "md")
 }
 
 /// The directory of the crate this guard ships in, under the repository root.
 const CRATE_DIR: &str = "karpal-optics";
 
+/// What sits at `path`: `Some(true)` a directory, `Some(false)` anything
+/// else that exists, `None` nothing. An error is anything the guard cannot
+/// learn -- reported, never read as "nothing there".
+fn classify(path: &std::path::Path) -> Result<Option<bool>, std::io::Error> {
+    match std::fs::metadata(path) {
+        Ok(md) => Ok(Some(md.is_dir())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// Is `path` a README page? `Ok(true)` it is; `Ok(false)` there is none. A
+/// directory in its place, or a path the guard cannot classify (a crate
+/// directory it may not enter), is an error message.
+fn readme_at(path: &std::path::Path) -> Result<bool, String> {
+    match classify(path) {
+        Ok(Some(false)) => Ok(true),
+        Ok(None) => Ok(false),
+        Ok(Some(true)) => Err(format!(
+            "{} is a directory, not a page -- a README in name only is not an absent README",
+            path.display()
+        )),
+        Err(e) => Err(format!(
+            "{}: cannot be classified ({e}) -- a README the guard cannot read is a failure, \
+             not an absent one",
+            path.display()
+        )),
+    }
+}
+
 /// Reader-facing Markdown beside the books: the workspace README, then every
 /// crate README one directory below the repository root, by directory name.
 ///
-/// Walked only in a repository checkout -- told by the presence of a book
-/// root -- and never in a package, where the crate's parent directory belongs
-/// to whoever unpacked it (in a registry it holds thousands of unrelated
-/// crates). The crate's own README is not repeated here: [`GuardPaths::readme`]
-/// checks it in every layout. Only files that exist are listed, and a
-/// directory that cannot be listed is an error; the fence rule decides what
-/// on them is this guard's.
+/// Called only in a checkout ([`GuardPaths::at`] reads the package marker
+/// first), never in a package, where the crate's parent directory belongs to
+/// whoever unpacked it -- in a registry it holds thousands of unrelated
+/// crates. The crate's own README is not repeated here: [`GuardPaths::readme`]
+/// checks it in every layout. Only pages that exist are listed; the fence
+/// rule decides what on them is this guard's.
 ///
-/// (Round 4: three optics examples on the workspace README compiled in no
-/// test at all -- correctly, by luck. The round-3 fix had replaced a list of
-/// pages with a walk of the two book roots and stopped there.)
+/// Every question about the filesystem is asked fallibly. (Round 4: three
+/// optics examples on the workspace README compiled in no test at all. Round
+/// 5, R5-2: this walk's first version asked with `is_file()` and `is_dir()`,
+/// which answer "no" to a crate directory it may not enter -- so an optics
+/// README inside a mode-000 directory was silently not a candidate.)
 fn readme_pages_under(root: &std::path::Path) -> (Vec<std::path::PathBuf>, Vec<String>) {
-    if !BOOK_ROOTS.iter().any(|rel| root.join(rel).is_dir()) {
-        return (Vec::new(), Vec::new());
-    }
     let mut pages = Vec::new();
     let mut errors = Vec::new();
     let own = root.join(CRATE_DIR).join("README.md");
     let workspace = root.join("README.md");
-    if workspace.is_file() {
-        pages.push(workspace);
+    match readme_at(&workspace) {
+        Ok(true) => pages.push(workspace),
+        Ok(false) => {}
+        Err(m) => errors.push(m),
     }
     match std::fs::read_dir(root) {
         Ok(entries) => {
             let mut crate_readmes = Vec::new();
             for entry in entries {
-                match entry {
-                    Ok(entry) if entry.path().is_dir() => {
-                        let readme = entry.path().join("README.md");
-                        if readme != own && readme.is_file() {
-                            crate_readmes.push(readme);
-                        }
+                let entry = match entry {
+                    Ok(entry) => entry,
+                    Err(e) => {
+                        errors.push(format!(
+                            "{}: an entry could not be read ({e}) -- not skipped over",
+                            root.display()
+                        ));
+                        continue;
                     }
-                    Ok(_) => {}
-                    Err(e) => errors.push(format!(
-                        "{}: an entry could not be read ({e}) -- not skipped over",
-                        root.display()
-                    )),
+                };
+                let dir = entry.path();
+                match classify(&dir) {
+                    Ok(Some(true)) => {}
+                    Ok(Some(false)) | Ok(None) => continue,
+                    Err(e) => {
+                        errors.push(format!(
+                            "{}: cannot be classified ({e}) -- not skipped over",
+                            dir.display()
+                        ));
+                        continue;
+                    }
+                }
+                let readme = dir.join("README.md");
+                if readme == own {
+                    continue;
+                }
+                match readme_at(&readme) {
+                    Ok(true) => crate_readmes.push(readme),
+                    Ok(false) => {}
+                    Err(m) => errors.push(m),
                 }
             }
             crate_readmes.sort();
@@ -774,16 +935,56 @@ struct GuardPaths {
 impl GuardPaths {
     /// The real checkout: the repository root, with the crate in a directory
     /// of its own and the books beside it.
+    ///
+    /// The crate directory is taken from the manifest, never rebuilt from
+    /// [`CRATE_DIR`]: an unpacked package is always named `karpal-optics-<version>`.
     fn repository() -> Self {
         let crate_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).to_path_buf();
-        let root = crate_dir
+        let repo_root = crate_dir
             .parent()
             .expect("the crate directory has a parent")
             .to_path_buf();
-        let (books, unreadable) = optic_pages_under(&root);
+        Self::in_dirs(&repo_root, crate_dir)
+    }
+
+    /// `GuardPaths` for a repository whose crate sits in [`CRATE_DIR`] under
+    /// `repo_root`.
+    ///
+    /// **The package marker is read first, and decides everything.** With
+    /// [`PACKAGED_MARKER`] beside the crate, nothing beside it is looked at:
+    /// a package's parent directory belongs to whoever unpacked it, and may be
+    /// a registry, a temp dir, or -- if someone unpacks a package inside a
+    /// checkout -- a repository with books and READMEs of its own. (Round 5,
+    /// R5-3: discovery used to switch on "a book root exists beside me", so a
+    /// package beside an empty `book/src/` failed claiming ten missing
+    /// pages.) Without the marker this is a checkout: the books and the
+    /// READMEs are discovered, and [`check`] requires the known pages.
+    fn at(repo_root: &std::path::Path) -> Self {
+        Self::in_dirs(repo_root, repo_root.join(CRATE_DIR))
+    }
+
+    /// [`Self::at`] with the crate directory given: `repo_root` is what
+    /// labels are relative to, `crate_dir` where the crate actually is.
+    fn in_dirs(repo_root: &std::path::Path, crate_dir: std::path::PathBuf) -> Self {
+        let packaged = crate_dir.join(PACKAGED_MARKER);
+        let (books, unreadable) = if packaged.exists() {
+            // The known pages, present or not -- and nothing discovered.
+            (
+                KNOWN_OPTICS_PAGES
+                    .iter()
+                    .map(|rel| repo_root.join(rel))
+                    .collect(),
+                Vec::new(),
+            )
+        } else {
+            optic_pages_under(repo_root)
+        };
+        // In a checkout the crate directory is `karpal-optics`; the README
+        // walk excludes the crate's own README by that name.
+        debug_assert!(packaged.exists() || crate_dir == repo_root.join(CRATE_DIR));
         Self {
-            root,
-            packaged: crate_dir.join(PACKAGED_MARKER),
+            root: repo_root.to_path_buf(),
+            packaged,
             copy: crate_dir.join("book-examples.md"),
             readme: crate_dir.join("README.md"),
             books,
@@ -874,6 +1075,20 @@ fn check(paths: &GuardPaths) -> Result<Outcome, String> {
         }
     }
 
+    // A package marker and a book page beside it cannot both be right: a
+    // package has no books, and a checkout has no marker. Say so rather than
+    // pick one to believe.
+    if let Some((path, _)) = present.first().filter(|_| paths.packaged.exists()) {
+        return Err(format!(
+            "a package marker and a book page cannot both be right: {} says this is a \
+             packaged crate, yet {} is beside it. A package has no books and a checkout has \
+             no marker; remove whichever is stray -- the guard will not guess which half to \
+             believe",
+            paths.packaged.display(),
+            path.display()
+        ));
+    }
+
     // Only the known pages can be absent: a discovered page exists by
     // construction.
     let books_skipped = present.is_empty();
@@ -954,13 +1169,14 @@ fn check(paths: &GuardPaths) -> Result<Outcome, String> {
     //    the books either: the README is checked in the packaged crate too.
     for (label, md) in &pages {
         for f in runnable(md) {
-            if let Some((needle, why)) = generated_code(&f.body) {
+            if let Some((token, why)) = refused_token(&f.body) {
                 return Err(format!(
-                    "{} {} contains `{needle}`: {why}. This guard finds optics examples \
+                    "{label} {} contains `{token}`: {why}. This guard finds optics examples \
                      by the crate's literal name (`karpal_optics`, or `karpal_std` with an \
                      optic name) and cannot see through generated code, so a book example \
-                     must not reach the crate that way. Write the import out.",
-                    label,
+                     must not reach the crate that way: write the import out. The test is \
+                     on raw text -- if this is a string or a comment, reword it; a schematic \
+                     may be marked `ignore` in the book.",
                     describe(&f)
                 ));
             }
@@ -1442,18 +1658,10 @@ fn scratch_dir(tag: &str) -> std::path::PathBuf {
 /// the book pages wherever discovery finds them.
 /// `GuardPaths` for a fabricated repository: the crate in `karpal-optics/`
 /// under `repo_root`, the README and the copy there, the book pages and the
-/// READMEs beside them wherever discovery finds them.
+/// READMEs wherever discovery finds them -- or, with the package marker,
+/// nothing beside the crate.
 fn paths_under(repo_root: &std::path::Path) -> GuardPaths {
-    let crate_dir = repo_root.join(CRATE_DIR);
-    let (books, unreadable) = optic_pages_under(repo_root);
-    GuardPaths {
-        root: repo_root.to_path_buf(),
-        packaged: crate_dir.join(PACKAGED_MARKER),
-        copy: crate_dir.join("book-examples.md"),
-        readme: crate_dir.join("README.md"),
-        books,
-        unreadable,
-    }
+    GuardPaths::at(repo_root)
 }
 
 /// A path under the fabricated crate directory.
@@ -1903,9 +2111,25 @@ fn code_that_reaches_the_crate_without_naming_it_is_refused() {
     const MACRO: &str = "#![feature(macro_metavar_expr_concat)]\nmacro_rules! import_optic {\n    ($a:ident, $b:ident) => { use ${concat($a, $b)}::SimpleLens; };\n}\nimport_optic!(karpal_, optics);\nlet l = SimpleLens::new(|s: &i32| *s, |_, b| b);\nassert_eq!(l.get(&7), 7);\n";
     const PATH_ATTR: &str = "#[path = \"/elsewhere/hidden.rs\"]\nmod hidden;\nlet l = hidden::Lens::new(|s: &i32| *s, |_, b: i32| b);\nassert_eq!(l.get(&7), 7);\n";
     const INCLUDE: &str = "include!(\"/elsewhere/hidden.rs\");\nfn main() {\n    let l = Lens::new(|s: &i32| *s, |_, b: i32| b);\n    assert_eq!(l.get(&7), 7);\n}\n";
+    // Round 5, R5-1: the reviewer's fence, and the three spellings the probes
+    // that followed it compiled. Each was a doctest of this crate before it
+    // was written here; each walked past the round-4 substrings.
+    const SEPARATED: &str =
+        "fn main() { include /* token separator */ ! (\"/elsewhere/hidden.rs\"); }\n";
+    const CFG_ATTR: &str = "#[cfg_attr(all(), path = \"/elsewhere/hidden.rs\")]\nmod hidden;\nlet l = hidden::Lens::new(|s: &i32| *s, |_, b: i32| b);\nassert_eq!(l.get(&7), 7);\n";
+    const DOLLAR_BRACE: &str = "#![feature(macro_metavar_expr_concat)]\nmacro_rules! import_optic {\n    ($a:ident, $b:ident) => { use $ { concat($a, $b) } ::SimpleLens; };\n}\nimport_optic!(karpal_, optics);\nlet l = SimpleLens::new(|s: &i32| *s, |_, b| b);\nassert_eq!(l.get(&7), 7);\n";
+    const INDIRECTION: &str = "macro_rules! call {\n    ($m:ident) => { $m!(\"/elsewhere/hidden.rs\"); };\n}\ncall!(include);\nfn main() {\n    let l = Lens::new(|s: &i32| *s, |_, b: i32| b);\n    assert_eq!(l.get(&7), 7);\n}\n";
 
     // None of them is recognised as an optics example -- that is the hole.
-    for body in [MACRO, PATH_ATTR, INCLUDE] {
+    for body in [
+        MACRO,
+        PATH_ATTR,
+        INCLUDE,
+        SEPARATED,
+        CFG_ATTR,
+        DOLLAR_BRACE,
+        INDIRECTION,
+    ] {
         assert!(
             !is_optics_example(body),
             "the rule would have to see through generated code: {body}"
@@ -1928,37 +2152,81 @@ fn code_that_reaches_the_crate_without_naming_it_is_refused() {
     );
     let err = check(&paths).expect_err("a generated import must be refused, not ignored");
     assert!(err.contains("zz.md line 3"), "{err}");
-    assert!(err.contains("`${`"), "{err}");
+    assert!(err.contains("contains `$ {`"), "{err}");
     assert!(err.contains("cannot see through generated code"), "{err}");
 
-    for (body, needle) in [(PATH_ATTR, "`#[path`"), (INCLUDE, "`include!`")] {
+    // Every spelling, each on a newly discovered page, each refused by the
+    // token it needs.
+    for (body, token) in [
+        (PATH_ATTR, "contains `path =`"),
+        (CFG_ATTR, "contains `path =`"),
+        (INCLUDE, "contains `include`"),
+        (SEPARATED, "contains `include`"),
+        (DOLLAR_BRACE, "contains `$ {`"),
+        (INDIRECTION, "contains `$m!(`"),
+    ] {
         write_under(
             &root,
             "book/src/examples/zz.md",
             &format!("```rust\n{body}```\n"),
         );
         let err = check(&paths_under(&root)).expect_err("a generated import must be refused");
-        assert!(err.contains(needle), "{err}");
+        assert!(err.contains(token), "{token}: {err}");
     }
 
+    // The matcher itself, on trivia that Rust allows between tokens -- and on
+    // text that merely looks like it.
+    assert_eq!(
+        refused_token("path /* a /* b */ c */ = \"x\"").map(|(t, _)| t),
+        Some("path =")
+    );
+    assert_eq!(
+        refused_token("$ /* c */ { concat(a, b) }").map(|(t, _)| t),
+        Some("$ {")
+    );
+    assert_eq!(
+        refused_token("$m /* c */ ! (x)").map(|(t, _)| t),
+        Some("$m!(")
+    );
+    assert_eq!(
+        refused_token("path // c\n = \"x\"").map(|(t, _)| t),
+        Some("path =")
+    );
+    // A metavariable on its own is none of the guard's business.
+    assert_eq!(refused_token("($x:expr) => { $x * 3 }"), None);
+    assert_eq!(refused_token("($f:expr) => { $f }"), None);
+    assert_eq!(refused_token("let price = \"$5\";"), None);
+    assert_eq!(refused_token("filepath.clear();"), None);
+    // Raw text, deliberately: a mention in a comment is refused too.
+    assert_eq!(
+        refused_token("// as in include!(x)").map(|(t, _)| t),
+        Some("include")
+    );
+
     // ... and the README is covered in every layout, the packaged one included.
+    let pkg = scratch_dir("generated-import-package");
     write_under(
-        &root,
+        &pkg,
+        &crate_file(PACKAGED_MARKER),
+        "# the original manifest\n",
+    );
+    write_under(
+        &pkg,
         &crate_file("README.md"),
         &format!("```rust\n{INCLUDE}```\n"),
     );
     write_under(
-        &root,
-        &crate_file(PACKAGED_MARKER),
-        "# the original manifest\n",
+        &pkg,
+        &crate_file("book-examples.md"),
+        "```rust\nlet readme = karpal_optics::Lens::<u8, u8, u8, u8>::new(|b: &u8| *b, |_, b| b);\n```\n",
     );
-    let err = check(&paths_under(&root)).expect_err("the README is always guarded");
+    let err = check(&paths_under(&pkg)).expect_err("the README is always guarded");
     assert!(err.contains("README.md line 1"), "{err}");
-    assert!(err.contains("`include!`"), "{err}");
+    assert!(err.contains("contains `include`"), "{err}");
+    let _ = std::fs::remove_dir_all(&pkg);
 
     // A `macro_rules!` example that assembles nothing is none of the guard's
     // business: three real book pages teach macros.
-    std::fs::remove_file(root.join(crate_file(PACKAGED_MARKER))).expect("drop the marker");
     write_under(
         &root,
         &crate_file("README.md"),
@@ -2091,15 +2359,15 @@ fn readmes_beside_the_books_are_discovered_and_must_be_in_the_copy() {
     assert!(paths.unreadable.is_empty(), "{:?}", paths.unreadable);
     let labels: Vec<String> = paths.books.iter().map(|p| paths.label(p)).collect();
     assert!(
-        labels.contains(&"README.md (workspace root)".to_string()),
+        labels.iter().any(|l| l == "README.md (workspace root)"),
         "{labels:?}"
     );
     assert!(
-        labels.contains(&"karpal-recursion/README.md".to_string()),
+        labels.iter().any(|l| l == "karpal-recursion/README.md"),
         "{labels:?}"
     );
     assert!(
-        !labels.contains(&"karpal-topos/README.md".to_string()),
+        !labels.iter().any(|l| l == "karpal-topos/README.md"),
         "{labels:?}"
     );
     // The crate's own README keeps its label, and is not listed twice.
@@ -2140,6 +2408,69 @@ fn readmes_beside_the_books_are_discovered_and_must_be_in_the_copy() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// (w‴) A real package is unpacked into a directory named after the crate
+/// *and version* -- `karpal-optics-0.9.1` -- not [`CRATE_DIR`]. The package
+/// marker is found there, and the guard is a skip whatever sits beside it.
+/// (Round 5: rebuilding the real paths on a helper that assumed the crate
+/// directory is `karpal-optics` made this fail -- found by running the guard
+/// in a real `cargo package` output, not by any test in the repository.)
+#[test]
+fn a_package_in_a_versioned_directory_is_recognised_by_its_marker() {
+    let root = scratch_dir("package-versioned-directory");
+    let versioned = |rel: &str| format!("karpal-optics-0.9.1/{rel}");
+    write_under(
+        &root,
+        &versioned(PACKAGED_MARKER),
+        "# the original manifest\n",
+    );
+    write_under(
+        &root,
+        &versioned("README.md"),
+        "```rust\nlet readme = karpal_optics::Lens::<u8, u8, u8, u8>::new(|b: &u8| *b, |_, b| b);\n```\n",
+    );
+    write_under(
+        &root,
+        &versioned("book-examples.md"),
+        "```rust\nlet readme = karpal_optics::Lens::<u8, u8, u8, u8>::new(|b: &u8| *b, |_, b| b);\n```\n",
+    );
+    // The checkout this package was unpacked inside.
+    write_under(&root, "README.md", &format!("```rust\n{NEW_BODY}```\n"));
+    write_under(
+        &root,
+        "book/src/anything.md",
+        &format!("```rust\n{NEW_BODY}```\n"),
+    );
+
+    let crate_dir = root.join("karpal-optics-0.9.1");
+    let paths = GuardPaths::in_dirs(&root, crate_dir.clone());
+    assert!(paths.packaged.exists(), "{}", paths.packaged.display());
+    assert_eq!(paths.readme, crate_dir.join("README.md"));
+    let outcome = check(&paths).expect("the packaged layout is a skip");
+    assert_eq!(outcome.notice, Some(NO_BOOKS_SKIP));
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// (w″) A package marker and a real book page beside it cannot both be
+/// right. The guard says so instead of picking one to believe (round 5,
+/// R5-3's fix makes the marker decide; this is the other half of that rule).
+#[test]
+fn a_package_with_a_checkout_s_book_beside_it_is_refused_as_ambiguous() {
+    let root = in_step_tree("package-beside-books");
+    write_under(
+        &root,
+        &crate_file(PACKAGED_MARKER),
+        "# the original manifest\n",
+    );
+    let err =
+        check(&paths_under(&root)).expect_err("a marker and a known book page are a contradiction");
+    assert!(err.contains("cannot both be right"), "{err}");
+    assert!(err.contains("book/src/reference/optics.md"), "{err}");
+    assert!(err.contains(PACKAGED_MARKER), "{err}");
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// (w′) In a package nothing beside the crate is walked: there, the parent
 /// directory belongs to whoever unpacked the crate.
 #[test]
@@ -2160,15 +2491,23 @@ fn in_a_package_nothing_beside_the_crate_is_walked() {
         &crate_file("book-examples.md"),
         "```rust\nlet readme = karpal_optics::Lens::<u8, u8, u8, u8>::new(|b: &u8| *b, |_, b| b);\n```\n",
     );
-    // Neighbours an unpacked package may have, carrying optics examples.
+    // Neighbours an unpacked package may have, carrying optics examples --
+    // and (round 5, R5-3) a book root beside it, which used to switch the
+    // guard into checkout mode and fail claiming ten missing pages.
     write_under(&root, "README.md", &format!("```rust\n{NEW_BODY}```\n"));
     write_under(
         &root,
         "karpal-std/README.md",
         &format!("```rust\n{NEW_BODY}```\n"),
     );
+    write_under(
+        &root,
+        "book/src/anything.md",
+        &format!("```rust\n{NEW_BODY}```\n"),
+    );
 
     let paths = paths_under(&root);
+    assert!(paths.unreadable.is_empty(), "{:?}", paths.unreadable);
     // The known pages are listed present-or-not by construction; what must
     // not appear is anything *discovered* -- neither README is among them.
     assert!(
@@ -2185,6 +2524,140 @@ fn in_a_package_nothing_beside_the_crate_is_walked() {
     assert_eq!(outcome.notice, Some(NO_BOOKS_SKIP));
 
     let _ = std::fs::remove_dir_all(&root);
+}
+
+/// (y) An optics README inside a crate directory the guard may not enter is a
+/// failure naming it -- not a crate without a README. (Round 5, R5-2: the
+/// first README walk asked with `is_file()`, which answers "no" to a path it
+/// cannot classify, and went quiet.)
+#[cfg(unix)]
+#[test]
+fn an_unreadable_crate_directory_with_a_readme_is_a_failure() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = in_step_tree("locked-crate-readme");
+    write_under(
+        &root,
+        "karpal-r5-locked/README.md",
+        &format!("```rust\n{NEW_BODY}```\n"),
+    );
+    let locked = root.join("karpal-r5-locked");
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).expect("chmod 000");
+
+    let result = check(&paths_under(&root));
+    if std::fs::read_dir(&locked).is_ok() {
+        println!("skip: mode bits do not deny listing here -- this path is not exercisable");
+        let _ = std::fs::remove_dir_all(&root);
+        return;
+    }
+    let err = result.expect_err("a README the guard cannot classify is a failure");
+    assert!(
+        err.contains("karpal-r5-locked/README.md") && err.contains("cannot be classified"),
+        "{err}"
+    );
+
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700)).expect("chmod 700");
+    let paths = paths_under(&root);
+    assert!(paths.unreadable.is_empty(), "{:?}", paths.unreadable);
+    assert!(
+        paths.books.contains(&locked.join("README.md")),
+        "{:?}",
+        paths.books
+    );
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// (y″) A repository entry the guard cannot classify at all -- here a
+/// symbolic link that points at itself -- is a failure naming it. (Round 5:
+/// `metadata` on a directory one may not *list* still succeeds, so the locked
+/// directory above never reaches this arm.)
+#[cfg(unix)]
+#[test]
+fn an_entry_that_cannot_be_classified_is_a_failure() {
+    let root = in_step_tree("unclassifiable-entry");
+    std::os::unix::fs::symlink("karpal-r5-loop", root.join("karpal-r5-loop")).expect("a symlink");
+
+    let paths = paths_under(&root);
+    assert_eq!(paths.unreadable.len(), 1, "{:?}", paths.unreadable);
+    let err = check(&paths).expect_err("an entry that cannot be classified is a failure");
+    assert!(
+        err.contains("karpal-r5-loop") && err.contains("cannot be classified"),
+        "{err}"
+    );
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// (y′) A README in name only -- a directory where the page should be -- is
+/// said so; it is not an absent README.
+#[test]
+fn a_readme_that_is_a_directory_is_a_failure() {
+    let root = in_step_tree("readme-is-a-directory");
+    let dir = root.join("karpal-new/README.md");
+    std::fs::create_dir_all(&dir).expect("a directory named README.md");
+
+    let paths = paths_under(&root);
+    assert_eq!(paths.unreadable.len(), 1, "{:?}", paths.unreadable);
+    let err = check(&paths).expect_err("a directory in place of a README is a failure");
+    assert!(err.contains("is a directory, not a page"), "{err}");
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// The one assumption the token boundary rests on, read from the sources
+/// rather than argued: no direct dependency of this crate mentions it, so
+/// none re-exports it. (A dependency cannot depend on this crate -- a cycle
+/// -- but this guard has been wrong about "cannot" before.)
+#[test]
+fn dependencies_do_not_reexport_this_crate() {
+    let crate_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    if crate_dir.join(PACKAGED_MARKER).exists() {
+        println!("skip: a package has no dependencies' sources beside it");
+        return;
+    }
+    let manifest =
+        std::fs::read_to_string(crate_dir.join("Cargo.toml")).expect("read the crate manifest");
+    let deps: Vec<String> = manifest
+        .split("[dependencies]")
+        .nth(1)
+        .and_then(|rest| rest.split("\n[").next())
+        .expect("a [dependencies] section")
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("karpal-"))
+        .filter(|rest| rest.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '-'))
+        .map(|rest| format!("karpal-{}", rest.split('.').next().unwrap_or("")))
+        .collect();
+    assert!(
+        !deps.is_empty(),
+        "the crate's direct workspace dependencies could not be read:\n{manifest}"
+    );
+
+    let mut files_read = 0usize;
+    for dep in &deps {
+        let src = crate_dir
+            .parent()
+            .expect("the crate directory has a parent")
+            .join(dep)
+            .join("src");
+        let (files, errors) = files_under(&src, "rs");
+        assert!(errors.is_empty(), "{}", errors.join("\n"));
+        assert!(!files.is_empty(), "no sources under {}", src.display());
+        for file in files {
+            files_read += 1;
+            let text = std::fs::read_to_string(&file).expect("read a dependency's source");
+            assert!(
+                !text.contains("karpal_optics"),
+                "{} mentions `karpal_optics`: a dependency of this crate must not re-export \
+                 it -- the token boundary in this guard rests on that",
+                file.display()
+            );
+        }
+    }
+    println!(
+        "{} direct workspace dependencies, {files_read} source files, none mentions this crate",
+        deps.len()
+    );
 }
 
 /// (x) The umbrella form is recognised, and refused with its reason: this

@@ -5,14 +5,21 @@ README and the workspace README. An example is a `rust` fence that has not opted
 that names the crate literally -- `karpal_optics`, or `karpal_std` together
 with an optic name -- which is what lets it compile standalone here. Naming
 the crate is a convention the books follow, not something the guard can take
-for granted: code can reach the crate without writing its name (by assembling
-the identifier inside a macro, or by importing it from another file), and no
-text rule sees through that. So the books must not do it, and the guard
-refuses the constructs through which it can be done wherever it finds them.
+for granted: code can reach the crate without writing its name -- by assembling
+the identifier inside a macro, or by importing it from another file. No text
+rule sees through generated code, so the guard refuses the **tokens** through
+which it can be done, wherever it finds them: a metavariable expression
+(`$ { … }`), a macro invoked through a metavariable (`$m!(…)`), `include`,
+and a module's `path =` attribute. Tokens cannot be split by whitespace or
+comments, so no spelling escapes. A fence that uses none of them can only
+`use` the crate by name, and no dependency of this crate re-exports it --
+which the guard checks rather than assumes.
 The guard
 (`karpal-optics/tests/book_examples_sync.rs`) finds such fences by walking
 `book/src` and `book-ja/src`, and, in a repository checkout, the workspace
-`README.md` and every crate README beside them; today they are on the optics
+`README.md` and every crate README one directory below the repository root
+(in a package, the package marker is read first and nothing beside the crate
+is looked at); today they are on the optics
 reference, the domain-model example, the basic example, the data-transformation
 example and the introduction, in both languages, the crate README
 (`karpal-optics/README.md`) and the workspace `README.md`. An example that
@@ -31,9 +38,9 @@ of them. `karpal-optics/tests/book_examples_sync.rs` derives the inventory from
 the pages on every run, in both directions: an optics example added on any
 page the guard walks without being copied here fails that test naming it, and
 so does a fence left here after its page dropped it or marked it `ignore`. A
-README that stops existing is simply no longer walked; a page or directory
-the guard cannot read is a failure, never an absence. A page or directory the guard cannot read fails it as well; it
-never treats one as absent.
+README that stops existing is simply no longer walked. A page, a directory or
+a README the guard cannot read -- or cannot even classify as present or
+absent -- is a failure, never an absence.
 
 Do not edit the blocks by hand. Change the page, then regenerate this file with
 `cargo test -p karpal-optics --test book_examples_sync -- --ignored write_the_copy_from_the_pages --nocapture`.

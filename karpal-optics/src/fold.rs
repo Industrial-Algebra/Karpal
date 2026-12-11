@@ -662,5 +662,31 @@ mod tests {
                 "the morphism law is a theorem for lawful monoids only"
             );
         }
+
+        /// The fixture's arithmetic at the corners, asserted rather than
+        /// trusted (round 5, R5-4): with `*` and `+` checked instead of
+        /// wrapping, this test panics -- so a corner is exactly where the
+        /// claim "total on `i32`" would be found false.
+        #[test]
+        fn bad_monoid_corners_wrap_as_claimed() {
+            let c = |a: i32, b: i32| BadMonoid(a).combine(BadMonoid(b)).0;
+            assert_eq!(c(i32::MAX, i32::MAX), 2);
+            assert_eq!(c(i32::MIN, -1), i32::MIN + 1);
+            assert_eq!(c(i32::MIN, i32::MAX), i32::MIN + 1);
+
+            // Associativity fails where the products wrap, on the same
+            // witnesses `(a ∘ b) ∘ c` and `a ∘ (b ∘ c)` the docs name.
+            let both = |a: i32, b: i32, c: i32| {
+                (
+                    BadMonoid(a).combine(BadMonoid(b)).combine(BadMonoid(c)).0,
+                    BadMonoid(a).combine(BadMonoid(b).combine(BadMonoid(c))).0,
+                )
+            };
+            assert_eq!(both(i32::MIN, i32::MAX, 1), (i32::MIN + 2, 1));
+            assert_eq!(both(i32::MAX, i32::MIN, -1), (i32::MIN, 0));
+            assert_eq!(both(i32::MIN, -1, i32::MAX), (0, 1));
+            // ... and well inside the range, where nothing wraps.
+            assert_eq!(both(1, 2, 3), (10, 8));
+        }
     }
 }
