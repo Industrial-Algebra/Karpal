@@ -1047,12 +1047,21 @@ dev-dependencies not followed · proc-macro crates not refused · a non-workspac
 unread dependency table skipped · every registry dev-dependency counted as named · a source naming this crate
 not seen.
 
-**Six runs of these were void before they were valid** — five to the driver, one to a mutant body. The mutation driver's whitespace-tolerant pattern
-began with the line's indentation, swallowed the newline before it, and glued each mutant onto the end of the
-previous comment line. Five mutants failed to compile — and the driver, to its credit, printed the compile error rather than a verdict. Two more were my own sloppy bodies: one disabled the whole matcher instead of one
-clause, one knocked out a neighbouring arm as well; a kill would not have meant what its name said. The driver
-now matches from the first non-blank character, refuses to print unless exactly one anchor was replaced, and
-labels a mutant that did not compile **INVALID — not a kill, not a survivor**.
+**Runs of M17–M30 void before they were valid — a count that is not on record.** The first pass ran
+on a driver whose whitespace-tolerant pattern began with the line's indentation and swallowed the newline
+before it, gluing each mutant onto the end of the previous comment line; some mutants failed to compile,
+and the driver printed the compile error rather than a verdict. Two further runs were void from my own
+mutant bodies: one disabled the whole matcher instead of one clause, one knocked out a neighbouring arm
+as well — a kill would not have meant what its name said. How many runs that first pass voided, **this
+record does not say**: its first draft gave six ("five to the driver, one to a mutant body"), then seven
+(five compile failures and "two more" bodies); §15.6(36)(a) said fourteen. Those were attempts to describe one unlogged run, they disagreed, and the instrument that would
+settle it — the pre-correction driver's output — was overwritten in place when the driver was corrected.
+(Round 7, R7-8: asked to reconcile them; they cannot be reconciled from evidence, and a corrected total
+would be a guess.) What *is* evidenced: the corrected driver (`mutants_r6.py`) and its rerun
+(`mutants_r6b.log`) — 14 entries, 13 killed, 1 refused (M22, whose anchor no longer matched; re-expressed
+as M22′ and killed in the round-7 run). The driver now matches from the first non-blank character, refuses
+to print unless exactly one anchor was replaced, and labels a mutant that did not compile **INVALID — not
+a kill, not a survivor**. From round 7 on, a faulty instrument's output is kept beside the corrected one's.
 
 ### 15.6 My errors this round (32–36)
 
@@ -1067,7 +1076,9 @@ labels a mutant that did not compile **INVALID — not a kill, not a survivor**.
     fix. Lesson: when a later fix covers an earlier guard's case, delete the earlier guard in the same commit.
 35. **Tokens, never substrings — written, then not transferred.** R6-3 is R5-1's mistake in the next function
     (cf. error 26: fail-closed written for one walk and not its sibling).
-36. **Instruments, again.** (a) The mutation driver voided fourteen runs and I nearly wrote them down.
+36. **Instruments, again.** (a) The mutation driver voided runs of the first M17–M30 pass — a count I
+    gave as six, then seven, then fourteen (§15.5) with no log behind any of the three, the pre-correction
+    driver's output having been overwritten — and I nearly wrote the survivors of that pass down as kills.
     (b) The dependency test as first written asserted on the *wrong half* of a `Result` — it would have passed
     with culprits present — and reported "3 workspace crates" for two, counting one crate under two path
     spellings. (c) `REFUTED_ROUTES` was a `const` nothing read; Clippy's all-targets line would have failed in
@@ -1236,3 +1247,309 @@ the set. No mutant is offered for the print: a number derived from the list it d
 **Error 39.** *A number quoted from what was believed, beside the command that printed it.* This is doctrine 17
 ("report numbers only with commands") obeyed in letter: the command ran, and its output was not read to the end.
 Lesson: when citing an instrument's line, copy the line. Orchestrator errors on this crate: **38 → 39**.
+
+## 16. Round 7 (2026-12-11) — six P1, one P2, two P3: a reader that knew what its author remembered, a package that read its unpacker's file, a check tested nowhere
+
+The reviewer's moment `audit-karpal-optics-r7` (gpt-6.1-sol) ran against docs `095eddf` / code `c97ee6a`. It died once
+on the provider's content filter after 7m18s, was resumed once (checkout verified untouched, scratch intact), and
+finished: **6 P1 / 1 P2 / 2 P3 — not converged.** Every finding was reproduced before it was adopted — on the real
+checkout and in real `cargo package` artifacts, in a detached worktree at `095eddf` — and every one was adopted;
+none was refuted. The fixes are `a7e2ac14`; then, for two things I found in my own fixes while writing the next
+contract, `1ae63a1` (§16.11) and `32218de` (§16.12).
+
+### 16.1 Findings and dispositions
+
+| Id | Sev | The finding | Reproduced as | The fix |
+|---|---|---|---|---|
+| R7-1 | P1 | `$m` followed by a combining mark (U+0301) read as `$m`; the `!` after it was not seen; a macro declared a file module through that metavariable | guard 49 / 0 on the fence; doctests 39 / 0 with the module file present, 38 / 1 without | names are read in **ASCII** ([`is_name_char`]); a non-ASCII character beside a name is a refusal ([`unreadable_name`]) |
+| R7-2 | P1 | a packaged crate read `../netlify.toml` — its unpacker's | the deployment test in a real package beside a foreign `netlify.toml` | a package's **root is the crate** ([`GuardPaths`]); the deployment file is a function of the paths ([`deployment_file`]); the guard's source is scanned for any other way up |
+| R7-3 | P1 | `["dependencies"]` read as an empty header: "0 workspace crates, 0 source files" — and a source naming the crate still passed | exactly that line printed; control failed | the **TOML parser** (§16.2) |
+| R7-4 | P1 | `'proc-macro' = true`, `['lib'] proc-macro = true` compiled as proc-macro crates and were walked past | `dependency_closure` returned `Ok` for three of four spellings | `proc-macro` / `proc_macro`, a key of `[lib]`, however spelled, quoted or dotted — and `proc-macro` in `crate-type` (§16.11) — read from the parsed manifest; every spelling compiled |
+| R7-5 | P1 | the four-quote string ending `cargo package` writes read as a string left open; a genuine package refused | **46 passed / 3 failed**, "string opened at byte 1082 is never closed" | the parser; the same package is 286 / 0 |
+| R7-6 | P1 | a dependency's macro ` ${concat(karpal_, optics)} ` reached the crate from a source that did not contain the name | guard 49 / 0, "2 workspace crates … 45 source files"; doctests 37 / 0 | [`can_assemble_a_name`]: `${` or `$$` in a dependency's source is a refusal; a source is read where the crate's manifest says, and may not `include!` or declare a module path (§16.12) |
+| R7-7 | P2 | the production filter over dependency sources lived in the real-tree test alone; disabled, 49 / 0 | the first (production) occurrence mutated → 49 / 0 | one entry point, [`check_dependency_sources`], for the real tree and every fixture |
+| R7-8 | P3 | §15.5's void-run counts disagree (six, seven; fourteen in §15.6) | read | §15.5 rewritten: the count is **not on record** and no total is asserted (§16.6) |
+| R7-9 | P3 | the package regression still said the known pages were "listed present-or-not" and asserted a vacuous `all` | read | it asserts the empty list it has |
+
+[`is_name_char`], [`unreadable_name`], [`GuardPaths`], [`deployment_file`], [`can_assemble_a_name`] and
+[`check_dependency_sources`] are in `karpal-optics/tests/book_examples_sync.rs` at `a7e2ac14`.
+
+### 16.2 A parser, not a reader (R7-3, R7-4, R7-5)
+
+Rounds 6 and 7 fixed the manifest reader four times, and each time the reviewer found the next spelling it did not
+know: `.workspace` inside a value; a string left open; an empty package name; then a quoted table header, a quoted
+key, and the four-quote ending. Every one of those is ordinary TOML. A reader written in the test knows what its
+author remembered; the `toml` crate knows TOML.
+
+So the blanker (`without_strings_and_comments`), the free-form-table rule (`is_free_form_table`), the pairing of
+keys from the blanked line with values from the raw one, and the two-spelling proc-macro test are **deleted**
+(doctrine 34: when a later fix covers an earlier guard's case, the earlier guard goes in the same commit). What they
+were -- 125 lines of manifest reading and 48 of dependency reading -- became [`parse_manifest`] (50
+lines: `Err` when the file cannot be read or is not TOML, a `toml::Table` otherwise) and the rules on top
+of it:
+
+- **Inheritance** ([`inherits_from_a_workspace`]): a key called `workspace` with the value `true`, read per table —
+  free-form in any `metadata` table and under a `workspace` table. Quoting and dotted keys are the parser's
+  business now: `version."workspace" = true` inherits; `['dependencies'] karpal-core = { 'workspace' = true }`
+  inherits.
+- **Dependencies**: the three tables cargo reads, at the root and under each target; a dependency named inline or
+  by its own table (`[dev-dependencies.renamed]`) is one entry; `path` and `package` are strings or a named
+  refusal; an empty package name is a refusal (it would stand for the root itself); any other table whose name says
+  "dependencies" is refused, never skipped. The directory a `path =` points at is the one walked
+  (`vendor/core`, and that crate's own `../../inner`), not `<root>/<name>`.
+- **Proc-macro** ([`declares_proc_macro`]): a key of `[lib]`, or the target's `crate-type`. Its doc says cargo
+  honours six spellings of the key and the list; that is compiled, not assumed: six proc-macro crates —
+  `proc-macro`, `proc_macro`, `'proc-macro'`, `"proc-macro"`, `['lib']`, and `lib.proc-macro = true` before any
+  table header — built to six host `.so` artifacts whose macros a dependent crate invoked; `proc-macro = false`
+  built to an `.rlib`, and the same invocation failed with E0433. The `crate-type` form is §16.11.
+  (A dotted key *after* a table header belongs to that table — `[package.lib]` is not `[lib]` — which is a
+  fixture's false premise I wrote and the reader corrected: error 44.)
+
+`toml` was already in the lockfile (`1.2.2+spec-1.1.0`, through `karpal-discovery`'s `toml = "1.1"`). It is now a
+dev-dependency of this crate — a pure library, no macros — and is named in the guard's one assumption beside
+`proptest` and `pulldown-cmark`: **three registry packages, four dev-dependencies** (two `pulldown-cmark`
+versions). The printed line says both counts.
+
+### 16.3 Names in ASCII (R7-1)
+
+A Rust identifier may continue with any non-ASCII character. The guard does not enumerate them. It reads a name as
+ASCII letters, digits, `_`, `#` (and a leading `$`), and **refuses a non-ASCII character beside one**: where such a
+name ends is not the guard's to know. That covers every continuation Rust allows, valid or not, and can only
+over-refuse. It applies in both places a name is read — after `$` and after `mod`. An ASCII name is still read as
+far as it goes, and what follows it decides: `$m:ident => { }` and `$m (x)` are not refused. The rule's own
+non-ASCII counterpart — `$名:ident => { }`, `$m` + a mark, with no `!` — is refused too, and is pinned: with
+non-ASCII letters read as name characters those were the only inputs that told the two rules apart (M57).
+
+### 16.4 A package locates itself in one place (R7-2) — and the fix's own mirror
+
+A package's root is the crate; `GuardPaths::repository` is the one place the crate directory is located; the
+deployment file is read through the paths. To keep it so, the guard's **own source is scanned on every run**
+([`every_path_above_the_crate_comes_from_guard_paths`]).
+
+The first scanner looked for `CARGO_MANIFEST_DIR`, the four characters `".."`, and `/..`. Its comment claimed every
+path above the crate. It would not have seen `join("../netlify.toml")` — the dots are followed by `/`, not a quote —
+nor a `.parent()`, an `ancestors()`, a `PathBuf::pop`, a `format!("{a}..{b}")`, or `Component::ParentDir`. I found
+this reading the scanner against its own comment before running its mutants; it is the same shape as the findings
+it exists for. The rule now sees: the crate's location read from the environment; a string holding `..`, in any
+spelling; `.parent()`, `.ancestors()`, `.pop()`, `ParentDir`. Each allowance is named with its reason —
+`repository`; `write_under`, the fixture writer, whose parents are of paths under a root it is given; the
+dependency-walk fixture, whose manifests name fabricated sibling crates; this file's own
+`include_str!("../book-examples.md")`, which resolves beside `tests/`, inside the crate; and `.pop()` on three
+named non-paths (a `String`, two `Vec`s).
+
+Two things back the rule, because on a clean file a hollow rule sees nothing and passes:
+
+- **Seven stray forms, one at a time**, injected into a function outside the allowances — `join("../…")`, `parent()`,
+  `format!("{a}..{b}")`, `ancestors()`, `PathBuf::pop`, `env::var("CARGO_MANIFEST_DIR")`, `Component::ParentDir` —
+  each failed the test **naming its line**, and the restored file passed (`scanner_sensitivity.log`).
+- **A corpus inside the test**: one line per way of going up must be seen; `1..2`, `a..=b`, `join("src")`,
+  `canonicalize()` must not be.
+
+What the rule still is not: a type checker. A way up written without those tokens — bytes assembled into a path —
+is not seen.
+
+### 16.5 One entry point; the two things a dependency's source can carry (R7-6, R7-7)
+
+"Does not mention this crate" did not imply "cannot assemble its name": a `macro_rules!` body holding
+`${concat(karpal_, optics)}` expands to the name where it is invoked. So the check refuses a dependency source that
+**contains `${` or `$$`** — tokens, not phrases, so a doc comment holding `${` is refused as well. On the real tree
+this costs nothing: 0 of the 45 dependency source files contain either.
+
+**What a dependency's source is** was the next question, and §16.12 is its answer: the files under the directory of
+the crate's library target, wherever its manifest says that is; and nothing in them may `include!` another file or
+declare a module path, because text reached that way is text the walk does not read.
+
+And the whole check — walk, read the closure's sources, refuse, report — is one function of two directories,
+[`check_dependency_sources`]. The real tree and every fabricated tree go through it. The fixtures that turn on it:
+a source naming the crate; three that can assemble the name (a `concat`, a `$$`, one in prose); a clean tree (the
+report's crates, file count and registry list asserted); a renamed package that *is* assumed (judged by the
+package, not the alias); an unnamed one; the crate named as its own dependency; a build-only dependency (not a
+doctest's); the crate inside a closure (never read as a dependency's source). With the production filter disabled
+on the real checkout, the fixture is what fails.
+
+### 16.6 Prose (R7-8, R7-9)
+
+§15.5's void-run paragraph gave three counts for one unlogged run. They cannot be reconciled from evidence: the
+pre-correction driver's output was overwritten in place when the driver was corrected. The paragraph now says the
+count is not on record, names what *is* evidenced (the corrected driver and its rerun: 14 entries, 13 killed, 1
+refused), and asserts no total. A faulty instrument's output is kept from now on.
+
+The package regression asserted `.all(known)` over a list a package makes empty. It asserts the empty list.
+
+### 16.7 Mutants this round — 67 applied, 67 killed by a named test
+
+Labels are the drivers' own (by pass), not renumbered into the M-series; M52–M57 continue it. A mutant is applied
+only if exactly one anchor matched, and one that did not compile is **INVALID — not a kill, not a survivor**.
+
+**Pass A, names (M52–M57):** a mark beside a metavariable's name not seen · `$` not a name's first character · a
+mark continuing a module's name not seen · a word boundary taken inside a non-ASCII word · `#` not a name
+character · non-ASCII letters read as name characters.
+
+**Pass B, the package (15):** the root left as the parent · the deployment file read beside a package · a missing
+deployment file read as a skip · an unreadable one read as a skip · the scanner's rule seeing nothing · each of its
+six tokens dropped in turn · only the bare `".."` seen in a string · the fixture writer's allowance removed · the
+named non-path pops not allowed · the in-crate `include_str!` not allowed.
+
+**Pass C, the parser (26):** inheritance read outside free-form tables · free form by `metadata` only · by
+`workspace` only · not read below the top table · proc-macro by the hyphenated key only · its value not compared ·
+another table read for `[lib]` · an empty package name accepted · the package not defaulted to the name · `path`
+never read · a path dependency resolved by name · an unknown dependency-like table skipped · dependencies under a
+target not read · build dependencies and dependencies' dev dependencies visible · a non-workspace normal dependency
+listed as registry · the crate's own sources read as a dependency's · `toml` not assumed (the real tree kills it) ·
+`pulldown-cmark` not assumed (the real tree) · a manifest that is not TOML read as empty · every manifest read as
+normalised · an unwalkable one read as a package's · a proc-macro crate by `crate-type` not seen · one by its key
+not seen · `crate_type`, the older spelling, not read · any crate type read as `proc-macro`.
+
+**Pass E, the entry point (7):** `${` only · `$$` only · an unnamed registry dev-dependency not refused · the crate
+among its own dependencies not refused · the file count not reported · the assumption matched by alias · the
+crate's own name not removed from the report. (Its two filter mutants, on the name only and on assembling only,
+moved with the filter into pass S: S9 and S10.)
+
+**Pass S, what a dependency's source is (13):** `include!` not seen · the word `include` refused, prose included · a
+path attribute not seen · any attribute beginning with `path` refused · a library at the crate's root read under
+`src/` · one in its own directory read under `src/` · a library outside the crate's directory not refused · the
+location compared without being resolved · a library path that is not a string read as `src` · the entry point's
+offences back to the name only · the name not looked for in a source · sources read under `src/` whatever the
+manifest says · a dependency with no sources walked as clean.
+
+Two survived the first run and were not argued away. **B1** — a package's root left as the parent — survived because
+no fixture asserted the root at all; one assertion was added. **E8** — the assumption matched by alias — survived
+because nothing drove a renamed assumed package through the whole check; one fixture was added. Five first-pass
+entries were INVALID and one REFUSED: mutant texts and anchors of mine, re-expressed, then killed.
+
+### 16.8 My errors this round (40–51)
+
+40. **Numbers recorded without their commands.** "Workspace 1,695 / 75 suites" had no command beside it. It was
+    `cargo test --workspace --all-features`. CI's line is plain `cargo test --workspace`; rerun that way the total
+    was 1,657 / 74, and for a moment a difference of 38 tests looked like a regression in other crates. The record
+    now carries the command with every number.
+41. **A cleanliness claim without its command.** Before round 7 was dispatched I wrote that the checkout had "0
+    untracked changes". Four untracked plan files and a `.pi/` directory were there, dated 8 June – 8 December. The
+    check that produced the claim is not on record, so what it looked at is unknown.
+42. **A filter hid the lint result.** The first Clippy run of the new code was piped through `grep -A12 | head -150`;
+    the visible lines were cargo's manifest warnings, and the exit code — 101, three errors in the new code — was in
+    the tail. It was read at the end, and fixed before any push. `01a526d` (§15.10) was this failure completed.
+43. **An invalid verification run, nearly read as evidence.** The first replay script had four faults of mine — a
+    closing quote misplaced in two `tar` lines, a regex aimed at the wrong manifest, a `restore` that reverted the
+    fix itself, a macro written without its feature attribute — and three of its lines described the *unfixed* tree
+    ("0 workspace crates", 49 guard tests). Recognised because those numbers were the reviewed HEAD's. The second
+    run is the one of record (`verify_final.log`); the first is kept (`verify.log`).
+44. **Fixtures encoding false premises.** A dotted key appended after `[package]` (it belongs to that table); a
+    closure's crates asserted by package name where the report says directory name; one expectation written for six
+    different manifests; two entries that redefined a key the parser refuses to duplicate. Each failed its own test;
+    the instrument worked.
+45. **A fix whose mirror I had not looked for** (doctrine 38): the scanner of §16.4, narrower than its comment.
+46. **Doc claims without probes.** A `$!` bullet added to the "probed and found not to compile" list from the
+    reviewer's observation, not from a compile — removed. "Cargo honours six spellings" stood on my reading of
+    cargo's source — compiled (§16.2).
+47. **My own fix's other form, looked for only by the next contract.** Round 7's contract asks of every "fixed":
+    *what other form does the construct have?* I asked it of the reviewer's findings and not of my R7-4 fix until
+    §16.11's probe; the fix had gone in with a doc comment naming six spellings as if they were the construct.
+48. **A run voided by the environment the previous command left.** The replay script was started from a shell in
+    which `CARGO_TARGET_DIR` had been exported for a snapshot: `cargo package` reported exit 0 and wrote its
+    artifact elsewhere, and four package sections reported "exit 0" beside files that did not exist. Nothing from
+    that run is cited; the script now runs with the variable unset.
+49. **A fix drafted with a step up a directory.** `source_root`'s first draft took the library's directory with
+    `.parent()`. The scanner of §16.4 refused it before any test ran — the fix's own instrument, on its author.
+    The rewrite takes the declared path without its last component and resolves both paths before asking whether
+    one lies inside the other; the draft's lexical `strip_prefix` would have let `src/../..` through.
+50. **A fixture asking the wrong function.** "A dependency with no sources" was put to the walk, which is closed
+    there; the refusal lives in the read. The closure came back `Ok` and said so.
+51. **Replay patterns older than the code.** The replay script's `grep` patterns and its R7-7 mutation anchor
+    predated the new message and the moved filter. One line printed the *unmutated* check's failure under the
+    R7-7 heading, with the mutation step's own `AssertionError` beside it. Read, not cited; the section was
+    rewritten to disable each production arm in turn.
+
+### 16.9 Gates after the round-7 fixes (`a7e2ac14`, `1ae63a1`, `32218de`)
+
+Each row is the command that produced the number. Both toolchains were run: **CI's** (`nightly-2026-12-10`,
+1.102.0-nightly) and **local** (`1.101.0-nightly`, the one `rust-toolchain.toml` resolves).
+
+| Gate | Command | Result |
+|---|---|---|
+| karpal-optics, both | `cargo test -p karpal-optics` | **286 / 0 / 7 ignored** at each of the three commits, 4 suites = 196 lib + **52 guard** (+1 ignored regenerator) + 38 doctests (283 + 3) |
+| workspace, features on, both | `cargo test --workspace --all-features` | **1,698 / 0 / 12 / 75 suites** (1,695 + 3), on each toolchain |
+| workspace, CI's line, both | `cargo test --workspace` | 1,658 / 0 / 12 / 74, on each toolchain |
+| discovery + lonis, both | `cargo test -p karpal-discovery --features lonis` | 150 / 0, 24 suites, on each toolchain |
+| Clippy, both CI lines, both toolchains | `cargo clippy --workspace -- -D warnings`; the five-crate all-targets line | exit 0, exit 0, four times — after three errors in the new code were read and fixed (error 42) |
+| fmt, both | `cargo fmt --all --check` | exit 0 |
+| rustdoc | CI's line with `-D warnings -D missing-docs` on both toolchains; `cargo doc --workspace --no-deps` | exit 0, **0 unresolved**, all three |
+| no_std, both | `cargo build --no-default-features -p karpal-core -p karpal-profunctor -p karpal-topos` | exit 0 on each toolchain |
+| mdBook 0.5.3 | `mdbook build book`, `mdbook build book-ja` | exit 0, 0 warning or error lines each; books untouched |
+| property, both | `PROPTEST_CASES=4096 cargo test -p karpal-optics` | 286 / 0 on each toolchain; no `proptest-regressions/` |
+| four real packages | `cargo package -p karpal-optics`, each unpacked into a **fresh** directory: plain; description saying `.workspace`; a metadata `workspace` key; the four-quote ending (retained in the packaged manifest) | **286 / 0 / 7 each**, published `karpal-core` 0.9.1; run at each code commit's tree (`verify_final.log`, `verify_1ae63a1.log`, `verify_32218de.log`) |
+| a package beside a foreign `netlify.toml` | the plain package, an unknown mdBook version pinned beside it | whole guard **52 / 0 / 1** (was a failure) |
+| the reviewed inputs, on the real checkout | R7-1's fence; R7-6's macro; R7-3's header, with and without a source naming the crate; R7-7's filter disabled | each refused by name; the header reads "2 workspace crates (karpal-core, karpal-profunctor), 45 source files"; with the filter off, the fixture fails |
+| the copy | the ignored regenerator, then `cmp` against a non-empty before-file | byte-identical, **42,266 bytes** (header edited by hand: the non-ASCII rule, the two refusals, three packages) |
+| the books | `inventory.py` | 98 pages, 823 fences, **667 runnable rust**, 0 `mod`, 0 `include`, 0 `path =`, 1 `$` (`reference/arrow-family.md`) |
+| committed snapshot | each of `a7e2ac14`, `1ae63a1`, `32218de` checked out in a detached worktree: crate tests, both Clippy lines, fmt, rustdoc | 286 / 0; all exit 0, both toolchains; worktree clean, each time |
+| mutants | three drivers; each refuses unless exactly one anchor matched | **67 applied, 67 killed** (pass A 6, B 15, C 26, E 7, S 13), 0 survived, 0 invalid, 0 refused (after re-expression) |
+| CI on the fixing SHA | read after completion | see the triage comment on PR #189 |
+
+### 16.10 What is not claimed
+
+The token rule is still a convention with a stated boundary, not a parser of Rust: five sequences refused in the
+books, two more in dependency sources; it over-refuses on raw text by design (a `$ {` in a string, a doc comment
+holding `${`). The scanner of §16.4 sees tokens, not types. **Three registry packages are assumed, not certified** —
+`proptest`, `pulldown-cmark`, `toml` — and nothing here audits what they export. A hand-normalised checkout with a
+stray marker is still indistinguishable from a package by the two facts. The filesystem work ran on Linux as uid
+1000. For a `crate-type = ["proc-macro"]` target `cargo metadata` reports `crate_types: []`; it is the compile —
+a host artifact whose macro a dependent invoked — that §16.11 rests on, not metadata. A package still cannot compare copied book bodies against books it does not contain.
+
+The parser settles TOML, not cargo: a manifest that is valid TOML and says something cargo rejects (`package = ""`,
+say) is refused here by a rule written for it, and one nobody has written a rule for would be read as it parses. And
+"a dependency's source" is a rule about tokens: the files under the library's directory, read whole, refused for four
+sequences. A proc-macro crate among the *assumed* registry packages, or text reached by a construct nobody has
+written a rule for, is outside it.
+Forwarded unchanged: the floating nightly; **74** runnable `karpal_std` fences in the books that no test in this
+repository compiles (crate 16 / Phase 17); the karpal-verify feature guide versus CI's `--no-default-features`.
+
+### 16.11 Own finding, before round 8 was dispatched (`1ae63a1`)
+
+Round 7's contract asks of every "fixed": *what other form does the construct have?* Asked of my own R7-4 fix, the
+answer was immediate. The construct is "a proc-macro crate"; `a7e2ac14` decided it by the `[lib]` key alone. Cargo
+makes a crate a proc-macro crate a second way — `proc-macro` in the target's `crate-type` (`crate_type` before the
+2024 edition) — and only linted it ("should only specify `proc-macro = true`") while building it as one. Compiled
+to be sure, not read: two such crates, hyphen and underscore, each built to a host `.so`, and a dependent that
+invoked both macros failed with E0428 — *the name `installed` is defined twice* — which is the two expansions
+meeting. Neither says `proc-macro = true`.
+
+Why it matters more than a missed spelling: a proc-macro crate is ordinary Rust. It can hold no literal name and no
+`${`, and still emit this crate's name at run time — `format!(…).parse::<TokenStream>()`. The refusal of a
+proc-macro crate in the closure is by **what it is**, not by its text; text is what the source check is for. A
+closure that walked one as an ordinary workspace crate was checking text where only the crate's kind decides.
+
+[`declares_proc_macro`] reads both ways. Three positive spellings of `crate-type` and two negatives are fixtures
+(ordinary crate types; the key as a string, which cargo rejects). Mutants C23–C26 on the new arms are killed by
+name. The rest of the gates are unchanged: 286 / 0 / 7 on both toolchains, lint and rustdoc 0, four real packages
+286 / 0 at `1ae63a1`'s tree.
+
+### 16.12 Own finding, before round 8 was dispatched (`32218de`)
+
+The contract's third question, asked of my own R7-6 fix: *what other form does the construct have?* The construct
+was "a dependency's source", and the guard read it as the `.rs` files under `src/`. Rust has a construct whose
+purpose is to make a source say what another file says. Reproduced on the real checkout at `1ae63a1`, before
+anything was changed: with `include!("../secret.rs");` in `karpal-core/src/lib.rs` and a macro naming
+`karpal_optics::SimpleLens` in `karpal-core/secret.rs`, the guard printed **"none naming this crate … 45 source
+files" (52 / 0)**, and with `karpal_core::r7_optic!();` in the copy the doctests ran **38 / 0**. A fence on a book
+page could reach this crate, compile, and be inventoried by nobody. Rounds 6 and 7 had written "none's source
+mentions this crate" six times.
+
+The same gap had two more shapes: a library its manifest puts somewhere other than `src/` (read in the wrong
+place, or "no sources" where there were some), and a module read through a `#[path = "…"]` attribute.
+
+- **Where**: under the directory of the crate's library target — `[lib] path`, else `src/` — located without a
+  step up from anywhere, required to exist, and to lie inside the crate's own directory once both are resolved.
+- **What**: four things refuse a file, each named in the message with its file: it names this crate; it can
+  assemble the name; it invokes `include!` — the word, then trivia, then `!`, so `include_str!` does not, nor
+  does prose that happens to say "include" (twice in `karpal-core` today; neither dependency uses `include_str!`);
+  it carries a `#[path = …]` attribute — so an attribute that merely begins with `path`, an ordinary `path = …`
+  assignment and a plain `mod tests;` do not.
+
+On the real checkout each production arm was disabled in turn, with a source carrying both a name and an
+`include!`: the fixture fails either way (`verify_h.log`). Pass S is thirteen mutants on these arms, all killed.
+The rest is unchanged: 286 / 0 / 7 on both toolchains, lint and rustdoc 0, four real packages 286 / 0 at
+`32218de`'s tree.
+
+What is still not claimed is in §16.10: the rule sees tokens. A proc-macro crate among the assumed registry
+packages — the ones the guard *assumes* about — can emit any name at all, and that is the assumption's cost, stated.
