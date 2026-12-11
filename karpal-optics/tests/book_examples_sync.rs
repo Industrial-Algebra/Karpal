@@ -41,8 +41,11 @@
 //! dependency, so its doctests cannot compile that form.
 //!
 //! **The package marker is read first and decides everything.** With
-//! [`PACKAGED_MARKER`] beside the crate, nothing beside it is looked at: a
-//! package's parent directory belongs to whoever unpacked it. Without it this
+//! the package marker [`PACKAGED_MARKER`] beside the crate *and* a manifest
+//! `cargo package` wrote (no `.workspace` key left), nothing beside it is
+//! looked at: a package's parent directory belongs to whoever unpacked it.
+//! A stray marker in a checkout is refused, so that it can never turn the
+//! books off. Without it this
 //! is a checkout, and the books and READMEs are discovered. (Round 5, R5-3:
 //! discovery used to switch on "a book root exists beside me", so a package
 //! unpacked next to an empty `book/src/` failed claiming ten missing pages.)
@@ -411,6 +414,32 @@ const NO_BOOKS_SKIP: &str = "skip: no books in this checkout";
 /// that fails -- deleting the books, or `netlify.toml`, must not silence the
 /// guard that watches them.
 const PACKAGED_MARKER: &str = "Cargo.toml.orig";
+
+/// A manifest as `cargo package` writes it: every workspace key resolved. A
+/// real packaged `karpal-optics` manifest carries no `.workspace` at all.
+const PACKAGED_MANIFEST: &str = "[package]\nname = \"karpal-optics\"\nversion = \"0.9.1\"\n\n[dependencies.karpal-core]\nversion = \"0.9.1\"\n";
+
+/// A manifest as the repository carries it: the keys `cargo package` resolves.
+const CHECKOUT_MANIFEST: &str = "[package]\nname = \"karpal-optics\"\nversion.workspace = true\n\n[dependencies]\nkarpal-core.workspace = true\n";
+
+/// Does the manifest at `path` look packaged -- no `.workspace` key left?
+/// `Err` when it cannot be read.
+fn manifest_is_normalised(path: &std::path::Path) -> Result<bool, String> {
+    std::fs::read_to_string(path)
+        .map(|m| !m.contains(".workspace"))
+        .map_err(|e| format!("{} cannot be read ({e})", path.display()))
+}
+
+/// Make the fabricated crate in `crate_rel` a package, as `cargo package`
+/// leaves it: the marker beside a normalised manifest.
+fn package_crate(root: &std::path::Path, crate_rel: &str) {
+    write_under(
+        root,
+        &format!("{crate_rel}/{PACKAGED_MARKER}"),
+        "# the original manifest\n",
+    );
+    write_under(root, &format!("{crate_rel}/Cargo.toml"), PACKAGED_MANIFEST);
+}
 
 /// The book pages known to carry runnable optics examples -- five per language.
 ///
@@ -921,6 +950,14 @@ struct GuardPaths {
     root: std::path::PathBuf,
     /// [`PACKAGED_MARKER`], in the crate root.
     packaged: std::path::PathBuf,
+    /// The crate's `Cargo.toml`, read to decide whether this is a package.
+    manifest: std::path::PathBuf,
+    /// **A package is two facts**: the marker is there, *and* the manifest
+    /// beside it is one `cargo package` wrote -- no `.workspace` key left. A
+    /// stray marker in a checkout, where the manifest still says
+    /// `karpal-core.workspace = true`, is not a package ([`check`] refuses
+    /// it). The marker alone used to turn the books off.
+    is_package: bool,
     /// The doctest source rustdoc compiles; always present in the crate.
     copy: std::path::PathBuf,
     /// The crate README; always present in the crate.
@@ -967,7 +1004,9 @@ impl GuardPaths {
     /// labels are relative to, `crate_dir` where the crate actually is.
     fn in_dirs(repo_root: &std::path::Path, crate_dir: std::path::PathBuf) -> Self {
         let packaged = crate_dir.join(PACKAGED_MARKER);
-        let (books, unreadable) = if packaged.exists() {
+        let manifest = crate_dir.join("Cargo.toml");
+        let is_package = packaged.exists() && manifest_is_normalised(&manifest).unwrap_or(false);
+        let (books, unreadable) = if is_package {
             // The known pages, present or not -- and nothing discovered.
             (
                 KNOWN_OPTICS_PAGES
@@ -985,6 +1024,8 @@ impl GuardPaths {
         Self {
             root: repo_root.to_path_buf(),
             packaged,
+            manifest,
+            is_package,
             copy: crate_dir.join("book-examples.md"),
             readme: crate_dir.join("README.md"),
             books,
@@ -1047,6 +1088,27 @@ fn unreadable(path: impl AsRef<std::path::Path>, e: std::io::Error) -> String {
 /// comparison is skipped; all absent with no marker, or any known page missing,
 /// is a broken checkout and fails, naming what is missing.
 fn check(paths: &GuardPaths) -> Result<Outcome, String> {
+    // A marker without a normalised manifest is not a package. It must never
+    // turn the books off in a checkout -- so it is refused before anything is
+    // read, whether or not the books are present.
+    if paths.packaged.exists() && !paths.is_package {
+        let why = match manifest_is_normalised(&paths.manifest) {
+            Ok(false) => format!(
+                "{} still carries workspace keys (`.workspace`), and `cargo package` \
+                 resolves every one of them away",
+                paths.manifest.display()
+            ),
+            Err(e) => e,
+            Ok(true) => unreachable!("a normalised manifest beside the marker is a package"),
+        };
+        return Err(format!(
+            "{} is there, but {why}: so this is not a packaged crate. The marker is \
+             stray, or the manifest was replaced -- remove whichever is wrong. A package \
+             marker must never turn off the books in a checkout",
+            paths.packaged.display()
+        ));
+    }
+
     let readme = match read_book(&paths.readme) {
         Ok(Some(md)) => md,
         Ok(None) => {
@@ -1078,7 +1140,7 @@ fn check(paths: &GuardPaths) -> Result<Outcome, String> {
     // A package marker and a book page beside it cannot both be right: a
     // package has no books, and a checkout has no marker. Say so rather than
     // pick one to believe.
-    if let Some((path, _)) = present.first().filter(|_| paths.packaged.exists()) {
+    if let Some((path, _)) = present.first().filter(|_| paths.is_package) {
         return Err(format!(
             "a package marker and a book page cannot both be right: {} says this is a \
              packaged crate, yet {} is beside it. A package has no books and a checkout has \
@@ -1092,7 +1154,7 @@ fn check(paths: &GuardPaths) -> Result<Outcome, String> {
     // Only the known pages can be absent: a discovered page exists by
     // construction.
     let books_skipped = present.is_empty();
-    if books_skipped && !paths.packaged.exists() {
+    if books_skipped && !paths.is_package {
         return Err(format!(
             "no book page is present in this checkout and {} does not exist, so this \
              is not a packaged crate. A repository checkout carries all {} known \
@@ -1715,13 +1777,8 @@ fn deployed_mdbook_version(toml: &str) -> Result<String, String> {
 #[test]
 fn packaged_crate_skips_the_book_comparison() {
     let root = scratch_dir("packaged-layout");
-    // `cargo package` leaves this beside the normalised manifest in every crate.
-    write_under(
-        &root,
-        &crate_file(PACKAGED_MARKER),
-        "# the original manifest
-",
-    );
+    // `cargo package` leaves the marker beside a normalised manifest.
+    package_crate(&root, "karpal-optics");
     write_under(
         &root,
         &crate_file("README.md"),
@@ -1779,8 +1836,8 @@ fn packaged_crate_skips_the_book_comparison() {
 
 /// (l′) Absence alone is not a skip. A checkout with every book page removed
 /// and no [`PACKAGED_MARKER`] is a checkout that lost its books: the guard fails
-/// rather than going quiet, and says why. Creating the marker -- and nothing
-/// else -- is what turns the same tree into the packaged layout.
+/// rather than going quiet, and says why. Only the marker *and* a normalised
+/// manifest together turn the same tree into the packaged layout.
 #[test]
 fn removed_books_do_not_skip_the_guard_without_the_packaged_marker() {
     let root = scratch_dir("books-removed");
@@ -1803,11 +1860,21 @@ fn removed_books_do_not_skip_the_guard_without_the_packaged_marker() {
     );
     assert!(err.contains("not a packaged crate"), "{err}");
 
+    // The marker alone is not enough (round 5): a package is the marker *and*
+    // a manifest `cargo package` wrote. A marker beside the checkout's
+    // manifest is refused -- so that it can never turn the books off.
     write_under(
         &root,
         &crate_file(PACKAGED_MARKER),
         "# the original manifest\n",
     );
+    write_under(&root, &crate_file("Cargo.toml"), CHECKOUT_MANIFEST);
+    let err = check(&paths_under(&root))
+        .expect_err("a stray marker beside a checkout manifest is refused");
+    assert!(err.contains("must never turn off the books"), "{err}");
+    assert!(err.contains("still carries workspace keys"), "{err}");
+
+    write_under(&root, &crate_file("Cargo.toml"), PACKAGED_MANIFEST);
     let outcome = check(&paths_under(&root))
         .unwrap_or_else(|e| panic!("with the marker this is the packaged layout:\n{e}"));
     assert_eq!(outcome.notice, Some(NO_BOOKS_SKIP));
@@ -1966,6 +2033,7 @@ fn in_step_tree(tag: &str) -> std::path::PathBuf {
         &crate_file("book-examples.md"),
         &format!("```rust\n{body}```\n"),
     );
+    write_under(&root, &crate_file("Cargo.toml"), CHECKOUT_MANIFEST);
     root
 }
 
@@ -2205,11 +2273,7 @@ fn code_that_reaches_the_crate_without_naming_it_is_refused() {
 
     // ... and the README is covered in every layout, the packaged one included.
     let pkg = scratch_dir("generated-import-package");
-    write_under(
-        &pkg,
-        &crate_file(PACKAGED_MARKER),
-        "# the original manifest\n",
-    );
+    package_crate(&pkg, "karpal-optics");
     write_under(
         &pkg,
         &crate_file("README.md"),
@@ -2418,11 +2482,7 @@ fn readmes_beside_the_books_are_discovered_and_must_be_in_the_copy() {
 fn a_package_in_a_versioned_directory_is_recognised_by_its_marker() {
     let root = scratch_dir("package-versioned-directory");
     let versioned = |rel: &str| format!("karpal-optics-0.9.1/{rel}");
-    write_under(
-        &root,
-        &versioned(PACKAGED_MARKER),
-        "# the original manifest\n",
-    );
+    package_crate(&root, "karpal-optics-0.9.1");
     write_under(
         &root,
         &versioned("README.md"),
@@ -2451,17 +2511,59 @@ fn a_package_in_a_versioned_directory_is_recognised_by_its_marker() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// (w⁗) A stray marker in a checkout must not turn the books off -- with the
+/// books present or removed. (Round 5: with a stray `Cargo.toml.orig` and the
+/// ten known pages missing, the guard printed its skip line and passed. A
+/// package is the marker *and* a manifest `cargo package` wrote.)
+#[test]
+fn a_stray_marker_in_a_checkout_does_not_turn_the_books_off() {
+    let root = in_step_tree("stray-marker");
+    write_under(
+        &root,
+        &crate_file(PACKAGED_MARKER),
+        "# the original manifest\n",
+    );
+    let paths = paths_under(&root);
+    assert!(paths.packaged.exists() && !paths.is_package);
+
+    // Books present: the checkout's rules apply, and the stray marker is
+    // named rather than tolerated.
+    let err = check(&paths).expect_err("a stray marker is refused, books or no books");
+    assert!(err.contains("must never turn off the books"), "{err}");
+
+    // Manifest missing: the guard cannot say whether this is a package, and
+    // "cannot tell" is not "package".
+    let manifest = root.join(crate_file("Cargo.toml"));
+    std::fs::remove_file(&manifest).expect("remove the manifest");
+    let err = check(&paths_under(&root)).expect_err("a marker beside no manifest is refused");
+    assert!(
+        err.contains("cannot be read") && err.contains("must never turn off the books"),
+        "{err}"
+    );
+    write_under(&root, &crate_file("Cargo.toml"), CHECKOUT_MANIFEST);
+
+    // Books removed: still not a skip. The marker alone decided this before.
+    for rel in KNOWN_OPTICS_PAGES {
+        std::fs::remove_file(root.join(rel)).expect("remove a known page");
+    }
+    let err = check(&paths_under(&root))
+        .expect_err("a stray marker must not turn a checkout without books into a package");
+    assert!(err.contains("must never turn off the books"), "{err}");
+    assert!(
+        !err.contains("skip: no books"),
+        "the books may not be skipped on a marker alone: {err}"
+    );
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// (w″) A package marker and a real book page beside it cannot both be
 /// right. The guard says so instead of picking one to believe (round 5,
 /// R5-3's fix makes the marker decide; this is the other half of that rule).
 #[test]
 fn a_package_with_a_checkout_s_book_beside_it_is_refused_as_ambiguous() {
     let root = in_step_tree("package-beside-books");
-    write_under(
-        &root,
-        &crate_file(PACKAGED_MARKER),
-        "# the original manifest\n",
-    );
+    package_crate(&root, "karpal-optics");
     let err =
         check(&paths_under(&root)).expect_err("a marker and a known book page are a contradiction");
     assert!(err.contains("cannot both be right"), "{err}");
@@ -2476,11 +2578,7 @@ fn a_package_with_a_checkout_s_book_beside_it_is_refused_as_ambiguous() {
 #[test]
 fn in_a_package_nothing_beside_the_crate_is_walked() {
     let root = scratch_dir("package-no-neighbours");
-    write_under(
-        &root,
-        &crate_file(PACKAGED_MARKER),
-        "# the original manifest\n",
-    );
+    package_crate(&root, "karpal-optics");
     write_under(
         &root,
         &crate_file("README.md"),
@@ -2612,7 +2710,7 @@ fn a_readme_that_is_a_directory_is_a_failure() {
 #[test]
 fn dependencies_do_not_reexport_this_crate() {
     let crate_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    if crate_dir.join(PACKAGED_MARKER).exists() {
+    if GuardPaths::repository().is_package {
         println!("skip: a package has no dependencies' sources beside it");
         return;
     }
@@ -2753,7 +2851,7 @@ fn render_copy(paths: &GuardPaths, current: &str) -> Result<String, String> {
 fn write_the_copy_from_the_pages() {
     let paths = GuardPaths::repository();
     assert!(
-        !paths.packaged.exists(),
+        !paths.is_package,
         "the copy is written from a checkout, never from a package"
     );
     let current = std::fs::read_to_string(&paths.copy).expect("read the copy");
@@ -2787,11 +2885,10 @@ fn both_renderers_agree_on_every_page() {
             Ok(Some(md)) => md,
             Ok(None) => {
                 assert!(
-                    paths.packaged.exists(),
-                    "{} is absent and {} does not exist, so this is not a packaged \
-                     crate: a checkout must carry every page the guard compares",
+                    paths.is_package,
+                    "{} is absent and this is not a packaged crate: a checkout must carry \
+                     every page the guard compares",
                     path.display(),
-                    paths.packaged.display()
                 );
                 continue;
             }
