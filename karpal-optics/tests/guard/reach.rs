@@ -741,53 +741,74 @@ impl DoctestEnvironment {
         }
     }
 
-    /// Ask `rustdoc --test` to compile `attempt.source` as a `rust,no_run`
-    /// fence in `attempt.out_dir`, without executing it. Returns `Ok((false, ""))`
-    /// when `self.rustc` is a scripted compiler with no sibling `rustdoc`.
+    /// Ask `rustdoc --test -` (stdin, source-less) to compile `attempt.source`
+    /// as a `rust,no_run` fence in an empty directory, without executing it.
+    /// Returns `Ok((false, ""))` when `self.rustc` is a scripted compiler with
+    /// no sibling `rustdoc`.
     fn compile_with_rustdoc(&self, attempt: &Attempt<'_>) -> Result<(bool, String), String> {
         let Some(rustdoc) = self.sibling_rustdoc() else {
             return Ok((false, String::new()));
         };
-        let md = attempt.out_dir.join("fence.md");
         let fence = longer_backtick_fence(attempt.source);
-        let content = format!("{fence}rust,no_run\n{}\n{fence}\n", attempt.source);
-        std::fs::write(&md, content)
-            .map_err(|e| format!("could not write {}: {e}", md.display()))?;
-        let errors = attempt.out_dir.join("rustdoc-errors");
-        let err_file = std::fs::File::create(&errors)
-            .map_err(|e| format!("could not create {}: {e}", errors.display()))?;
-        let out_file = err_file
-            .try_clone()
-            .map_err(|e| format!("could not clone {}: {e}", errors.display()))?;
-        let child = Command::new(&rustdoc)
-            .arg("--test")
-            .arg(&md)
-            .arg(attempt.edition)
-            .args(attempt.arguments)
-            .current_dir(attempt.out_dir)
-            .stdin(Stdio::null())
-            .stdout(out_file)
-            .stderr(err_file)
-            .spawn()
-            .map_err(|e| format!("could not run rustdoc ({}): {e}", rustdoc.to_string_lossy()))?;
-        let status = finish_within(child, attempt.limit)?;
-        let code = status.code().ok_or_else(|| {
-            format!(
-                "rustdoc ended by a signal ({status}), with no exit status: its verdict \
-                 cannot be read"
-            )
-        })?;
-        if code == 0 {
-            return Ok((true, String::new()));
-        }
-        let errors_text = std::fs::read_to_string(&errors).unwrap_or_default();
-        let first = errors_text
-            .lines()
-            .find(|line| line.contains("error[") || line.starts_with("error:"))
-            .or_else(|| errors_text.lines().find(|line| !line.trim().is_empty()))
-            .unwrap_or("")
-            .trim();
-        Ok((false, first.chars().take(240).collect()))
+        let markdown = format!("{fence}rust,no_run\n{}\n{fence}\n", attempt.source);
+        let rs_stdin = format!("#![doc = {markdown:?}]\n");
+        let err_scratch = new_scratch("rustdoc-err");
+        let empty_cwd = new_scratch("rustdoc-cwd");
+        let result = (|| -> Result<(bool, String), String> {
+            std::fs::create_dir_all(&err_scratch)
+                .map_err(|e| format!("could not create {}: {e}", err_scratch.display()))?;
+            std::fs::create_dir_all(&empty_cwd)
+                .map_err(|e| format!("could not create {}: {e}", empty_cwd.display()))?;
+            let errors = err_scratch.join("rustdoc-errors");
+            let err_file = std::fs::File::create(&errors)
+                .map_err(|e| format!("could not create {}: {e}", errors.display()))?;
+            let out_file = err_file
+                .try_clone()
+                .map_err(|e| format!("could not clone {}: {e}", errors.display()))?;
+            let mut child = Command::new(&rustdoc)
+                .arg("--test")
+                .arg("-")
+                .arg(attempt.edition)
+                .args(attempt.arguments)
+                .current_dir(&empty_cwd)
+                .stdin(Stdio::piped())
+                .stdout(out_file)
+                .stderr(err_file)
+                .spawn()
+                .map_err(|e| {
+                    format!("could not run rustdoc ({}): {e}", rustdoc.to_string_lossy())
+                })?;
+            {
+                let mut stdin = child
+                    .stdin
+                    .take()
+                    .ok_or_else(|| "rustdoc's standard input was not captured".to_string())?;
+                stdin
+                    .write_all(rs_stdin.as_bytes())
+                    .map_err(|e| format!("could not hand the fence to rustdoc: {e}"))?;
+            }
+            let status = finish_within(child, attempt.limit)?;
+            let code = status.code().ok_or_else(|| {
+                format!(
+                    "rustdoc ended by a signal ({status}), with no exit status: its verdict \
+                     cannot be read"
+                )
+            })?;
+            if code == 0 {
+                return Ok((true, String::new()));
+            }
+            let errors_text = std::fs::read_to_string(&errors).unwrap_or_default();
+            let first = errors_text
+                .lines()
+                .find(|line| line.contains("error[") || line.starts_with("error:"))
+                .or_else(|| errors_text.lines().find(|line| !line.trim().is_empty()))
+                .unwrap_or("")
+                .trim();
+            Ok((false, first.chars().take(240).collect()))
+        })();
+        let _ = std::fs::remove_dir_all(&err_scratch);
+        let _ = std::fs::remove_dir_all(&empty_cwd);
+        result
     }
 }
 

@@ -764,6 +764,8 @@ fn a_fence_returning_result_with_question_mark_compiles_as_rustdoc_does() {
         "let _x: i32 = \"7\".parse()?;\n{ Ok::<(), std::num::ParseIntError>(()) }\n",
         "let _x: i32 = \"7\".parse()?;\nErr::<(), std::num::ParseIntError>(\"x\".parse::<i32>().unwrap_err())\n",
         "let _x: i32 = \"7\".parse()?;\nOk::<(), std::num::ParseIntError>( /*\n x\n*/ ())\n",
+        "let _x: i32 = \"7\".parse()?;\nlet _text = include_str!(\"fence.md\");\nOk::<(), std::num::ParseIntError>(())\n",
+        "let _x: i32 = \"7\".parse()?;\nlet _text = include_str!(\"rustdoc-errors\");\nOk::<(), std::num::ParseIntError>(())\n",
     ] {
         assert!(
             environment()
