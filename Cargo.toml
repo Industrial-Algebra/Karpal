@@ -12,6 +12,7 @@ keywords = ["hkt", "functor", "algebraic", "category-theory", "fp"]
 categories = ["no-std", "rust-patterns"]
 
 [workspace.dependencies]
+toml = "1.1"
 karpal-core = { version = "0.9.1", path = "karpal-core" }
 karpal-profunctor = { version = "0.9.1", path = "karpal-profunctor" }
 karpal-optics = { version = "0.9.1", path = "karpal-optics" }

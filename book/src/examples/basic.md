@@ -32,20 +32,22 @@ fn load_config(env: &[(&str, &str)]) -> Option<String> {
 ## Optics
 
 ```rust
-use karpal_optics::{Lens, Prism};
+use karpal_optics::{Lens, Prism, SimpleLens, SimplePrism};
 
 // Lens: focus on a field
 struct User { name: String, age: u32 }
-let name_lens = Lens::new(|u: &User| u.name.clone(), |u, n| User { name: n, ..u });
+let name_lens: SimpleLens<User, String> =
+    Lens::new(|u: &User| u.name.clone(), |u: User, n: String| User { name: n, ..u });
 let user = User { name: "Alice".into(), age: 30 };
 let renamed = name_lens.set(user, "Bob".into());
 assert_eq!(renamed.name, "Bob");
 
-// Prism: focus on a variant
-let some_prism = Prism::new(
-    |x: Option<i32>| x.map(Ok).unwrap_or(Err(())),
-    |v: i32| Some(v),
-);
+// Prism: focus on a variant. The matcher returns the source itself as the
+// residual on a miss (prism law 3), so a non-match passes through unchanged.
+let some_prism: SimplePrism<Option<i32>, i32> =
+    Prism::new(|o: Option<i32>| o.ok_or(None), Some);
+assert_eq!(some_prism.preview(&Some(3)), Some(3));
+assert_eq!(some_prism.preview(&None), None);
 ```
 
 ## Diagram DSL

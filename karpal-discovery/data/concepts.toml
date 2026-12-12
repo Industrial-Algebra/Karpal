@@ -859,10 +859,10 @@ cost = "free"
 [[concepts]]
 id = "optic"
 name = "Optic"
-summary = "Bidirectional focus on a part of a structure: get/put-style access composed profunctorially (lenses, prisms, traversals as specializations)."
+summary = "A composable access path into a structure, in one of eight families — Iso, Lens, Prism, Traversal, Getter, Fold, Setter, Review — that differ in what they can do with the focus: Iso, Lens, Prism and Traversal read and write (each exposes a profunctor `transform`), Getter and Fold read only, Setter modifies without reading, and Review constructs without reading. The `Optic` marker trait groups all eight under one taxonomy; it is unsealed and empty, so it certifies neither laws nor auto traits."
 aliases = ["lens", "prism", "traversal", "iso"]
-math_concepts = ["optic", "profunctor optics", "bidirectional transformation"]
-problem_shapes = ["focus on part of a structure for get and put", "bidirectional access to a subpart"]
+math_concepts = ["optic", "profunctor optics"]
+problem_shapes = ["read, modify, or build one part of a nested structure without boilerplate field access", "compose an access path that stays type-safe as the data nests deeper", "keep one access path usable for getters, setters, and constructors of the same structure"]
 symbol_refs = ["karpal-optics::Optic"]
 stability = "stable"
 cost = "low"

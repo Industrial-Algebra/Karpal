@@ -6,7 +6,7 @@ Lens 合成、Prism、プロ関手変換を使った e コマースドメイン�
 
 現実世界のドメインモデルは **直積型** (名前付きフィールドを持つ構造体) と **直和型** (異なるバリアントを持つ列挙型) の両方を含みます。Karpal はそれらを扱うための二つの相補的なオプティクスを提供します:
 
-- **Lens** — 直積型内の単一フィールドに焦点を当てます。すべての直積はそのフィールドを持つため、Lens は常に成功します。Lens は `.then()` で合成し、深く入れ子になったフィールドに到達できます。
+- **Lens** — 直積型内の単一フィールドに焦点を当てます。すべての直積はそのフィールドを持つため、Lens は常に成功します。Lens は `.then()` で合成し、深く入れ子になったフィールドに到達できます; 合成結果も `Lens` です。
 - **Prism** — 直和型の単一バリアントに焦点を当てます。バリアントは存在する也可能で、Prism は優雅に失敗できます。Prism により、他に触れずに個別のバリアントをプレビュー・構築・変更できます。
 
 どちらのオプティクスも `transform` をサポートし、[Profunctor](../reference/profunctor-family.md) 抽象化 (`FnP`) を使って `A -> A` の内側の関数から再利用可能な `S -> S` 更新関数を生成します。これが合成可能で第一級のデータ変換の鍵です。
@@ -59,6 +59,12 @@ enum Payment {
 `SimpleLens<S, A>` は `Lens::new` で作成し、getter (`&S -> A`) と setter (`(S, A) -> S`) を取ります:
 
 ``` rust
+use karpal_optics::{Lens, SimpleLens};
+
+# #[derive(Clone)] struct Address { street: String, city: String, zip: String }
+# #[derive(Clone)] struct Customer { name: String, address: Address }
+# #[derive(Clone)] struct Order { id: u32, customer: Customer }
+
 fn customer_lens() -> SimpleLens<Order, Customer> {
     Lens::new(
         |o: &Order| o.customer.clone(),
@@ -85,9 +91,38 @@ fn city_lens() -> SimpleLens<Address, String> {
 
 ## `.then()` による Lens 合成
 
-個別の Lens は `.then()` で `ComposedLens` に合成します。これにより、getter と setter を手動で繋がずに深く入れ子になったフィールドに到達できます:
+個別の Lens は `.then()` で一つの `Lens` に合成します。これにより、getter と setter を手動で繋がずに深く入れ子になったフィールドに到達できます:
 
 ``` rust
+use karpal_optics::{Lens, SimpleLens};
+
+# #[derive(Clone)] struct Address { street: String, city: String, zip: String }
+# #[derive(Clone)] struct Customer { name: String, address: Address }
+# #[derive(Clone)] struct Order { id: u32, customer: Customer }
+# fn customer_lens() -> SimpleLens<Order, Customer> {
+#     Lens::new(|o: &Order| o.customer.clone(), |o, customer| Order { customer, ..o })
+# }
+# fn address_lens() -> SimpleLens<Customer, Address> {
+#     Lens::new(|c: &Customer| c.address.clone(), |c, address| Customer { address, ..c })
+# }
+# fn city_lens() -> SimpleLens<Address, String> {
+#     Lens::new(|a: &Address| a.city.clone(), |a, city| Address { city, ..a })
+# }
+# fn zip_lens() -> SimpleLens<Address, String> {
+#     Lens::new(|a: &Address| a.zip.clone(), |a, zip| Address { zip, ..a })
+# }
+# let order = Order {
+#     id: 1001,
+#     customer: Customer {
+#         name: "Alice Smith".into(),
+#         address: Address {
+#             street: "123 Main St".into(),
+#             city: "Springfield".into(),
+#             zip: "62701".into(),
+#         },
+#     },
+# };
+
 let order_city = customer_lens().then(address_lens()).then(city_lens());
 let order_zip  = customer_lens().then(address_lens()).then(zip_lens());
 
@@ -102,13 +137,21 @@ let updated = order_city.set(order.clone(), "Shelbyville".into());
 let uppercased = order_city.over(order.clone(), |c| c.to_uppercase());
 ```
 
-合成 Lens `order_city` は `ComposedLens<Order, String>` 型です。単純な Lens と同じ `get`、`set`、`over` 操作をサポートしますが、三レベル深く到達します: `Order -> Customer -> Address -> city`。
+合成 Lens `order_city` は `SimpleLens<Order, String>` 型です。単純な Lens と同じ `get`、`set`、`over` 操作をサポートしますが、三レベル深く到達します: `Order -> Customer -> Address -> city`。
 
 ## `FnP` による Lens 変換
 
 `transform` メソッドは Lens と内側の関数を再利用可能な更新関数に変換します。`FnP` プロ関手 (boxed 関数型) を使い、`A -> A` 関数を `S -> S` 関数に持ち上げます:
 
 ``` rust
+use karpal_optics::{Lens, SimpleLens};
+use karpal_profunctor::FnP;
+
+# #[derive(Clone)] struct Address { street: String, city: String, zip: String }
+# fn city_lens() -> SimpleLens<Address, String> {
+#     Lens::new(|a: &Address| a.city.clone(), |a, city| Address { city, ..a })
+# }
+
 let normalize_city: Box<dyn Fn(String) -> String> =
     Box::new(|c| c.trim().to_uppercase());
 let normalize_order_city = city_lens().transform::<FnP>(normalize_city);
@@ -129,6 +172,14 @@ let normalized = normalize_order_city(addr);
 `SimplePrism<S, A>` は `Prism::new` で作成し、マッチ関数 (`S -> Result<A, S>`) とビルド関数 (`A -> S`) を取ります。マッチはバリアントが一致すれば `Ok(a)` を返し、さもなくば元の値で `Err(s)` を返します:
 
 ``` rust
+use karpal_optics::{Prism, SimplePrism};
+
+# #[derive(Clone)] enum Payment {
+#     CreditCard { last4: String, exp: String },
+#     BankTransfer { iban: String },
+#     Wallet { provider: String, balance_cents: i64 },
+# }
+
 fn credit_card_prism() -> SimplePrism<Payment, (String, String)> {
     Prism::new(
         |p| match p {
@@ -169,6 +220,36 @@ Prism は三つのコア操作を提供します:
 - **`over(S, Fn(A) -> A) -> S`** — マッチすれば焦点のバリアントを変更; さもなくば変更なく通過させます。
 
 ``` rust
+use karpal_optics::{Prism, SimplePrism};
+
+# #[derive(Clone)] enum Payment {
+#     CreditCard { last4: String, exp: String },
+#     BankTransfer { iban: String },
+#     Wallet { provider: String, balance_cents: i64 },
+# }
+# struct Order { payment: Payment }
+# fn credit_card_prism() -> SimplePrism<Payment, (String, String)> {
+#     Prism::new(
+#         |p| match p {
+#             Payment::CreditCard { last4, exp } => Ok((last4, exp)),
+#             other => Err(other),
+#         },
+#         |(last4, exp)| Payment::CreditCard { last4, exp },
+#     )
+# }
+# fn wallet_prism() -> SimplePrism<Payment, (String, i64)> {
+#     Prism::new(
+#         |p| match p {
+#             Payment::Wallet { provider, balance_cents } => Ok((provider, balance_cents)),
+#             other => Err(other),
+#         },
+#         |(provider, balance_cents)| Payment::Wallet { provider, balance_cents },
+#     )
+# }
+# let order = Order {
+#     payment: Payment::CreditCard { last4: "4242".into(), exp: "12/25".into() },
+# };
+
 let cc = credit_card_prism();
 let wallet = wallet_prism();
 
@@ -198,6 +279,28 @@ let unchanged = wallet.over(order.payment.clone(), |(prov, bal)| {
 Lens と同様に、Prism は `transform` をサポートし再利用可能な `S -> S` 関数を生成します。変換された関数はバリアントがマッチすれば内側の変更を適用し、さもなくば値を変更なく返します:
 
 ``` rust
+use karpal_optics::{Prism, SimplePrism};
+use karpal_profunctor::FnP;
+
+# #[derive(Clone)] enum Payment {
+#     CreditCard { last4: String, exp: String },
+#     BankTransfer { iban: String },
+#     Wallet { provider: String, balance_cents: i64 },
+# }
+# struct Order { payment: Payment }
+# fn wallet_prism() -> SimplePrism<Payment, (String, i64)> {
+#     Prism::new(
+#         |p| match p {
+#             Payment::Wallet { provider, balance_cents } => Ok((provider, balance_cents)),
+#             other => Err(other),
+#         },
+#         |(provider, balance_cents)| Payment::Wallet { provider, balance_cents },
+#     )
+# }
+# let order = Order {
+#     payment: Payment::CreditCard { last4: "4242".into(), exp: "12/25".into() },
+# };
+
 let add_balance: Box<dyn Fn((String, i64)) -> (String, i64)> =
     Box::new(|(prov, bal)| (prov, bal + 2500));
 let add_wallet_balance = wallet_prism().transform::<FnP>(add_balance);
@@ -219,6 +322,50 @@ let still_cc = add_wallet_balance(order.payment.clone());
 実際には Lens と Prism を一緒に使います。Lens は直積型フィールドにドリルし; Prism は直和型バリアントで分岐します。この例は注文のコレクションを反復し両方のオプティクスを使うことを実演します:
 
 ``` rust
+use karpal_optics::{Lens, Prism, SimpleLens, SimplePrism};
+
+# #[derive(Clone)] struct Address { street: String, city: String, zip: String }
+# #[derive(Clone)] struct Customer { name: String, address: Address }
+# #[derive(Clone)] enum Payment {
+#     CreditCard { last4: String, exp: String },
+#     BankTransfer { iban: String },
+#     Wallet { provider: String, balance_cents: i64 },
+# }
+# #[derive(Clone)] struct Order { id: u32, customer: Customer, payment: Payment }
+# fn customer_lens() -> SimpleLens<Order, Customer> {
+#     Lens::new(|o: &Order| o.customer.clone(), |o, customer| Order { customer, ..o })
+# }
+# fn address_lens() -> SimpleLens<Customer, Address> {
+#     Lens::new(|c: &Customer| c.address.clone(), |c, address| Customer { address, ..c })
+# }
+# fn city_lens() -> SimpleLens<Address, String> {
+#     Lens::new(|a: &Address| a.city.clone(), |a, city| Address { city, ..a })
+# }
+# fn name_lens() -> SimpleLens<Customer, String> {
+#     Lens::new(|c: &Customer| c.name.clone(), |c, name| Customer { name, ..c })
+# }
+# fn bank_transfer_prism() -> SimplePrism<Payment, String> {
+#     Prism::new(
+#         |p| match p {
+#             Payment::BankTransfer { iban } => Ok(iban),
+#             other => Err(other),
+#         },
+#         |iban| Payment::BankTransfer { iban },
+#     )
+# }
+# let orders = vec![Order {
+#     id: 1001,
+#     customer: Customer {
+#         name: "Alice Smith".into(),
+#         address: Address {
+#             street: "123 Main St".into(),
+#             city: "Springfield".into(),
+#             zip: "62701".into(),
+#         },
+#     },
+#     payment: Payment::CreditCard { last4: "4242".into(), exp: "12/25".into() },
+# }];
+
 let order_city_lens = customer_lens().then(address_lens()).then(city_lens());
 
 for o in &orders {
@@ -245,6 +392,6 @@ for o in &orders {
 
 ワークスペースルートからこの例を実行:
 
-``` rust
+```text
 cargo run -p karpal-std --example domain_model_optics
 ```

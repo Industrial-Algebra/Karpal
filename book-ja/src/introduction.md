@@ -17,7 +17,7 @@
 - シューベルト交点型システム
 - 2-圏、豊饒圏、バイ圏
 
-すべて `no_std` サポートとプロパティベースの法則検証を備えています。
+`no_std` サポートはクレートが許す範囲で ([フィーチャーフラグ](guide/feature-flags.md) を参照)、およびプロパティベースの法則検証を全体に備えています。
 
 ## なぜ Karpal なのか?
 
@@ -29,7 +29,7 @@ Karpal はこれらのパターンに名前と法則を与え、それらをま�
 
 **汎用的トラバーサル。** `traverse` は任意の `Traversable` + `Applicative` のペアに対して機能します。`validate_batch` を一度書けば、`Vec`→`Result`、`HashMap`→`Option`、その他の組み合わせでも動作します:
 
-```rust
+```rust,ignore
 // 任意の Traversable コンテナと任意の Applicative エフェクトに対して動作
 fn validate_all<C: Traversable, F: Applicative>(items: C::Of<Raw>) -> F::Of<C::Item>
 ```
@@ -37,8 +37,30 @@ fn validate_all<C: Traversable, F: Applicative>(items: C::Of<Raw>) -> F::Of<C::I
 **合成可能なレンズ。** 入れ子になった構造体アクセサを手書きする代わりに、レンズを関数のように合成し、第一級の値として受け渡せます:
 
 ```rust
-let street_lens = address_lens.compose(street_name_lens);
-let updated = street_lens.over(company, |s| format!("{} (HQ)", s));
+use karpal_optics::{Lens, SimpleLens};
+
+#[derive(Clone)]
+struct Address { street: String, city: String }
+#[derive(Clone)]
+struct Company { name: String, hq: Address }
+
+let hq: SimpleLens<Company, Address> = Lens::new(
+    |c: &Company| c.hq.clone(),
+    |c, hq| Company { hq, ..c },
+);
+let street: SimpleLens<Address, String> = Lens::new(
+    |a: &Address| a.street.clone(),
+    |a, street| Address { street, ..a },
+);
+
+// 合成: Company から street へ二階層深く焦点を当てるレンズ
+let hq_street: SimpleLens<Company, String> = hq.then(street);
+
+let co = Company { name: "Acme".into(), hq: Address { street: "1 Main St".into(), city: "Springfield".into() } };
+let updated = hq_street.over(co, |s| format!("{s} (HQ)"));
+// レンズは street のみを変え、それ以外は変えない
+assert_eq!(updated.hq.street, "1 Main St (HQ)");
+assert_eq!(updated.hq.city, "Springfield");
 ```
 
 **法則保証された抽象化。** すべての `Monad` 実装は、左単位律・右単位律・結合律についてプロパティテストされます。自分の型に `Monad` を実装して間違えた場合、ユーザーの前にテストスイートがそれを検出します。

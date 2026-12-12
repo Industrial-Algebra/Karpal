@@ -48,13 +48,15 @@ Extends `Strong + Choice` with `wander` — the key ingredient for traversals.
 
 A profunctor that forgets the output: `P<A, B> = Box<dyn Fn(A) -> R>`.
 Implements `Profunctor`, `Strong`, and `Choice + Traversing` when `R: Monoid`.
-Used by `Getter`, `Fold`, and read-only optics.
+`karpal-optics` reads through an `Iso`, `Prism` or `Traversal` with it --
+`optic.transform::<ForgetF<String>>(f)` folds the foci. (`Getter` and `Fold` are
+not built on profunctors.)
 
 ### TaggedF
 
 A profunctor that ignores the input: `P<A, B> = B`.
 Implements `Profunctor` and `Choice` but **not** `Strong` (enforces write-only).
-Used by `Review`.
+No optic is built on it: `karpal-optics`'s `Review` holds a plain build function.
 
 ### FnP
 

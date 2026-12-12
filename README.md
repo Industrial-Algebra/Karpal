@@ -10,8 +10,9 @@ Traversal, Fold, and more), a category/arrow hierarchy, free constructions
 (Free Monad, Cofree Comonad, Coyoneda, Day Convolution), recursion schemes
 (cata, ana, hylo, histo, and more), adjunctions and advanced category theory
 (ends, coends, dinatural transformations), monad transformers (ExceptT,
-WriterT, ReaderT, StateT), and `do_!`/`ado_!` notation macros — all with
-`no_std` support and property-based law verification.
+WriterT, ReaderT, StateT), and `do_!`/`ado_!` notation macros — with `no_std`
+support where the crates allow it (see below) and property-based law
+verification.
 
 ## Workspace
 
@@ -432,6 +433,7 @@ Chain lenses with `.then()` to focus multiple levels deep:
 use karpal_optics::Lens;
 
 struct Company { name: String, ceo: Person }
+#[derive(Clone)]
 struct Person  { name: String, age: u32 }
 
 let ceo = Lens::new(

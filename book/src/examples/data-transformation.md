@@ -103,6 +103,15 @@ fn parse_all(records: Vec<RawRecord>) -> Option<Vec<Transaction>> {
 To modify individual fields of a `Transaction` without manually destructuring the struct, we define lenses. A `SimpleLens<S, A>` provides a getter (`S -> A`) and a setter (`(S, A) -> S`) for a single field:
 
 ``` rust
+use karpal_optics::{Lens, SimpleLens};
+
+# #[derive(Clone)] struct Transaction {
+#     id: u32,
+#     name: String,
+#     amount_cents: i64,
+#     category: String,
+# }
+
 fn amount_lens() -> SimpleLens<Transaction, i64> {
     Lens::new(
         |t: &Transaction| t.amount_cents,

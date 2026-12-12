@@ -1,6 +1,6 @@
 # フィーチャーフラグ
 
-各クレートは `no_std` 互換性のための `std` および `alloc` フィーチャーゲートをサポートします。
+以下の表で ✅ の付いたクレートが `no_std` 互換性のための `std` および `alloc` フィーチャーゲートをサポートします; それ以外は `std` が必要です。
 
 ## デフォルトフィーチャー
 
@@ -43,7 +43,7 @@ karpal-core = { version = "0.7", default-features = false }
 |---------|----------------------|---------|-------|-------|
 | `karpal-core` | ✅ | ✅ | ✅ | HKT エンコーディング、関手階層、Semigroup/Monoid は alloc なしで動作 |
 | `karpal-profunctor` | ✅ | ✅ | ✅ | Profunctor、Strong、Choice、FnP |
-| `karpal-optics` | ✅ | ✅ | ✅ | Lens、Prism、合成 |
+| `karpal-optics` | ❌ | ❌ | ✅ | std 専用: 全体で `Arc`/`Vec` を使用し、`Traversal::transform` が必要とする `karpal-profunctor` の `Traversing` も alloc ゲート付き |
 | `karpal-arrow` | ✅ | ✅ | ✅ | Arrow 階層 |
 | `karpal-free` | ✅ | ✅ | ✅ | 自由構成 (ほとんどは alloc が必要) |
 | `karpal-recursion` | ✅ | ✅ | ✅ | 帰納スキーム |
@@ -58,4 +58,4 @@ karpal-core = { version = "0.7", default-features = false }
 | `karpal-higher` | ✅ | ✅ | ✅ | 2-圏、豊饒圏 |
 | `karpal-std` | ❌ | ❌ | ✅ | プレリュード再エクスポート (全クレートを取り込む) |
 
-CI はプッシュのたびに `cargo build --no-default-features -p karpal-core -p karpal-profunctor` でこれを検証します。
+CI はプッシュのたびに以下のクレートをデフォルトフィーチャーなしでビルドします (`.github/workflows/ci.yml` を参照 — core、profunctor、arrow、free、recursion、algebra、effect、proof、verify (+`alloc`)、diagram、topos (+`alloc`))。

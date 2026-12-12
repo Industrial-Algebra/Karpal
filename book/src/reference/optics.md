@@ -1,8 +1,8 @@
 # Optics
 
-Profunctor optics: first-class field accessors and pattern matchers.
+Profunctor optics: first-class field accessors, pattern matchers, and read/write views.
 
-Optics let you focus on parts of a data structure -- reading, writing, and transforming nested fields or enum variants -- without breaking encapsulation. Karpal provides a full hierarchy of optic types, each constrained by a different profunctor class:
+Optics let you focus on parts of a data structure -- reading, writing, and transforming nested fields or enum variants -- without breaking encapsulation. Karpal provides eight optic families, each constrained by a different profunctor class:
 
 | Optic                   | Focus                   | Profunctor constraint | Read | Write |
 |-------------------------|-------------------------|-----------------------|------|-------|
@@ -15,9 +15,11 @@ Optics let you focus on parts of a data structure -- reading, writing, and trans
 | [Setter](#setter)       | Modify only             | --                    | no   | yes   |
 | [Fold](#fold)           | 0 to many (read-only)   | --                    | yes  | no    |
 
-Optics form a subtyping hierarchy -- every Iso can be used as a Lens or Prism, every Lens can be used as a Getter, Setter, Traversal, or Fold, and so on. Karpal provides explicit `to_*` conversion methods for these relationships.
+Every optic answers the same question -- "where does a structure keep the part I care about?" -- and differs in how much it can do with the answer. The lattice *is* the API: every `Iso` converts into every other family (`to_lens`, `to_prism`, `to_traversal`, `to_getter`, `to_review`, `to_setter`, `to_fold`); every `Lens` into `Getter`, `Setter`, `Traversal`, `Fold`; every `Prism` into `Review`, `Setter`, `Traversal`, `Fold`; every `Traversal` into `Setter`, `Fold`; every `Getter` into `Fold`. Each edge is available both as an `impl From<Outer> for Inner` and as a named `to_*` method -- see [Composition and the lattice](#composition-and-the-lattice) and [Conversions](#conversions).
 
-All optic types live in the `karpal-optics` crate and implement the [`Optic`](#optic-trait) marker trait.
+Every optic stores its callbacks as `Arc<dyn Fn … + Send + Sync>`, so every optic is `Clone + Send + Sync`, and every constructor takes `impl Fn … + Send + Sync + 'static`. A callback may therefore capture run-time data -- a configured index, a threshold, a calibration constant -- instead of being restricted to a `fn` pointer, and no constructor constrains its type parameters. Composition shares the stored callbacks (`Arc::clone`) and returns the same family, so composition never loses `transform`.
+
+All optic types live in the `karpal-optics` crate and implement the [`Optic`](#optic) marker trait.
 
 
 ### Optic
@@ -27,223 +29,206 @@ Marker trait for the optic family.
 
 #### Signature
 
-``` rust
+```rust,ignore
 /// Marker trait for all optics.
 ///
-/// This trait exists to unify the optic family under a single taxonomy.
-/// Concrete optic types (Lens, Prism, etc.) implement this trait.
+/// Exactly the eight optic types implement it: Iso, Lens, Prism, Traversal,
+/// Setter, Fold, Getter and Review. It carries no methods.
 pub trait Optic {}
 ```
 
-`Optic` carries no methods. It exists solely to classify types as optics, which is useful for trait bounds and documentation. All concrete optic types implement `Optic`: `Iso`, `Lens`, `ComposedLens`, `Prism`, `Getter`, `ComposedGetter`, `Review`, `Setter`, `Traversal`, `ComposedTraversal`, `Fold`, and `ComposedFold`.
+`Optic` carries no methods. It exists solely to classify types as optics, which is useful for trait bounds and documentation. Exactly eight types implement it: `Iso`, `Lens`, `Prism`, `Traversal`, `Setter`, `Fold`, `Getter` and `Review`. There are no other optic types: composition returns one of these eight, never a separate "composed" type.
 
 
 ### Iso
 
-An isomorphism: a lossless, reversible conversion between two representations.
+An isomorphism: a lossless, reversible conversion between two representations. The weakest optic of the family -- it requires only `Profunctor`, with no `Strong` or `Choice` -- and the reason it converts into every other family.
 
 
 #### Struct definition
 
-``` rust
+```rust,ignore
 pub struct Iso<S, T, A, B> {
-    forward: fn(&S) -> A,
-    backward: fn(B) -> T,
+    forward: Arc<dyn Fn(&S) -> A + Send + Sync>,
+    backward: Arc<dyn Fn(B) -> T + Send + Sync>,
 }
 
 pub type SimpleIso<S, A> = Iso<S, S, A, A>;
 ```
 
-An `Iso` witnesses that `S` and `A` carry the same information. It is the strongest optic -- it requires only `Profunctor` (no `Strong` or `Choice`), and can be converted to any other optic type.
+An `Iso` witnesses that `S` and `A` carry the same information. `S` is the source, `T` the modified source, `A` the focus and `B` the replacement. Because an `Iso` may stand in for any family it converts into, `X ∘ Iso = X` and `Iso ∘ X = X` hold in the cross-family table.
+
 
 #### Methods
 
-``` rust
+```rust,ignore
 impl<S, T, A, B> Iso<S, T, A, B> {
-    pub fn new(forward: fn(&S) -> A, backward: fn(B) -> T) -> Self;
+    pub fn new(
+        forward: impl Fn(&S) -> A + Send + Sync + 'static,
+        backward: impl Fn(B) -> T + Send + Sync + 'static,
+    ) -> Self;
     pub fn get(&self, s: &S) -> A;
     pub fn review(&self, b: B) -> T;
-    pub fn set(&self, _s: S, b: B) -> T;
+    pub fn set(&self, _s: S, b: B) -> T;                    // ignores the source
+    pub fn over(&self, s: S, f: impl FnOnce(A) -> B) -> T;
+    pub fn then<X, Y, I>(self, inner: I) -> Iso<S, T, X, Y>
+    where
+        I: Into<Iso<A, B, X, Y>>,
+        S: 'static, T: 'static, A: 'static, B: 'static,
+        X: 'static, Y: 'static;
+    pub fn transform<P: Profunctor>(&self, pab: P::P<A, B>) -> P::P<S, T>
+    where
+        A: 'static, B: 'static, S: 'static, T: 'static;
 
-    /// Profunctor encoding -- only requires Profunctor (weakest constraint).
-    pub fn transform<P: Profunctor>(&self, pab: P::P<A, B>) -> P::P<S, T>;
-
-    // Conversions
+    // Conversions -- see the bounds table under "Conversions"
+    pub fn to_lens(&self) -> Lens<S, T, A, B> where T: 'static, B: 'static;
+    pub fn to_prism(&self) -> Prism<S, T, A, B> where S: 'static, A: 'static;
+    pub fn to_traversal(&self) -> Traversal<S, T, A, B>
+    where S: 'static, T: 'static, A: 'static, B: 'static;
     pub fn to_getter(&self) -> Getter<S, A>;
     pub fn to_review(&self) -> Review<T, B>;
-    pub fn to_fold(&self) -> Fold<S, A>;
-}
-
-impl<S: Clone, T, A, B> Iso<S, T, A, B> {
-    pub fn over(&self, s: S, f: impl FnOnce(A) -> B) -> T;
-    pub fn to_lens(&self) -> ComposedLens<S, T, A, B>;   // boxed (captures backward)
-    pub fn to_setter(&self) -> Setter<S, T, A, B>;
-    pub fn to_traversal(&self) -> Traversal<S, T, A, B>;
+    pub fn to_setter(&self) -> Setter<S, T, A, B>
+    where S: 'static, T: 'static, A: 'static, B: 'static;
+    pub fn to_fold(&self) -> Fold<S, A> where S: 'static, A: 'static;
 }
 ```
+
+
+#### How `transform` works (Profunctor)
+
+`transform` needs only `Profunctor`. Given any profunctor `P` and a value `pab: P<A, B>`, it produces `P<S, T>` by a single `P::dimap`: pre-compose with the forward direction (`S -> A`) and post-compose with the backward direction (`B -> T`). No `Strong` and no `Choice` is involved -- an isomorphism does not need to decompose a product or a coproduct.
+
 
 #### Laws
 
+For a simple iso (`SimpleIso<S, A>`), with `s: S`, `a: A`:
 
-Roundtrip (forward-backward)
+1. `iso.review(iso.get(&s)) == s`
+2. `iso.get(&iso.review(a)) == a`
 
-``` rust
-iso.review(iso.get(&s)) == s
-```
-
-
-Roundtrip (backward-forward)
-
-``` rust
-iso.get(&iso.review(b)) == b
-```
+A polymorphic iso (`S ≠ T`, `A ≠ B`) must be one coherent family of isomorphisms: every instantiation at `S == T`, `A == B` satisfies both equations. `set`, `over` and `transform` are defined from `get`/`review` and inherit them. The representation enforces neither equation -- `new` trusts its caller. **Scope.** Those equations are stated per simple instantiation. Coherence of the *mixed* instantiations is a further obligation: it holds for a parametric family -- callbacks that never inspect their type parameters -- and is not enforced (with `'static` type parameters a callback can read `TypeId`; the `Lens` laws say what that means). The crate neither states equations for mixed instantiations nor tests them.
 
 
 #### Example
 
-``` rust
-use karpal_optics::{Iso, SimpleIso};
+```rust
+use karpal_optics::Iso;
 
-// Celsius <-> Fahrenheit
-let temp: SimpleIso<f64, f64> = Iso::new(
-    |c: &f64| c * 9.0 / 5.0 + 32.0,  // forward: C -> F
-    |f: f64| (f - 32.0) * 5.0 / 9.0,   // backward: F -> C
+// `String` <-> `Vec<char>`: a string *is* its sequence of characters, so this
+// is a genuine isomorphism, and both of its laws are exact equalities.
+let chars: Iso<String, String, Vec<char>, Vec<char>> = Iso::new(
+    |s: &String| s.chars().collect::<Vec<char>>(),    // forward: String -> chars
+    |v: Vec<char>| v.into_iter().collect::<String>(), // backward: chars -> String
 );
 
-assert!((temp.get(&100.0) - 212.0).abs() < 1e-10);
-assert!((temp.review(32.0) - 0.0).abs() < 1e-10);
+assert_eq!(chars.get(&"karpal".to_string()), vec!['k', 'a', 'r', 'p', 'a', 'l']);
+assert_eq!(chars.review(vec!['i', 's', 'o']), "iso");
 
-// Modify in the "other" representation
-let result = temp.over(0.0, |f| f + 18.0); // add 18F to 0C
-assert!((result - 10.0).abs() < 1e-10);    // = 10C
+// `set` ignores the source: the focus determines the result completely.
+assert_eq!(chars.set("anything".to_string(), vec!['n', 'e', 'w']), "new");
+
+// `over` modifies the focus in the other representation.
+assert_eq!(chars.over("ab".to_string(), |mut v| { v.push('c'); v }), "abc");
+
+// An iso converts into every other family. As a lens it is a lens whose setter
+// ignores the source; as a prism it is a prism that always matches.
+let lens = chars.to_lens();
+assert_eq!(lens.get(&"karpal".to_string()), vec!['k', 'a', 'r', 'p', 'a', 'l']);
+let prism = chars.to_prism();
+assert_eq!(prism.preview(&"karpal".to_string()), Some(vec!['k', 'a', 'r', 'p', 'a', 'l']));
+```
+
+**Not every reversible-looking conversion is an isomorphism.** Temperature conversion is the standard trap — it is total, it is invertible on paper, and its round trip still fails on everyday values, so it is not an `Iso` (an `Iso`'s laws are equalities, not tolerances):
+
+```rust
+// Celsius <-> Fahrenheit on `f64` is often written as an `Iso`. It is not one:
+// rounding breaks the round trip, so `review(get(&s)) == s` fails.
+let celsius = 1.0f64;
+let fahrenheit = celsius * 9.0 / 5.0 + 32.0;
+let back = (fahrenheit - 32.0) * 5.0 / 9.0;
+assert_eq!(back, 0.9999999999999984);
+assert_ne!(back, celsius);
 ```
 
 
 ### Lens
 
-A first-class getter/setter pair for focusing on a field inside a product type.
+A concrete get/set lens: a getter paired with a setter, focusing on one field of a product. `transform` is its profunctor representation -- `P<A, B> → P<S, T>` for any [`Strong`](profunctor-family.md) profunctor `P`, the encoding that composes with the [`karpal-profunctor`](profunctor-family.md) hierarchy. It is not a van Laarhoven encoding: the lens stores a getter and a setter, and `transform` *derives* the profunctor action from them.
 
 
 #### Struct definition
 
-``` rust
-/// A van Laarhoven-style lens encoded with getter/setter function pointers.
-///
-/// `S` -- source type, `T` -- modified source type,
-/// `A` -- focus type, `B` -- replacement type.
+```rust,ignore
 pub struct Lens<S, T, A, B> {
-    getter: fn(&S) -> A,
-    setter: fn(S, B) -> T,
+    getter: Arc<dyn Fn(&S) -> A + Send + Sync>,
+    setter: Arc<dyn Fn(S, B) -> T + Send + Sync>,
 }
 
-/// A simple (monomorphic) lens where `S == T` and `A == B`.
 pub type SimpleLens<S, A> = Lens<S, S, A, A>;
 ```
 
-The four type parameters support **polymorphic update**: you can replace a field of type `A` with a value of type `B`, changing the source from `S` to `T`. In practice, most lenses are *simple* (monomorphic), where `S == T` and `A == B`. The `SimpleLens` type alias covers this common case.
+The four type parameters support **polymorphic update**: you can replace a field of type `A` with a value of type `B`, changing the source from `S` to `T`. In practice most lenses are *simple* (monomorphic), where `S == T` and `A == B`; `SimpleLens` covers that case. A lens may capture run-time data: *which field it focuses on* can be decided at run time -- `Lens::new(move |p: &Pair| if first { p.a } else { p.b }, move |mut p: Pair, x| { if first { p.a = x } else { p.b = x }; p })` is a lawful lens for every `first`, which a `fn`-pointer representation cannot express. The laws still demand total callbacks: a getter that indexes a `Vec` out of range (`v[i]`) is not a lens on `Vec<T>`.
+
 
 #### Methods
 
-``` rust
+```rust,ignore
 impl<S, T, A, B> Lens<S, T, A, B> {
-    /// Create a new lens from a getter and setter.
-    pub fn new(getter: fn(&S) -> A, setter: fn(S, B) -> T) -> Self;
-
-    /// Extract the focus from the source.
+    pub fn new(
+        getter: impl Fn(&S) -> A + Send + Sync + 'static,
+        setter: impl Fn(S, B) -> T + Send + Sync + 'static,
+    ) -> Self;
     pub fn get(&self, s: &S) -> A;
-
-    /// Replace the focus, producing a new source.
     pub fn set(&self, s: S, b: B) -> T;
-
-    /// Chain another lens to focus deeper, producing a ComposedLens.
-    /// Requires all type parameters to be `'static`.
-    pub fn then<X, Y>(self, inner: Lens<A, B, X, Y>) -> ComposedLens<S, T, X, Y>
+    pub fn over(&self, s: S, f: impl FnOnce(A) -> B) -> T;  // set(s, f(get(&s)))
+    pub fn then<X, Y, I>(self, inner: I) -> Lens<S, T, X, Y>
     where
+        I: Into<Lens<A, B, X, Y>>,
         S: 'static, T: 'static, A: 'static, B: 'static,
         X: 'static, Y: 'static;
-}
-
-impl<S: Clone, T, A, B> Lens<S, T, A, B> {
-    /// Modify the focus by applying a function. Requires `S: Clone`.
-    pub fn over(&self, s: S, f: impl FnOnce(A) -> B) -> T;
-
-    /// Profunctor encoding: transform a `P<A, B>` into a `P<S, T>`.
-    /// Requires `S: Clone` and `Strong` profunctor `P`.
-    /// All type parameters must be `'static`.
     pub fn transform<P: Strong>(&self, pab: P::P<A, B>) -> P::P<S, T>
     where
-        S: 'static, T: 'static, A: 'static, B: 'static;
+        A: 'static, B: 'static, S: 'static, T: 'static;
 
-    // Conversions (all type params must be 'static)
+    // Conversions -- see the bounds table under "Conversions"
     pub fn to_getter(&self) -> Getter<S, A>;
-    pub fn to_setter(&self) -> Setter<S, T, A, B>;
-    pub fn to_traversal(&self) -> Traversal<S, T, A, B>;
-    pub fn to_fold(&self) -> Fold<S, A>;
+    pub fn to_setter(&self) -> Setter<S, T, A, B>
+    where S: 'static, T: 'static, A: 'static, B: 'static;
+    pub fn to_traversal(&self) -> Traversal<S, T, A, B>
+    where S: 'static, T: 'static, A: 'static, B: 'static;
+    pub fn to_fold(&self) -> Fold<S, A> where S: 'static, A: 'static;
 }
 ```
 
+`then` accepts anything that converts into a `Lens<A, B, X, Y>` -- a `Lens`, or an [`Iso`](#iso) (a lens whose setter ignores the source) -- and returns a `Lens`, so a composite still supports `transform`.
+
+
 #### How `transform` works (Strong)
 
-The `transform` method connects a concrete lens to the profunctor hierarchy through the [`Strong`](profunctor-family.md) trait. Given any `Strong` profunctor `P` and a value `pab: P<A, B>`, it produces `P<S, T>` by:
+`transform` connects a concrete lens to the profunctor hierarchy through the [`Strong`](profunctor-family.md) trait. Given any `Strong` profunctor `P` and a value `pab: P<A, B>`, it produces `P<S, T>` by:
 
 1.  `P::first(pab)` lifts to `P<(A, S), (B, S)>`
 2.  `P::dimap` pre-composes with `|s| (get(s), s)` and post-composes with `|(b, s)| set(s, b)`
 
-``` rust
-pub fn transform<P: Strong>(&self, pab: P::P<A, B>) -> P::P<S, T>
-where
-    S: 'static, T: 'static, A: 'static, B: 'static,
-{
-    let getter = self.getter;
-    let setter = self.setter;
-    let first_pab = P::first::<A, B, S>(pab);
-    P::dimap(
-        move |s: S| {
-            let a = getter(&s);
-            (a, s)
-        },
-        move |(b, s)| setter(s, b),
-        first_pab,
-    )
-}
-```
+Both halves of the lens are used exactly once, which is what makes the result a lawful `P<S, T>` for a lawful lens. The bounds are `A: 'static, B: 'static, S: 'static, T: 'static`: the two closures are stored behind `Arc<dyn Fn … + 'static>`.
+
 
 #### Laws
 
-A well-behaved lens must satisfy three laws:
+For a simple lens (`SimpleLens<S, A>`), with `s: S`, `a, b: A`:
 
+1. GetPut: `lens.set(s.clone(), lens.get(&s)) == s`
+2. PutGet: `lens.get(&lens.set(s, a)) == a`
+3. PutPut: `lens.set(lens.set(s, a), b) == lens.set(s, b)`
 
-GetSet
-
-Setting a value you just got changes nothing:
-
-``` rust
-lens.set(s.clone(), lens.get(&s)) == s
-```
-
-
-SetGet
-
-Getting after setting yields the value you set:
-
-``` rust
-lens.get(&lens.set(s, b)) == b
-```
-
-
-SetSet
-
-Setting twice is the same as setting once with the second value:
-
-``` rust
-lens.set(lens.set(s.clone(), b1), b2) == lens.set(s, b2)
-```
+`over(s, f)` is `set(s, f(get(&s)))` by definition. A polymorphic lens must restrict to a simple lens satisfying the three laws. None of the three is enforced. **Scope.** The equations are stated per simple instantiation, and they do not by themselves fix the *mixed* instantiations of a polymorphic family. A parametric family -- callbacks that never inspect their type parameters -- has nothing its mixed instantiations could disagree about, so for one of those the simple laws are the whole obligation. The representation does not enforce parametricity: with `'static` type parameters a callback can read `TypeId` and change behaviour per instantiation. The crate's tests include such a lens -- lawful at every diagonal, a write through `u8 → u16 → u8` reaching `(7, 2)` where the direct `u8 → u8` write reaches `(7, 0)`. Coherence of mixed instantiations is therefore an obligation on the constructor's caller; the crate neither states equations for them nor tests them.
 
 
 #### Example
 
-``` rust
+```rust
 use karpal_optics::{Lens, SimpleLens};
+use karpal_profunctor::FnP;
 
 #[derive(Debug, Clone, PartialEq)]
 struct Person {
@@ -258,258 +243,96 @@ let age_lens: SimpleLens<Person, u32> = Lens::new(
 
 let alice = Person { name: "Alice".into(), age: 30 };
 
-// get
 assert_eq!(age_lens.get(&alice), 30);
+assert_eq!(age_lens.set(alice.clone(), 31).age, 31);
+assert_eq!(age_lens.over(alice.clone(), |a| a + 1).age, 31);
 
-// set
-let updated = age_lens.set(alice.clone(), 31);
-assert_eq!(updated.age, 31);
-
-// over -- modify the focus with a function
-let updated = age_lens.over(alice.clone(), |a| a + 1);
-assert_eq!(updated.age, 31);
-```
-
-#### Profunctor usage with FnP
-
-``` rust
-use karpal_optics::{Lens, SimpleLens};
-use karpal_profunctor::FnP;
-
-let age_lens: SimpleLens<Person, u32> = Lens::new(
-    |p: &Person| p.age,
-    |p, age| Person { age, ..p },
-);
-
+// `transform` lifts an `A -> B` function into a reusable `S -> T` one.
 let increment: Box<dyn Fn(u32) -> u32> = Box::new(|age| age + 1);
-let transform_fn = age_lens.transform::<FnP>(increment);
-
-let result = transform_fn(Person { name: "Alice".into(), age: 30 });
-assert_eq!(result.age, 31);
-```
-
-
-### ComposedLens
-
-A lens built by chaining two or more lenses for deep field access.
-
-
-#### Struct definition
-
-``` rust
-/// A composed lens built from two lenses chained together.
-///
-/// Unlike `Lens`, which stores `fn` pointers, a composed lens stores
-/// boxed closures because closure composition cannot produce `fn` pointers.
-pub struct ComposedLens<S, T, X, Y> {
-    getter: Box<dyn Fn(&S) -> X>,
-    setter: Box<dyn Fn(S, Y) -> T>,
-}
-
-/// A simple (monomorphic) composed lens where `S == T` and `X == Y`.
-pub type SimpleComposedLens<S, X> = ComposedLens<S, S, X, X>;
-```
-
-`ComposedLens` is produced by calling `Lens::then()` or `ComposedLens::then()`. It stores `Box<dyn Fn>` closures instead of `fn` pointers because closure composition captures the outer lens's getter and setter, which cannot be represented as bare function pointers.
-
-#### Methods
-
-``` rust
-impl<S, T, X, Y> ComposedLens<S, T, X, Y> {
-    /// Extract the deeply-nested focus from the source.
-    pub fn get(&self, s: &S) -> X;
-
-    /// Replace the deeply-nested focus, producing a new source.
-    pub fn set(&self, s: S, y: Y) -> T;
-}
-
-impl<S: Clone, T, X, Y> ComposedLens<S, T, X, Y> {
-    /// Modify the deeply-nested focus by applying a function. Requires `S: Clone`.
-    pub fn over(&self, s: S, f: impl FnOnce(X) -> Y) -> T;
-
-    /// Chain another lens to focus even deeper.
-    /// All type parameters must be `'static`.
-    pub fn then<U, V>(self, inner: Lens<X, Y, U, V>) -> ComposedLens<S, T, U, V>
-    where
-        S: 'static, T: 'static, X: 'static, Y: 'static,
-        U: 'static, V: 'static;
-}
-```
-
-#### No `transform` on ComposedLens
-
-`ComposedLens` does **not** provide a `transform` method. For profunctor-level composition, use nested `Lens::transform` calls on the original lenses instead:
-
-``` rust
-// Instead of composed_lens.transform::<P>(pab), write:
-let result = outer.transform::<P>(inner.transform::<P>(pab));
-```
-
-This avoids the need for `Rc`/`Arc` to share closures at the profunctor level and preserves the clean semantics of the profunctor encoding.
-
-#### Example
-
-``` rust
-use karpal_optics::{Lens, SimpleLens};
-
-#[derive(Debug, Clone, PartialEq)]
-struct Company {
-    name: String,
-    ceo: Person,
-}
-
-let ceo_lens: SimpleLens<Company, Person> = Lens::new(
-    |c: &Company| c.ceo.clone(),
-    |c, ceo| Company { ceo, ..c },
-);
-
-let age_lens: SimpleLens<Person, u32> = Lens::new(
-    |p: &Person| p.age,
-    |p, age| Person { age, ..p },
-);
-
-// Compose: Company -> ceo -> age
-let ceo_age = ceo_lens.then(age_lens);
-
-let acme = Company {
-    name: "Acme".into(),
-    ceo: Person { name: "Alice".into(), age: 30 },
-};
-
-assert_eq!(ceo_age.get(&acme), 30);
-
-let updated = ceo_age.set(acme.clone(), 31);
-assert_eq!(updated.ceo.age, 31);
-
-let updated = ceo_age.over(acme, |age| age + 1);
-assert_eq!(updated.ceo.age, 31);
+let birthday = age_lens.transform::<FnP>(increment);
+assert_eq!(birthday(alice).age, 31);
 ```
 
 
 ### Prism
 
-A first-class pattern matcher for focusing on one variant of a sum type.
+A pattern matcher for focusing on one variant of a sum type. Where a `Lens` uses `Strong` to decompose products, a `Prism` uses [`Choice`](profunctor-family.md) to decompose coproducts: the matcher returns `Ok(a)` on a match and `Err(t)` on a non-match, allowing the original value to pass through unchanged.
 
 
 #### Struct definition
 
-``` rust
-/// A prism focuses on one variant of a sum type.
-///
-/// `S` -- source type, `T` -- modified source type,
-/// `A` -- focus type (the variant's inner value), `B` -- replacement type.
-///
-/// Where a Lens uses Strong to decompose products, a Prism uses Choice
-/// to decompose coproducts.
+```rust,ignore
 pub struct Prism<S, T, A, B> {
-    /// Attempt to match. `Ok(a)` = matched, `Err(t)` = didn't match (pass-through).
-    match_: fn(S) -> Result<A, T>,
+    /// Attempt to match. `Ok(a)` = matched, `Err(t)` = didn't match
+    /// (the residual; must be `s` itself -- see Laws).
+    match_: Arc<dyn Fn(S) -> Result<A, T> + Send + Sync>,
     /// Construct a `T` from the replacement value.
-    build: fn(B) -> T,
+    build: Arc<dyn Fn(B) -> T + Send + Sync>,
 }
 
-/// A simple (monomorphic) prism where `S == T` and `A == B`.
 pub type SimplePrism<S, A> = Prism<S, S, A, A>;
 ```
 
-A `Prism` is the dual of a `Lens`. Where a lens focuses on a field that is always present (product types), a prism focuses on a variant that may or may not be present (sum types). The `match_` function returns `Ok(a)` if the variant matches and `Err(t)` if it does not, allowing the original value to pass through unchanged.
+The matcher **consumes** `S`, which is what lets a non-match return `T` without cloning. Reads therefore need `S: Clone`: `preview` (and anything built on it, such as `to_traversal` and `to_fold`) clones the source to feed the matcher.
+
 
 #### Methods
 
-``` rust
+```rust,ignore
 impl<S, T, A, B> Prism<S, T, A, B> {
-    /// Create a new prism from a match function and a build function.
-    pub fn new(match_: fn(S) -> Result<A, T>, build: fn(B) -> T) -> Self;
-
-    /// Try to extract the focus. Returns `Some(a)` if the variant matches.
-    /// Requires `S: Clone`.
-    pub fn preview(&self, s: &S) -> Option<A>
-    where
-        S: Clone;
-
-    /// Construct a `T` from a replacement value (inject/construct).
+    pub fn new(
+        match_: impl Fn(S) -> Result<A, T> + Send + Sync + 'static,
+        build: impl Fn(B) -> T + Send + Sync + 'static,
+    ) -> Self;
+    pub fn preview(&self, s: &S) -> Option<A> where S: Clone;
     pub fn review(&self, b: B) -> T;
-
-    /// Replace the focus if the variant matches; otherwise pass through.
-    pub fn set(&self, s: S, b: B) -> T;
-
-    /// Modify the focus if the variant matches; otherwise pass through.
-    pub fn over(&self, s: S, f: impl FnOnce(A) -> B) -> T;
-
-    /// Profunctor encoding: transform a `P<A, B>` into a `P<S, T>`.
-    /// Requires `Choice` profunctor `P`.
-    /// All type parameters must be `'static`.
+    pub fn set(&self, s: S, b: B) -> T;                     // pass through on a miss
+    pub fn over(&self, s: S, f: impl FnOnce(A) -> B) -> T;  // pass through on a miss
+    pub fn then<X, Y, I>(self, inner: I) -> Prism<S, T, X, Y>
+    where
+        I: Into<Prism<A, B, X, Y>>,
+        S: 'static, T: 'static, A: 'static, B: 'static,
+        X: 'static, Y: 'static;
     pub fn transform<P: Choice>(&self, pab: P::P<A, B>) -> P::P<S, T>
     where
-        S: 'static, T: 'static, A: 'static, B: 'static;
+        A: 'static, B: 'static, T: 'static, S: 'static;
 
-    // Conversions
+    // Conversions -- see the bounds table under "Conversions"
     pub fn to_review(&self) -> Review<T, B>;
-    pub fn to_setter(&self) -> Setter<S, T, A, B>;
-    pub fn to_traversal(&self) -> Traversal<S, T, A, B>; // S: Clone
-    pub fn to_fold(&self) -> Fold<S, A>;                  // S: Clone
+    pub fn to_setter(&self) -> Setter<S, T, A, B>
+    where S: 'static, T: 'static, A: 'static, B: 'static;
+    pub fn to_traversal(&self) -> Traversal<S, T, A, B>
+    where S: Clone + 'static, T: 'static, A: 'static, B: 'static;
+    pub fn to_fold(&self) -> Fold<S, A>
+    where S: Clone + 'static, T: 'static, A: 'static;
 }
 ```
+
 
 #### How `transform` works (Choice)
 
-The `transform` method connects a concrete prism to the profunctor hierarchy through the [`Choice`](profunctor-family.md) trait. Given any `Choice` profunctor `P` and a value `pab: P<A, B>`, it produces `P<S, T>` by:
+`transform` connects a concrete prism to the profunctor hierarchy through the [`Choice`](profunctor-family.md) trait. Given any `Choice` profunctor `P` and a value `pab: P<A, B>`, it produces `P<S, T>` by:
 
 1.  `P::right(pab)` lifts to `P<Result<T, A>, Result<T, B>>`
-2.  `P::dimap` pre-composes with `match_` (swapping `Ok`/`Err` arms) and post-composes with `build` (reassembling)
+2.  `P::dimap` pre-composes with the matcher (swapping the `Ok`/`Err` arms) and post-composes with the builder (reassembling)
 
-The arm-swapping (`Ok` to `Err`, `Err` to `Ok` in pre-composition) is necessary because `Choice::right` acts on the `Err` branch of `Result`.
+The arm-swapping (`Ok` to `Err`, `Err` to `Ok` in the pre-composition) is necessary because `Choice::right` acts on the `Err` branch of `Result`.
 
-``` rust
-pub fn transform<P: Choice>(&self, pab: P::P<A, B>) -> P::P<S, T>
-where
-    S: 'static, T: 'static, A: 'static, B: 'static,
-{
-    let match_ = self.match_;
-    let build = self.build;
-    let right_pab = P::right::<A, B, T>(pab);
-    P::dimap(
-        move |s: S| match match_(s) {
-            Ok(a) => Err(a),  // focus found -- Err arm for Choice::right
-            Err(t) => Ok(t),  // no match -- Ok arm passes through
-        },
-        move |result: Result<T, B>| match result {
-            Ok(t) => t,          // passed through unchanged
-            Err(b) => build(b),  // transformed, rebuild
-        },
-        right_pab,
-    )
-}
-```
 
 #### Laws
 
-A well-behaved prism must satisfy two laws:
+Let `m` be the constructor's matcher and `build` its builder. For a simple prism (`SimplePrism<S, A>`), with `s: S`, `a: A`:
 
+1. ReviewPreview: `prism.preview(&prism.review(a)) == Some(a)` (`m(build(a)) == Ok(a)`)
+2. PreviewReview: `prism.preview(&s) == Some(a) ⟹ prism.review(a) == s`
+3. Failure preservation: the matcher's residual is the source itself -- for a simple prism, `m(s) == Err(t) ⟹ t == s`. For a polymorphic prism (`S ≠ T`) the residual cannot literally be `s`; the obligation is that the matcher carries the source through *unchanged* -- and it has to be checked at each instantiation. A uniform, parametric definition can satisfy the law at one type and fail it at another: `|mut s: Vec<A>| if s.len() == 1 { Ok(s.pop().unwrap()) } else { Err(Vec::new()) }` preserves failure for `A = Infallible` (the only source is `[]`, whose residual is `[]`) and violates it for `A = bool` (`[false, false]` is replaced by `[]`). Uniformity is not a proof.
 
-PreviewReview
-
-If a preview succeeds, reviewing the result reconstructs the original:
-
-``` rust
-if let Some(a) = prism.preview(&s) {
-    assert_eq!(prism.review(a), s);
-}
-```
-
-
-ReviewPreview
-
-Previewing a value built with review always succeeds and returns the original value:
-
-``` rust
-assert_eq!(prism.preview(&prism.review(b)), Some(b));
-```
+Law 3 is what makes `set` and `over` pass an unmatched source through *unchanged*: they return the `Err` residual, and only law 3 says that residual is `s`. A matcher such as `|s: Option<i32>| s.ok_or(Some(99))` satisfies laws 1-2 and violates law 3 -- `over(None, |x| x)` would return `Some(99)`. None of the three is enforced. The laws are stated per simple instantiation, and each instantiation owes its own check -- law 3 above is not decided by uniformity. Coherence of the mixed instantiations of a polymorphic prism is a further obligation and is not enforced (see the `Lens` laws).
 
 
 #### Example
 
-``` rust
+```rust
 use karpal_optics::{Prism, SimplePrism};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -518,10 +341,11 @@ enum Shape {
     Rectangle(f64, f64),
 }
 
+// The matcher returns the source itself as the residual on a miss (law 3).
 let circle: SimplePrism<Shape, f64> = Prism::new(
     |s| match s {
         Shape::Circle(r) => Ok(r),
-        Shape::Rectangle(w, h) => Err(Shape::Rectangle(w, h)),
+        other => Err(other),
     },
     Shape::Circle,
 );
@@ -533,260 +357,102 @@ assert_eq!(circle.preview(&Shape::Rectangle(3.0, 4.0)), None);
 // review -- construct the variant
 assert_eq!(circle.review(10.0), Shape::Circle(10.0));
 
-// set -- replace the focus if matched
+// set / over -- replace or modify the focus if it matched, pass through if not
 assert_eq!(circle.set(Shape::Circle(5.0), 10.0), Shape::Circle(10.0));
 assert_eq!(
     circle.set(Shape::Rectangle(3.0, 4.0), 10.0),
     Shape::Rectangle(3.0, 4.0),
 );
-
-// over -- modify the focus if matched
 assert_eq!(
     circle.over(Shape::Circle(5.0), |r| r * 2.0),
     Shape::Circle(10.0),
 );
 ```
 
-#### Profunctor usage with FnP
-
-``` rust
-use karpal_optics::{Prism, SimplePrism};
-use karpal_profunctor::FnP;
-
-let circle: SimplePrism<Shape, f64> = Prism::new(
-    |s| match s {
-        Shape::Circle(r) => Ok(r),
-        Shape::Rectangle(w, h) => Err(Shape::Rectangle(w, h)),
-    },
-    Shape::Circle,
-);
-
-let double: Box<dyn Fn(f64) -> f64> = Box::new(|r| r * 2.0);
-let transform_fn = circle.transform::<FnP>(double);
-
-// Matching variant is transformed
-assert_eq!(transform_fn(Shape::Circle(5.0)), Shape::Circle(10.0));
-
-// Non-matching variant passes through unchanged
-assert_eq!(
-    transform_fn(Shape::Rectangle(3.0, 4.0)),
-    Shape::Rectangle(3.0, 4.0),
-);
-```
-
-
-### Getter
-
-A read-only optic that extracts a single value from a source.
-
-
-#### Struct definition
-
-``` rust
-pub struct Getter<S, A> {
-    get: fn(&S) -> A,
-}
-
-/// Composed variant (from .then() or conversions).
-pub struct ComposedGetter<S, A> {
-    get: Box<dyn Fn(&S) -> A>,
-}
-```
-
-A `Getter` is the read-only component of a `Lens`. It can extract a focus but cannot modify it. Getters are typically obtained via `Lens::to_getter()` or `Iso::to_getter()`.
-
-#### Methods
-
-``` rust
-impl<S, A> Getter<S, A> {
-    pub fn new(get: fn(&S) -> A) -> Self;
-    pub fn get(&self, s: &S) -> A;
-    pub fn then<B>(self, inner: Getter<A, B>) -> ComposedGetter<S, B>;
-}
-```
-
-#### Example
-
-``` rust
-use karpal_optics::{Lens, SimpleLens};
-
-let age_lens: SimpleLens<Person, u32> = Lens::new(
-    |p: &Person| p.age,
-    |p, age| Person { age, ..p },
-);
-
-let getter = age_lens.to_getter();
-assert_eq!(getter.get(&alice), 30);
-```
-
-
-### Review
-
-A write-only optic that constructs a target from a value.
-
-
-#### Struct definition
-
-``` rust
-pub struct Review<T, B> {
-    build: fn(B) -> T,
-}
-```
-
-A `Review` is the construction component of a `Prism` or `Iso`. It can build a target but cannot inspect one. At the profunctor level, `Review` corresponds to `TaggedF`, which is `Choice` but deliberately not `Strong` -- this enforces the write-only constraint at the type level.
-
-#### Methods
-
-``` rust
-impl<T, B> Review<T, B> {
-    pub fn new(build: fn(B) -> T) -> Self;
-    pub fn review(&self, b: B) -> T;
-}
-```
-
-#### Example
-
-``` rust
-use karpal_optics::{Prism, SimplePrism};
-
-let circle: SimplePrism<Shape, f64> = Prism::new(/* ... */);
-
-let review = circle.to_review();
-assert_eq!(review.review(5.0), Shape::Circle(5.0));
-```
-
-
-### Setter
-
-A modify-only optic that can transform foci but not read them independently.
-
-
-#### Struct definition
-
-``` rust
-pub struct Setter<S, T, A, B> {
-    modify: Box<dyn Fn(S, &dyn Fn(A) -> B) -> T>,
-}
-
-pub type SimpleSetter<S, A> = Setter<S, S, A, A>;
-```
-
-A `Setter` always uses boxed closures since it is typically derived from composition or conversion (e.g. `Lens::to_setter()` or `Prism::to_setter()`). The `modify` closure takes the source and a transformation function, and returns the modified source.
-
-#### Methods
-
-``` rust
-impl<S, T, A, B> Setter<S, T, A, B> {
-    pub fn new(modify: impl Fn(S, &dyn Fn(A) -> B) -> T + 'static) -> Self;
-    pub fn over(&self, s: S, f: impl Fn(A) -> B) -> T;
-    pub fn set(&self, s: S, b: B) -> T where B: Clone;
-}
-```
-
-#### Laws
-
-
-Identity
-
-Modifying with identity changes nothing:
-
-``` rust
-setter.over(s, |x| x) == s
-```
-
-
-#### Example
-
-``` rust
-use karpal_optics::{Lens, SimpleLens};
-
-let age_lens: SimpleLens<Person, u32> = Lens::new(
-    |p: &Person| p.age,
-    |p, age| Person { age, ..p },
-);
-
-let setter = age_lens.to_setter();
-let updated = setter.over(alice, |age| age + 1);
-assert_eq!(updated.age, 31);
-
-let updated = setter.set(alice, 99);
-assert_eq!(updated.age, 99);
-```
-
 
 ### Traversal
 
-A multi-focus optic that can get and modify zero or more foci.
+A multi-focus optic that reads and modifies zero or more foci. A `Prism` is a 0-or-1 traversal and a `Lens` a 1-element traversal, so both convert into one.
 
 
 #### Struct definition
 
-``` rust
+```rust,ignore
 pub struct Traversal<S, T, A, B> {
-    get_all: Rc<dyn Fn(&S) -> Vec<A>>,
-    modify_all: Rc<dyn Fn(S, &dyn Fn(A) -> B) -> T>,
+    get_all: Arc<dyn Fn(&S) -> Vec<A> + Send + Sync>,
+    modify_all: Arc<dyn Fn(S, &dyn Fn(A) -> B) -> T + Send + Sync>,
 }
 
 pub type SimpleTraversal<S, A> = Traversal<S, S, A, A>;
-
-/// Composed variant (from .then()).
-pub struct ComposedTraversal<S, T, A, B> {
-    get_all: Box<dyn Fn(&S) -> Vec<A>>,
-    modify_all: Box<dyn Fn(S, &dyn Fn(A) -> B) -> T>,
-}
 ```
 
-A `Traversal` generalizes both `Lens` (exactly one focus) and `Prism` (zero or one focus) to zero or more foci. It stores `Rc<dyn Fn>` closures to allow sharing between `get_all`, `modify_all`, and the `transform` method.
+The two callbacks are independent: the type stores them and **cannot** check that they agree (law 3 below is a precondition on `new`'s caller). `Traversing::wander` states the same precondition at the profunctor level.
+
 
 #### Methods
 
-``` rust
+```rust,ignore
 impl<S, T, A, B> Traversal<S, T, A, B> {
     pub fn new(
-        get_all: impl Fn(&S) -> Vec<A> + 'static,
-        modify_all: impl Fn(S, &dyn Fn(A) -> B) -> T + 'static,
+        get_all: impl Fn(&S) -> Vec<A> + Send + Sync + 'static,
+        modify_all: impl Fn(S, &dyn Fn(A) -> B) -> T + Send + Sync + 'static,
     ) -> Self;
-
     pub fn get_all(&self, s: &S) -> Vec<A>;
     pub fn over(&self, s: S, f: impl Fn(A) -> B) -> T;
     pub fn set(&self, s: S, b: B) -> T where B: Clone;
+    pub fn then<X, Y, I>(self, inner: I) -> Traversal<S, T, X, Y>
+    where
+        I: Into<Traversal<A, B, X, Y>>,
+        S: 'static, T: 'static, A: 'static, B: 'static,
+        X: 'static, Y: 'static;
+    pub fn transform<P: Traversing>(&self, pab: P::P<A, B>) -> P::P<S, T>
+    where
+        S: 'static, T: 'static, A: 'static, B: 'static;
 
-    /// Profunctor encoding via Traversing::wander.
-    pub fn transform<P: Traversing>(&self, pab: P::P<A, B>) -> P::P<S, T>;
-
+    // Conversions -- see the bounds table under "Conversions"
+    pub fn to_setter(&self) -> Setter<S, T, A, B>;
     pub fn to_fold(&self) -> Fold<S, A>;
-    pub fn then<X, Y>(self, inner: Traversal<A, B, X, Y>) -> ComposedTraversal<S, T, X, Y>;
 }
 ```
 
+`then` accepts anything that converts into a `Traversal<A, B, X, Y>` -- a `Traversal`, a [`Lens`](#lens) or a [`Prism`](#prism) (each a 0-or-1 traversal).
+
+
 #### How `transform` works (Traversing)
 
-The `transform` method connects a traversal to the profunctor hierarchy through [`Traversing`](profunctor-family.md#traversing). It calls `P::wander(get_all, modify_all, pab)` -- each profunctor instance decides how to interpret the traversal:
+`transform` connects a traversal to the profunctor hierarchy through [`Traversing`](profunctor-family.md), which is `Strong + Choice`. It calls `P::wander(get_all, modify_all, pab)` -- each profunctor instance decides how to interpret the traversal:
 
 - `FnP` uses `modify_all` to apply the function to every focus
-- `ForgetF<R: Monoid>` uses `get_all` to extract every focus, maps each through the profunctor, and combines results with `Monoid`
+- `ForgetF<R: Monoid>` uses `get_all` to extract every focus, maps each through the profunctor, and combines the results with `Monoid`
+
+Both callbacks are needed because Rust has no rank-2 types here; that is why coherence between them is a precondition rather than something the type can enforce.
+
 
 #### Laws
 
+Assume pure, total callbacks and observational equality. For a simple traversal (`SimpleTraversal<S, A>`), with `s: S` and `f, g: A -> A`:
 
-Identity
+1. Identity: `trav.over(s, |x| x) == s`
+2. Composition: `trav.over(trav.over(s, f), g) == trav.over(s, |x| g(f(x)))`
+3. Coherence — two equations tie `modify_all` to `get_all`, for every `k, k': A -> A`:
 
-``` rust
-trav.over(s, |x| x) == s
-```
+   **(a) update coherence:** `get_all(&trav.over(s, k)) == get_all(&s).into_iter().map(k).collect::<Vec<_>>()` — `over` updates every enumerated focus and enumerates nothing else.
 
+   **(b) locality:** for a fixed `s`, `over(s, k)` depends on `k` only through `k`'s values at those foci: if `k` and `k'` agree on every focus, `over(s, k) == over(s, k')`.
 
-Composition
+Neither implies the other. A `modify_all` that calls `k` on every focus and returns `s` unchanged satisfies (b) — it does not depend on `k` at all — and fails (a): its `set` is a no-op. A traversal can also *update* unenumerated data: one on `(a, [x, y])` focusing `a` alone, whose `over` maps `k` over the table too, satisfies 1, 2 and (a) and fails (b). (A residual merely *set* from `k` at a non-focus value does not isolate (b): the second pass of law 2 sees the residual the first pass changed.) Which values `k` is *called* on is not a law: under pure callbacks a lawful traversal may call `k` anywhere, and a degenerate one may call it on exactly the foci.
 
-``` rust
-trav.over(trav.over(s, f), g) == trav.over(s, |x| g(f(x)))
-```
+4. **Shape** -- a precondition, **not** a consequence of 1-3. A lawful traversal is a stable shape: `s` factors as a residual and an ordered list of foci (`Σₙ Xₙ × Aⁿ`), and `over(s, k)` rebuilds from the *same* residual with each focus replaced by its own image under `k` -- the foci are **independent slots**. Laws 1-3 do not imply this: the diagonal `get_all = |s| vec![s, s]`, `modify_all = |s, k| k(s)` satisfies all of them and cannot set two foci to different values. Like law 3 it is a precondition on `new`'s caller -- the type stores two independent closures and cannot enforce it (`Traversing::wander` states the same precondition). The crate's harness probes it with a stateful `k`.
+
+Laws 1-2 constrain `modify_all` alone: a pair with an arbitrary `get_all` satisfies them, and so does a `modify_all` that ignores `k`.
+
+**Scope.** The laws are stated per simple instantiation. Coherence of the mixed instantiations of a polymorphic traversal is a further obligation -- it holds for a parametric family (callbacks that never inspect their type parameters) and is not enforced; see the `Lens` laws.
 
 
 #### Example
 
-``` rust
-use karpal_optics::{Traversal, SimpleTraversal};
+```rust
+use karpal_optics::{SimpleTraversal, Traversal};
 use karpal_profunctor::{FnP, ForgetF};
 
 // Traverse all elements of a Vec
@@ -799,113 +465,335 @@ assert_eq!(each.get_all(&vec![1, 2, 3]), vec![1, 2, 3]);
 assert_eq!(each.over(vec![1, 2, 3], |x| x * 10), vec![10, 20, 30]);
 assert_eq!(each.set(vec![1, 2, 3], 0), vec![0, 0, 0]);
 
-// Profunctor usage: FnP applies function to all elements
+// FnP interprets the traversal as an update: apply the function to every focus.
 let double: Box<dyn Fn(i32) -> i32> = Box::new(|x| x * 2);
-let f = each.transform::<FnP>(double);
-assert_eq!(f(vec![1, 2, 3]), vec![2, 4, 6]);
+assert_eq!(each.transform::<FnP>(double)(vec![1, 2, 3]), vec![2, 4, 6]);
 
-// Profunctor usage: ForgetF<String> concatenates results
+// ForgetF interprets the same traversal as a read: summaries, no update.
 let to_str: Box<dyn Fn(i32) -> String> = Box::new(|x| x.to_string());
-let g = each.transform::<ForgetF<String>>(to_str);
-assert_eq!(g(vec![1, 2, 3]), "123");
+assert_eq!(each.transform::<ForgetF<String>>(to_str)(vec![1, 2, 3]), "123");
+```
+
+
+### Setter
+
+A modify-only optic: it can apply a function to its foci but cannot read them out or construct a value from scratch. A setter may have zero, one, or many foci.
+
+
+#### Struct definition
+
+```rust,ignore
+pub struct Setter<S, T, A, B> {
+    modify: Arc<dyn Fn(S, &dyn Fn(A) -> B) -> T + Send + Sync>,
+}
+
+pub type SimpleSetter<S, A> = Setter<S, S, A, A>;
+```
+
+
+#### Methods
+
+```rust,ignore
+impl<S, T, A, B> Setter<S, T, A, B> {
+    pub fn new(
+        modify: impl Fn(S, &dyn Fn(A) -> B) -> T + Send + Sync + 'static,
+    ) -> Self;
+    pub fn over(&self, s: S, f: impl Fn(A) -> B) -> T;
+    pub fn set(&self, s: S, b: B) -> T where B: Clone;
+    pub fn then<X, Y, I>(self, inner: I) -> Setter<S, T, X, Y>
+    where
+        I: Into<Setter<A, B, X, Y>>,
+        S: 'static, T: 'static, A: 'static, B: 'static,
+        X: 'static, Y: 'static;
+}
+```
+
+A `Setter` has no `transform`: it stores one callback and is not a profunctor-encoded optic. Every family that can modify converts into one (`Iso::to_setter`, `Lens::to_setter`, `Prism::to_setter`, `Traversal::to_setter`), and `then` accepts anything that converts into a `Setter<A, B, X, Y>`, so `Setter ∘ Lens` or `Setter ∘ Prism` works by conversion of the inner optic.
+
+
+#### Laws
+
+`over` is an action of the monoid `(A -> A, composition, identity)` on `S`. For a simple setter (`SimpleSetter<S, A>`), with `s: S` and `f, g: A -> A`:
+
+1. Identity: `setter.over(s, |x| x) == s`
+2. Composition: `setter.over(setter.over(s, f), g) == setter.over(s, |x| g(f(x)))`
+
+Identity alone does not suffice -- `|s, f| s + 2 * (f(s) - s)` satisfies it and fails law 2. A setter is *modify-only* and may have zero, one, or many foci; `Review` is the construction-only optic. Neither law is enforced. The laws are stated per simple instantiation; coherence of the mixed instantiations of a polymorphic setter is a further obligation (see the `Lens` laws).
+
+
+#### Example
+
+```rust
+use karpal_optics::{Lens, SimpleLens};
+
+#[derive(Debug, Clone, PartialEq)]
+struct Counter {
+    value: i32,
+}
+
+let value: SimpleLens<Counter, i32> = Lens::new(
+    |c: &Counter| c.value,
+    |c, value| Counter { value, ..c },
+);
+
+// A lens converts into a setter...
+let setter = value.to_setter();
+assert_eq!(setter.over(Counter { value: 1 }, |v| v + 41).value, 42);
+assert_eq!(setter.set(Counter { value: 1 }, 7).value, 7);
+
+// ...and `then` stays in the family: a setter of setters is a setter.
+let first: SimpleLens<(Counter, Counter), Counter> = Lens::new(
+    |p: &(Counter, Counter)| p.0.clone(),
+    |p, c| (c, p.1),
+);
+let both = first.to_setter().then(value.to_setter());
+assert_eq!(
+    both.over((Counter { value: 1 }, Counter { value: 2 }), |v| v * 10),
+    (Counter { value: 10 }, Counter { value: 2 }),
+);
 ```
 
 
 ### Fold
 
-A read-only multi-focus optic with powerful aggregation methods.
+A read-only multi-focus optic: like a `Traversal` without the ability to modify, with the aggregation methods that read-only access makes possible.
 
 
 #### Struct definition
 
-``` rust
+```rust,ignore
 pub struct Fold<S, A> {
-    fold_fn: Box<dyn Fn(&S) -> Vec<A>>,
-}
-
-/// Composed variant (from .then()).
-pub struct ComposedFold<S, A> {
-    fold_fn: Box<dyn Fn(&S) -> Vec<A>>,
+    fold_fn: Arc<dyn Fn(&S) -> Vec<A> + Send + Sync>,
 }
 ```
 
-A `Fold` is the read-only counterpart of a `Traversal`. It extracts zero or more foci from a source, with convenience methods for aggregation via `Monoid`. Folds are typically obtained from `Lens::to_fold()`, `Prism::to_fold()`, or `Traversal::to_fold()`.
 
 #### Methods
 
-``` rust
+```rust,ignore
 impl<S, A> Fold<S, A> {
-    pub fn new(fold_fn: impl Fn(&S) -> Vec<A> + 'static) -> Self;
+    pub fn new(fold_fn: impl Fn(&S) -> Vec<A> + Send + Sync + 'static) -> Self;
     pub fn get_all(&self, s: &S) -> Vec<A>;
     pub fn fold_map<R: Monoid>(&self, s: &S, f: impl Fn(A) -> R) -> R;
     pub fn any(&self, s: &S, f: impl Fn(&A) -> bool) -> bool;
     pub fn all(&self, s: &S, f: impl Fn(&A) -> bool) -> bool;
     pub fn find(&self, s: &S, f: impl Fn(&A) -> bool) -> Option<A>;
     pub fn length(&self, s: &S) -> usize;
-    pub fn then<B>(self, inner: Fold<A, B>) -> ComposedFold<S, B>;
+    pub fn then<B, I>(self, inner: I) -> Fold<S, B>
+    where
+        I: Into<Fold<A, B>>,
+        S: 'static, A: 'static, B: 'static;
 }
 ```
 
-The `fold_map` method maps each focus to a `Monoid` value and combines them. This is the core aggregation operation -- `any`, `all`, `find`, and `length` are convenience wrappers.
+`fold_map` maps each focus to a `Monoid` value and combines them; `any`, `all`, `find` and `length` are convenience wrappers over the same enumeration. Folds are obtained from `Lens::to_fold`, `Prism::to_fold`, `Traversal::to_fold`, `Getter::to_fold` and `Iso::to_fold`, and `then` accepts anything that converts into a `Fold<A, B>`.
+
+
+#### Laws
+
+`get_all` is a pure, total, ordered, finite enumeration, and `fold_map` folds exactly that enumeration, from the left. Two facts say so, for every lawful `Monoid` `R`:
+
+1. **Enumeration**: `fold_map(&s, |a| vec![a]) == get_all(&s)`, in the `Vec<A>` monoid. `Vec<A>` is the free monoid on the foci and its concatenation is not commutative, so this one equation pins which foci are folded and in which order.
+2. **Homomorphism**: `fold_map` respects every monoid homomorphism `h: R → Q` (a function with `h(R::empty()) == Q::empty()` and `h(x.combine(y)) == h(x).combine(h(y))`): `h(fold_map(&s, f)) == fold_map(&s, |a| h(f(a)))`.
+
+Together they fix `fold_map` on every `f`: "fold `f` over a list" is a monoid homomorphism `Vec<A> → R`, so apply 2 to it and then 1 — `fold_map(&s, f)` is the left fold of `f` over `get_all(&s)`.
+
+If `R` is *commutative*, the fold also splits pointwise:
+
+`fold_map(&s, |a| f(a).combine(g(a))) == fold_map(&s, f).combine(fold_map(&s, g))`.
+
+Without commutativity that equation is false: for `String` with foci `[1, 2]`, `f(a) = "<a>"` and `g(a) = "[a]"`, the left side is `"<1>[1]<2>[2]"` and the right side is `"<1><2>[1][2]"`. `any`, `all`, `find` and `length` are derived from `get_all`.
+
 
 #### Example
 
-``` rust
+```rust
 use karpal_optics::Fold;
 
 let fold = Fold::new(|v: &Vec<i32>| v.clone());
-
 assert_eq!(fold.get_all(&vec![1, 2, 3]), vec![1, 2, 3]);
 
-// fold_map: sum all elements (i32 Monoid is additive)
+// fold_map: i32's Monoid is additive
 let sum: i32 = fold.fold_map(&vec![1, 2, 3], |x| x);
 assert_eq!(sum, 6);
 
-// fold_map: concatenate string representations
+// fold_map: String's Monoid is concatenation
 let s: String = fold.fold_map(&vec![1, 2, 3], |x| x.to_string());
 assert_eq!(s, "123");
 
-// Predicate queries
+// Derived queries
 assert!(fold.any(&vec![1, 2, 3], |x| *x > 2));
 assert!(fold.all(&vec![1, 2, 3], |x| *x > 0));
 assert_eq!(fold.find(&vec![1, 2, 3], |x| *x > 1), Some(2));
 assert_eq!(fold.length(&vec![1, 2, 3]), 3);
+
+// `then` composes folds: a fold of vectors, flattened, is a fold.
+let nested = Fold::new(|v: &Vec<Vec<i32>>| v.clone());
+let flat = nested.then(fold);
+assert_eq!(flat.get_all(&vec![vec![1, 2], vec![3]]), vec![1, 2, 3]);
 ```
 
 
-## Optic Conversions
+### Getter
 
-Optics form a subtyping hierarchy. A stronger optic can always be used where a weaker one is expected. Karpal provides explicit `to_*` methods for these conversions:
+A read-only optic that extracts exactly one focus from a source -- the getter half of a lens, without any modification capability. It has no `transform`.
 
-``` rust
-  Iso
-  / \
-Lens  Prism
- |  \  / |
- | Traversal
- |    |    |
- | +--+---+
- | |      |
-Getter  Setter  Review
-   \    |
-    \   |
-     Fold
+
+#### Struct definition
+
+```rust,ignore
+pub struct Getter<S, A> {
+    get: Arc<dyn Fn(&S) -> A + Send + Sync>,
+}
 ```
 
-| From        | Available conversions                                                       |
-|-------------|-----------------------------------------------------------------------------|
-| `Iso`       | `to_lens`, `to_getter`, `to_review`, `to_setter`, `to_traversal`, `to_fold` |
-| `Lens`      | `to_getter`, `to_setter`, `to_traversal`, `to_fold`                         |
-| `Prism`     | `to_review`, `to_setter`, `to_traversal`, `to_fold`                         |
-| `Traversal` | `to_fold`                                                                   |
 
-Note: `Iso::to_lens()` returns a `ComposedLens` (not `Lens`) because the conversion captures the iso's `backward` function in a closure, which cannot be represented as a bare `fn` pointer.
+#### Methods
 
-## Composing Lenses with `.then()`
+```rust,ignore
+impl<S, A> Getter<S, A> {
+    pub fn new(get: impl Fn(&S) -> A + Send + Sync + 'static) -> Self;
+    pub fn get(&self, s: &S) -> A;
+    pub fn then<B, I>(self, inner: I) -> Getter<S, B>
+    where
+        I: Into<Getter<A, B>>,
+        S: 'static, A: 'static, B: 'static;
+    pub fn to_fold(&self) -> Fold<S, A> where S: 'static, A: 'static;
+}
+```
 
-Lenses compose naturally via the `.then()` method. Each call to `then` produces a `ComposedLens` that focuses one level deeper. You can chain as many lenses as needed for deep access into nested structures.
 
-``` rust
+#### Laws
+
+None beyond being a pure, total function. `then` is ordinary function composition, with its identity and associativity. (A `Getter` is read-only and has exactly one focus; a `Review` is write-only construction.)
+
+
+#### Example
+
+```rust
+use karpal_optics::{Getter, Lens, SimpleLens};
+
+#[derive(Debug, Clone, PartialEq)]
+struct Config {
+    host: String,
+    port: u16,
+}
+
+let host: SimpleLens<Config, String> = Lens::new(
+    |c: &Config| c.host.clone(),
+    |c, host| Config { host, ..c },
+);
+
+// A getter reads without being able to write.
+let getter = host.to_getter();
+let cfg = Config { host: "localhost".into(), port: 8080 };
+assert_eq!(getter.get(&cfg), "localhost");
+
+// Getters compose with getters: a getter of getters is a getter.
+let len: Getter<String, usize> = Getter::new(|s: &String| s.len());
+assert_eq!(host.to_getter().then(len).get(&cfg), 9);
+```
+
+
+### Review
+
+A write-only optic that constructs a target from a value -- the construction half of a prism or an iso, without any matching capability. It has no `transform`.
+
+
+#### Struct definition
+
+```rust,ignore
+pub struct Review<T, B> {
+    build: Arc<dyn Fn(B) -> T + Send + Sync>,
+}
+```
+
+
+#### Methods
+
+```rust,ignore
+impl<T, B> Review<T, B> {
+    pub fn new(build: impl Fn(B) -> T + Send + Sync + 'static) -> Self;
+    pub fn review(&self, b: B) -> T;
+    pub fn then<C, I>(self, inner: I) -> Review<T, C>
+    where
+        I: Into<Review<B, C>>,
+        T: 'static, B: 'static, C: 'static;
+}
+```
+
+
+#### Laws
+
+None beyond being a pure, total function. `then` is ordinary function composition, with its identity and associativity. (A `Getter` is read-only and has exactly one focus; a `Review` is write-only construction.)
+
+
+#### Example
+
+```rust
+use karpal_optics::{Prism, Review, SimplePrism};
+
+#[derive(Debug, Clone, PartialEq)]
+enum Event {
+    Click(i32),
+    Scroll(i32, i32),
+}
+
+let click: SimplePrism<Event, i32> = Prism::new(
+    |e| match e {
+        Event::Click(x) => Ok(x),
+        other => Err(other),
+    },
+    Event::Click,
+);
+
+// A prism converts into a review: construction, no matching.
+let review: Review<Event, i32> = click.to_review();
+assert_eq!(review.review(3), Event::Click(3));
+
+// Reviews compose with reviews: the inner build runs first. The builder must be
+// total -- `char as i32` is the code point, defined for every `char`.
+let code: Review<i32, char> = Review::new(|c: char| c as i32);
+assert_eq!(click.to_review().then(code).review('A'), Event::Click(65));
+```
+
+
+## Composition and the lattice
+
+`then` is the composition operator, and it is **closed in the family**: on every family it returns that same family, and it accepts anything that converts into it (`impl Into<Family>`). A `Lens::then` returns a `Lens`, a `Prism::then` a `Prism`, a `Traversal::then` a `Traversal`, and so on -- so a composite never loses `transform`, and there is no separate "composed" type to learn. `Lens::then` takes `impl Into<Lens<A, B, X, Y>>`; because `Iso` converts into every family, `lens.then(iso)` is a `Lens`. Composition is associative: `(a.then(b)).then(c)` and `a.then(b.then(c))` agree observationally whenever the components satisfy their laws.
+
+Composition **across** families does not have a single answer, because the exact join of two families is often a family this crate does not name. The doctrine is:
+
+**Weaken the outer optic to the result family, then compose same-family.**
+
+This is exact wherever the join has a name:
+
+- `Lens ∘ Getter = Getter` -- `lens.to_getter().then(getter)`
+- `Lens ∘ Fold = Fold`, `Lens ∘ Setter = Setter` -- likewise through `to_fold` / `to_setter`
+- `Prism ∘ Review = Review` -- `prism.to_review().then(review)`
+- `Traversal ∘ Getter = Fold` -- `trav.to_fold().then(getter.to_fold())`
+- `Iso ∘ X = X` and `X ∘ Iso = X` -- an `Iso` converts into every family
+
+For `Lens ∘ Prism` and `Prism ∘ Lens` the exact join is an **affine traversal** -- at most one focus, `Strong + Choice` -- and for `Prism ∘ Getter` and `Getter ∘ Prism` it is an **affine fold** -- at most one focus, read-only. Both are families this crate does not name. Those compose through `Traversal` and `Fold` respectively, and that is a *deliberate weakening*, not a claim of exactness: `lens.to_traversal().then(prism)`, `prism.to_fold().then(getter.to_fold())`. `Traversal` is not "the join" of `Lens` and `Prism`, and `Fold` is not the join of `Prism` and `Getter`; they are the families we have that can express the composites, at the cost of the "at most one focus" information.
+
+Rows are the outer optic and columns the inner one. `A` marks an affine traversal and `Q` an affine fold (both unnamed here); `—` marks no meaningful composite.
+
+```text
+          | Iso       | Lens      | Prism     | Traversal | Getter | Review | Setter | Fold
+----------+-----------+-----------+-----------+-----------+--------+--------+--------+-----
+Iso       | Iso       | Lens      | Prism     | Traversal | Getter | Review | Setter | Fold
+Lens      | Lens      | Lens      | A→Trav    | Traversal | Getter | —      | Setter | Fold
+Prism     | Prism     | A→Trav    | Prism     | Traversal | Q→Fold | Review | Setter | Fold
+Traversal | Traversal | Traversal | Traversal | Traversal | Fold   | —      | Setter | Fold
+Getter    | Getter    | Getter    | Q→Fold    | Fold      | Getter | —      | —      | Fold
+Review    | Review    | —         | Review    | —         | —      | Review | —      | —
+Setter    | Setter    | Setter    | Setter    | Setter    | —      | —      | Setter | —
+Fold      | Fold      | Fold      | Fold      | Fold      | Fold   | —      | —      | Fold
+```
+
+Two composed examples. First, `Lens ∘ Lens`, closed in the family:
+
+```rust
 use karpal_optics::{Lens, SimpleLens};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -915,74 +803,132 @@ struct Address {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-struct Employee {
+struct Customer {
     name: String,
-    addr: Address,
+    address: Address,
 }
 
 #[derive(Debug, Clone, PartialEq)]
-struct Org {
-    title: String,
-    lead: Employee,
+struct Order {
+    id: u32,
+    customer: Customer,
 }
 
-let lead_lens: SimpleLens<Org, Employee> = Lens::new(
-    |o: &Org| o.lead.clone(),
-    |o, lead| Org { lead, ..o },
+let customer: SimpleLens<Order, Customer> = Lens::new(
+    |o: &Order| o.customer.clone(),
+    |o, customer| Order { customer, ..o },
 );
-
-let addr_lens: SimpleLens<Employee, Address> = Lens::new(
-    |e: &Employee| e.addr.clone(),
-    |e, addr| Employee { addr, ..e },
+let address: SimpleLens<Customer, Address> = Lens::new(
+    |c: &Customer| c.address.clone(),
+    |c, address| Customer { address, ..c },
 );
-
-let city_lens: SimpleLens<Address, String> = Lens::new(
+let city: SimpleLens<Address, String> = Lens::new(
     |a: &Address| a.city.clone(),
     |a, city| Address { city, ..a },
 );
 
-// Three-deep composition: Org -> lead -> addr -> city
-let org_city = lead_lens.then(addr_lens).then(city_lens);
+// The composite is a `Lens`, so the annotation is the plain alias.
+let order_city: SimpleLens<Order, String> = customer.then(address).then(city);
 
-let org = Org {
-    title: "R&D".into(),
-    lead: Employee {
+let order = Order {
+    id: 1,
+    customer: Customer {
         name: "Alice".into(),
-        addr: Address {
-            street: "123 Main St".into(),
+        address: Address {
+            street: "1 Main St".into(),
             city: "Springfield".into(),
         },
     },
 };
 
-// Read a deeply nested field
-assert_eq!(org_city.get(&org), "Springfield");
-
-// Update a deeply nested field
-let updated = org_city.set(org.clone(), "Shelbyville".into());
-assert_eq!(updated.lead.addr.city, "Shelbyville");
-assert_eq!(updated.lead.addr.street, "123 Main St");
-
-// Modify a deeply nested field with a function
-let updated = org_city.over(org, |c| c.to_uppercase());
-assert_eq!(updated.lead.addr.city, "SPRINGFIELD");
+assert_eq!(order_city.get(&order), "Springfield");
+assert_eq!(
+    order_city.set(order.clone(), "Shelbyville".into()).customer.address.city,
+    "Shelbyville",
+);
+assert_eq!(
+    order_city.over(order, |c| c.to_uppercase()).customer.address.city,
+    "SPRINGFIELD",
+);
 ```
 
-For profunctor-level composition (where you need `transform`), nest the original lens transforms instead of using the composed lens:
+Then `Lens ∘ Prism`, which weakens through `Traversal` -- with both a match and a non-match:
 
-``` rust
-use karpal_profunctor::FnP;
+```rust
+use karpal_optics::{Lens, Prism, SimpleLens, SimplePrism};
 
-let ceo_lens: SimpleLens<Company, Person> = /* ... */;
-let age_lens: SimpleLens<Person, u32> = /* ... */;
+#[derive(Debug, Clone, PartialEq)]
+struct Frame {
+    body: Body,
+}
 
-let increment: Box<dyn Fn(u32) -> u32> = Box::new(|age| age + 1);
+#[derive(Debug, Clone, PartialEq)]
+enum Body {
+    Text(String),
+    Bytes(Vec<u8>),
+}
 
-// Nested transform: equivalent to composed_lens.over(company, |age| age + 1)
-let transform_fn = ceo_lens.transform::<FnP>(age_lens.transform::<FnP>(increment));
+let body: SimpleLens<Frame, Body> = Lens::new(
+    |f: &Frame| f.body.clone(),
+    |f, body| Frame { body },
+);
+
+let text: SimplePrism<Body, String> = Prism::new(
+    |b| match b {
+        Body::Text(s) => Ok(s),
+        other => Err(other),
+    },
+    Body::Text,
+);
+
+// `Lens ∘ Prism` is an affine traversal, which this crate does not name: weaken
+// the outer optic to `Traversal` and compose there.
+let body_text = body.to_traversal().then(text);
+
+let matched = Frame { body: Body::Text("hello".into()) };
+let unmatched = Frame { body: Body::Bytes(vec![1, 2, 3]) };
+
+// Match: one focus out, one focus updated.
+assert_eq!(body_text.get_all(&matched), vec!["hello".to_string()]);
+assert_eq!(
+    body_text.over(matched, |s| s.to_uppercase()).body,
+    Body::Text("HELLO".into()),
+);
+
+// Non-match: no focus, and the source passes through unchanged (law 3).
+assert_eq!(body_text.get_all(&unmatched), Vec::<String>::new());
+assert_eq!(body_text.over(unmatched.clone(), |s| s.to_uppercase()), unmatched);
 ```
+
+
+## Conversions
+
+Optics form a lattice, and every edge of it is available twice: as `impl From<Outer> for Inner` (so `Inner::from(outer)` and `.into()` work) and as a named `to_*` method on the outer type. The two agree in result -- a `to_*` method either delegates to the `From` edge or shares the same stored callback directly -- so the bounds below cover both.
+
+| From        | To          | Bound on the edge                                              | Method         |
+|-------------|-------------|----------------------------------------------------------------|----------------|
+| `Iso`       | `Lens`      | `T: 'static, B: 'static`                                       | `to_lens`      |
+| `Iso`       | `Prism`     | `S: 'static, A: 'static`                                       | `to_prism`     |
+| `Iso`       | `Traversal` | `S: 'static, T: 'static, A: 'static, B: 'static`               | `to_traversal` |
+| `Iso`       | `Getter`    | none                                                          | `to_getter`    |
+| `Iso`       | `Review`    | none                                                          | `to_review`    |
+| `Iso`       | `Setter`    | `S: 'static, T: 'static, A: 'static, B: 'static`               | `to_setter`    |
+| `Iso`       | `Fold`      | `S: 'static, A: 'static`                                       | `to_fold`      |
+| `Lens`      | `Getter`    | none                                                          | `to_getter`    |
+| `Lens`      | `Setter`    | `S: 'static, T: 'static, A: 'static, B: 'static`               | `to_setter`    |
+| `Lens`      | `Traversal` | `S: 'static, T: 'static, A: 'static, B: 'static`               | `to_traversal` |
+| `Lens`      | `Fold`      | `S: 'static, A: 'static`                                       | `to_fold`      |
+| `Prism`     | `Review`    | none                                                          | `to_review`    |
+| `Prism`     | `Setter`    | `S: 'static, T: 'static, A: 'static, B: 'static`               | `to_setter`    |
+| `Prism`     | `Traversal` | `S: Clone + 'static, T: 'static, A: 'static, B: 'static`       | `to_traversal` |
+| `Prism`     | `Fold`      | `S: Clone + 'static, T: 'static, A: 'static`                   | `to_fold`      |
+| `Traversal` | `Setter`    | none                                                          | `to_setter`    |
+| `Traversal` | `Fold`      | none                                                          | `to_fold`      |
+| `Getter`    | `Fold`      | `S: 'static, A: 'static`                                       | `to_fold`      |
+
+The rule behind the bounds is mechanical. Constructors place **no** bounds on the type parameters (`new` takes `impl Fn … + Send + Sync + 'static` and the closure's own signature does the rest). A conversion needs `'static` exactly when it builds a **new** closure whose signature mentions those types -- for instance `Lens -> Setter` builds a modifier from the getter and the setter, so all four types must be `'static`. When a conversion only *shares* an already-stored callback, no bound is needed at all: `Traversal::to_setter` and `Traversal::to_fold` move one stored `Arc`, and so do `Iso::to_getter`, `Iso::to_review`, `Lens::to_getter` and `Prism::to_review`; `Iso::to_lens` moves its forward callback untouched (so its `S` and `A` are unconstrained) and `Iso::to_prism` moves its backward callback untouched (so its `T` and `B` are unconstrained).
+
+`Prism`'s read-only edges are the one place a conversion asks for `Clone`, and it is the **source** that must be cloneable, not the optic's other type parameters: the matcher consumes `S`, so every read path (`preview`, `to_traversal`, `to_fold`) clones the source to feed it. No conversion in this crate asks for `Clone` on any type parameter other than that, and none of them asks for `Clone` on the optic itself -- cloning an optic only shares its `Arc`s and is bounded by nothing.
 
 
 Karpal is licensed under Apache-2.0 + CLA. [View on GitHub](https://github.com/Industrial-Algebra/Karpal).
-
-

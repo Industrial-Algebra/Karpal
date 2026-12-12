@@ -103,6 +103,15 @@ fn parse_all(records: Vec<RawRecord>) -> Option<Vec<Transaction>> {
 構造体を手動でデストラクトせずに `Transaction` の個別フィールドを変更するため、レンズを定義します。`SimpleLens<S, A>` は単一フィールドの getter (`S -> A`) と setter (`(S, A) -> S`) を提供します:
 
 ``` rust
+use karpal_optics::{Lens, SimpleLens};
+
+# #[derive(Clone)] struct Transaction {
+#     id: u32,
+#     name: String,
+#     amount_cents: i64,
+#     category: String,
+# }
+
 fn amount_lens() -> SimpleLens<Transaction, i64> {
     Lens::new(
         |t: &Transaction| t.amount_cents,
