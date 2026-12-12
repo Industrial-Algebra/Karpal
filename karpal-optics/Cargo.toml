@@ -15,4 +15,16 @@ karpal-core.workspace = true
 karpal-profunctor.workspace = true
 
 [dev-dependencies]
+# The book guard reads this crate's own manifest as TOML in its package check
+# -- with a parser, not with a reader written in the test (rounds 6 and 7 each
+# found the next spelling such a reader did not know). A library whose target
+# is `lib`: it exports the declarative macros `toml!` and `toml_internal!` and
+# no procedural macro (round 8, R8-9: "a pure library, no macros" was false).
+toml.workspace = true
 proptest.workspace = true
+# The book guard parses Markdown with the parser mdBook embeds: 0.13 is what the
+# mdBook 0.5.3 *library* renders with, and `pulldown_cmark_0_10` is what mdBook
+# v0.4.40 -- the release `netlify.toml` actually deploys -- embeds. The guard's
+# `both_renderers_agree_on_every_page` test is the parity guarantee between them.
+pulldown-cmark.workspace = true
+pulldown_cmark_0_10 = { package = "pulldown-cmark", version = "0.10" }

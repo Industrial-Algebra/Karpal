@@ -132,18 +132,18 @@ Rust の **トレイトコヒーレンス規則** (孤立規則) は、外国の
 
 ツールチェーンは `rust-toolchain.toml` 経由で nightly に固定されます。GAT 自体は Rust 1.65 で安定化しましたが、Karpal は `use<>` precise-capture 構文 (edition 2024) と `no_std` ビルドの `alloc` フィーチャーゲートにも依存します。nightly 固定によりすべての貢献者が同じコンパイラを使います。
 
-### オプティクスの `fn` ポインタ
+### オプティクスの表現
 
-`Lens` 構造体はクロージャではなくプレーンな関数ポインタを格納します:
+すべてのオプティクスはコールバックを `Arc<dyn Fn … + Send + Sync>` として格納します:
 
 ``` rust
 pub struct Lens<S, T, A, B> {
-    getter: fn(&S) -> A,
-    setter: fn(S, B) -> T,
+    getter: Arc<dyn Fn(&S) -> A + Send + Sync>,
+    setter: Arc<dyn Fn(S, B) -> T + Send + Sync>,
 }
 ```
 
-これにより `Lens` は `Copy` 可能になり、ライフタイムの複雑さを回避します。`Lens::then()` で合成されると、結果はクロージャ合成が `fn` ポインタを生成できないため、代わりに `Box<dyn Fn>` クロージャを使う `ComposedLens` になります。
+これによりすべてのオプティクスが `Clone + Send + Sync` になります: クローンはコールバックを複製せず `Arc` を共有し、オプティクスをスレッド間で移動できます。コンストラクタは `impl Fn … + Send + Sync + 'static` を受け取るため、レンズは `fn` ポインタに制限されず実行時のデータ (設定されたインデックス、しきい値など) を捕獲でき、どのコンストラクタも型パラメータに境界を課しません。`Lens::then()` は格納されたコールバックを合成して `Lens` を返すため、合成結果は同じファミリに留まり `transform` も引き続きサポートします; 別個の `Composed*` ファミリは存在しません。
 
 ### `Box<dyn Fn>` の `'static` 境界
 

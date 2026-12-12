@@ -132,18 +132,18 @@ The marker-type approach sidesteps this entirely. `OptionF` is *owned by Karpal*
 
 The toolchain is pinned to nightly via `rust-toolchain.toml`. While GATs themselves stabilized in Rust 1.65, Karpal also relies on `use<>` precise-capture syntax (edition 2024) and the `alloc` feature gate for `no_std` builds. The nightly pin ensures all contributors use the same compiler.
 
-### `fn` pointers in optics
+### Optic representation
 
-The `Lens` struct stores plain function pointers rather than closures:
+Every optic stores its callbacks as `Arc<dyn Fn … + Send + Sync>`:
 
 ``` rust
 pub struct Lens<S, T, A, B> {
-    getter: fn(&S) -> A,
-    setter: fn(S, B) -> T,
+    getter: Arc<dyn Fn(&S) -> A + Send + Sync>,
+    setter: Arc<dyn Fn(S, B) -> T + Send + Sync>,
 }
 ```
 
-This keeps `Lens` `Copy`-able and avoids lifetime complications. When lenses are composed via `Lens::then()`, the result is a `ComposedLens` that uses `Box<dyn Fn>` closures instead, since closure composition cannot produce `fn` pointers.
+This is what makes every optic `Clone + Send + Sync`: cloning one shares the `Arc`s instead of duplicating the callbacks, and an optic can be moved across threads. Constructors take `impl Fn … + Send + Sync + 'static`, so a lens may capture run-time data — a configured index, a threshold — rather than being restricted to a `fn` pointer, and no constructor places a bound on the type parameters. `Lens::then()` composes the stored callbacks and returns a `Lens`, so a composite stays in the same family and still supports `transform`; there is no separate `Composed*` family.
 
 ### `'static` bounds on `Box<dyn Fn>`
 

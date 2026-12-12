@@ -1,6 +1,6 @@
 //! Domain Model with Optics Example
 //!
-//! Demonstrates Lens (product type field access), ComposedLens (deep access via .then()),
+//! Demonstrates Lens (product type field access), lens composition via .then() (deep access),
 //! Prism (sum type variant focus), and transform (reusable update functions).
 //!
 //! Run with: cargo run -p karpal-std --example domain_model_optics
@@ -170,8 +170,8 @@ fn main() {
     println!("  Customer name: {}", name_lens().get(&order.customer));
     println!("  City: {}", city.get(&address.get(&customer.get(&order))));
 
-    // 2. Composed Lens: deep access with .then()
-    println!("\n--- ComposedLens: deep access with .then() ---");
+    // 2. Lens composition: deep access with .then()
+    println!("\n--- .then(): deep access (the result is a Lens) ---");
     let order_city = customer_lens().then(address_lens()).then(city_lens());
     let order_zip = customer_lens().then(address_lens()).then(zip_lens());
 
@@ -224,9 +224,7 @@ fn main() {
 
     // 5. Prism::transform — reusable pattern-matching function
     println!("\n--- Prism::transform — reusable variant modifier ---");
-    let add_balance: Box<dyn Fn((String, i64)) -> (String, i64)> =
-        Box::new(|(prov, bal)| (prov, bal + 2500));
-    let add_wallet_balance = wallet.transform::<FnP>(add_balance);
+    let add_wallet_balance = wallet.transform::<FnP>(Box::new(|(prov, bal)| (prov, bal + 2500)));
 
     let wallet_payment = Payment::Wallet {
         provider: "PayPal".into(),
