@@ -111,11 +111,14 @@ P::compose(f, P::id()) == f
 ``` rust
 /// Arrow: 純粋関数を持ち上げ、積上で操作できる Category。
 ///
-/// 法則:
-/// - arr(id) == id()
-/// - arr(|a| g(f(a))) == compose(arr(g), arr(f))
-/// - first(arr(f)) == arr(|(a, c)| (f(a), c))
-/// - first(compose(f, g)) == compose(first(f), first(g))
+/// 法則 (Hughes / Paterson):
+/// - 恒等性: arr(id) == id()
+/// - 合成: arr(|a| g(f(a))) == compose(arr(g), arr(f))
+/// - 拡張: first(arr(f)) == arr(|(a, c)| (f(a), c))
+/// - 関手性: first(compose(f, g)) == compose(first(f), first(g))
+/// - 射影: compose(arr(|(b, _)| b), first(f)) == compose(f, arr(|(a, _)| a))
+/// - 自然性: compose(arr(|(b, c)| (b, g(c))), first(f)) == compose(first(f), arr(|(a, c)| (a, g(c))))
+/// - 結合性: compose(arr(assoc), first(first(f))) == compose(first(f), arr(assoc))
 pub trait Arrow: Category {
     /// 純粋関数をアローに持ち上げる。
     fn arr<A: Clone + 'static, B: Clone + 'static>(

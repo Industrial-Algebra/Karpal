@@ -5,18 +5,21 @@
 //! consumer's perspective (verifying orphan-rule-free `CokleisliF<EnvF<Local>>`
 //! and compositional `ArrowApply` for `FnA` and `KleisliF`).
 
+use std::fmt::Debug;
 use std::rc::Rc;
 
 use karpal_arrow::{
     Arrow, ArrowApply, ArrowChoice, ArrowLoop, ArrowPlus, ArrowZero, Category, CokleisliF, FnA,
     KleisliF, Semigroupoid,
 };
+use karpal_core::applicative::Applicative;
+use karpal_core::chain::Chain;
+use karpal_core::functor::Functor;
 use karpal_core::hkt::{EnvF, NonEmptyVec, NonEmptyVecF, OptionF, ResultF, VecF};
 use proptest::prelude::*;
 
 type KOpt = KleisliF<OptionF>;
 type KVec = KleisliF<VecF>;
-type KRes = KleisliF<ResultF<i32>>;
 type CoNev = CokleisliF<NonEmptyVecF>;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -63,6 +66,134 @@ fn res_fn(k: i16) -> Rc<dyn Fn(i32) -> Result<i32, i32>> {
             Ok(x.wrapping_add(k))
         }
     })
+}
+
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn check_kleisli_laws<M>(
+    f: Rc<dyn Fn(i32) -> M::Of<i32>>,
+    g: Rc<dyn Fn(i32) -> M::Of<i32>>,
+    h: Rc<dyn Fn(i32) -> M::Of<i32>>,
+    x: i32,
+    b: i32,
+    c: i32,
+    k2i: i32,
+) where
+    M: Chain + Applicative + Functor + 'static,
+    M::Of<i32>: PartialEq + Debug,
+    M::Of<(i32, i32)>: PartialEq + Debug,
+    M::Of<(i32, (i32, i32))>: PartialEq + Debug,
+    M::Of<Result<i32, i32>>: PartialEq + Debug,
+    M::Of<Result<i32, Result<i32, i32>>>: PartialEq + Debug,
+{
+    type K<M> = KleisliF<M>;
+    // Category identities & associativity
+    assert_eq!(K::<M>::compose(K::<M>::id(), f.clone())(x), f(x));
+    assert_eq!(K::<M>::compose(f.clone(), K::<M>::id())(x), f(x));
+    assert_eq!(
+        K::<M>::compose(K::<M>::compose(f.clone(), g.clone()), h.clone())(x),
+        K::<M>::compose(f.clone(), K::<M>::compose(g.clone(), h.clone()))(x)
+    );
+
+    // Arrow: first functoriality, projection, naturality, associativity, overridden second
+    assert_eq!(
+        K::<M>::first::<i32, i32, i32>(K::<M>::compose(f.clone(), g.clone()))((x, c)),
+        K::<M>::compose(K::<M>::first(f.clone()), K::<M>::first(g.clone()))((x, c))
+    );
+    assert_eq!(
+        K::<M>::compose(
+            K::<M>::arr(|(y, _): (i32, i32)| y),
+            K::<M>::first(f.clone())
+        )((x, c)),
+        K::<M>::compose(f.clone(), K::<M>::arr(|(a, _): (i32, i32)| a))((x, c))
+    );
+    assert_eq!(
+        K::<M>::compose(
+            K::<M>::arr(move |(y, z): (i32, i32)| (y, z.wrapping_add(k2i))),
+            K::<M>::first(f.clone())
+        )((x, c)),
+        K::<M>::compose(
+            K::<M>::first(f.clone()),
+            K::<M>::arr(move |(a, z): (i32, i32)| (a, z.wrapping_add(k2i)))
+        )((x, c))
+    );
+    assert_eq!(
+        K::<M>::compose(K::<M>::arr(assoc), K::<M>::first(K::<M>::first(f.clone())))(((x, b), c)),
+        K::<M>::compose(K::<M>::first(f.clone()), K::<M>::arr(assoc))(((x, b), c))
+    );
+    let swap_in = K::<M>::arr(|(c, a): (i32, i32)| (a, c));
+    let swap_out = K::<M>::arr(|(y, c): (i32, i32)| (c, y));
+    assert_eq!(
+        K::<M>::second(f.clone())((c, x)),
+        K::<M>::compose(swap_out, K::<M>::compose(K::<M>::first(f.clone()), swap_in))((c, x))
+    );
+
+    // ArrowChoice: functoriality, injection, naturality, associativity, overridden right
+    for input in [Ok(x), Err(c)] {
+        assert_eq!(
+            K::<M>::left::<i32, i32, i32>(K::<M>::compose(f.clone(), g.clone()))(input),
+            K::<M>::compose(K::<M>::left(f.clone()), K::<M>::left(g.clone()))(input)
+        );
+        assert_eq!(
+            K::<M>::compose(
+                K::<M>::arr(move |r: Result<i32, i32>| r.map_err(|e| e.wrapping_add(k2i))),
+                K::<M>::left(f.clone())
+            )(input),
+            K::<M>::compose(
+                K::<M>::left(f.clone()),
+                K::<M>::arr(move |r: Result<i32, i32>| r.map_err(|e| e.wrapping_add(k2i)))
+            )(input)
+        );
+        let mirror = |r: Result<i32, i32>| match r {
+            Ok(v) => Err(v),
+            Err(v) => Ok(v),
+        };
+        assert_eq!(
+            K::<M>::right(f.clone())(input),
+            K::<M>::compose(
+                K::<M>::arr(mirror),
+                K::<M>::compose(K::<M>::left(f.clone()), K::<M>::arr(mirror))
+            )(input)
+        );
+    }
+    assert_eq!(
+        K::<M>::compose(K::<M>::arr(Ok::<i32, i32>), f.clone())(x),
+        K::<M>::compose(K::<M>::left(f.clone()), K::<M>::arr(Ok::<i32, i32>))(x)
+    );
+    for input in [Ok(Ok(x)), Ok(Err(b)), Err(c)] {
+        assert_eq!(
+            K::<M>::compose(
+                K::<M>::arr(assocsum::<i32, i32, i32>),
+                K::<M>::left(K::<M>::left(f.clone()))
+            )(input),
+            K::<M>::compose(
+                K::<M>::left(f.clone()),
+                K::<M>::arr(assocsum::<i32, i32, i32>)
+            )(input)
+        );
+    }
+
+    // ArrowApply: identity, precomposition, postcomposition
+    let app_id = K::<M>::compose(
+        K::<M>::app::<i32, (i32, i32)>(),
+        K::<M>::first(K::<M>::arr(|a: i32| K::<M>::arr(move |y: i32| (a, y)))),
+    );
+    assert_eq!(app_id((x, b)), K::<M>::id::<(i32, i32)>()((x, b)));
+    let g_cl = g.clone();
+    assert_eq!(
+        K::<M>::compose(
+            K::<M>::app::<i32, i32>(),
+            K::<M>::first(K::<M>::arr(move |ff| K::<M>::compose(ff, g_cl.clone())))
+        )((f.clone(), x)),
+        K::<M>::compose(K::<M>::app::<i32, i32>(), K::<M>::second(g))((f.clone(), x))
+    );
+    let h_cl = h.clone();
+    assert_eq!(
+        K::<M>::compose(
+            K::<M>::app::<i32, i32>(),
+            K::<M>::first(K::<M>::arr(move |ff| K::<M>::compose(h_cl.clone(), ff)))
+        )((f.clone(), x)),
+        K::<M>::compose(h, K::<M>::app::<i32, i32>())((f, x))
+    );
 }
 
 proptest! {
@@ -180,123 +311,24 @@ proptest! {
         let f = opt_fn(k1);
         let g = opt_fn(k2);
         let h = opt_fn(k3);
-        // Category identities & associativity with real None failures
-        prop_assert_eq!(KOpt::compose(KOpt::id(), f.clone())(x), f(x));
-        prop_assert_eq!(KOpt::compose(f.clone(), KOpt::id())(x), f(x));
-        let lhs = KOpt::compose(KOpt::compose(f.clone(), g.clone()), h.clone());
-        let rhs = KOpt::compose(f.clone(), KOpt::compose(g.clone(), h.clone()));
-        prop_assert_eq!(lhs(x), rhs(x));
+        check_kleisli_laws::<OptionF>(f.clone(), g.clone(), h.clone(), x, b, c, i32::from(k2));
 
         // ArrowPlus associativity & Zero absorption
         let p_lhs = KOpt::plus(KOpt::plus(f.clone(), g.clone()), h.clone());
-        let p_rhs = KOpt::plus(f.clone(), KOpt::plus(g.clone(), h.clone()));
+        let p_rhs = KOpt::plus(f.clone(), KOpt::plus(g, h));
         prop_assert_eq!(p_lhs(x), p_rhs(x));
         prop_assert_eq!(KOpt::compose(KOpt::zero_arrow::<i32, i32>(), f.clone())(x), None);
-        prop_assert_eq!(KOpt::compose(f.clone(), KOpt::zero_arrow::<i32, i32>())(x), None);
-
-        // Arrow: first functoriality, projection, naturality, associativity
-        prop_assert_eq!(
-            KOpt::first::<i32, i32, i32>(KOpt::compose(f.clone(), g.clone()))((x, c)),
-            KOpt::compose(KOpt::first(f.clone()), KOpt::first(g.clone()))((x, c))
-        );
-        prop_assert_eq!(
-            KOpt::compose(KOpt::arr(|(y, _): (i32, i32)| y), KOpt::first(f.clone()))((x, c)),
-            KOpt::compose(f.clone(), KOpt::arr(|(a, _): (i32, i32)| a))((x, c))
-        );
-        let k2i = i32::from(k2);
-        prop_assert_eq!(
-            KOpt::compose(KOpt::arr(move |(y, z): (i32, i32)| (y, z.wrapping_add(k2i))), KOpt::first(f.clone()))((x, c)),
-            KOpt::compose(KOpt::first(f.clone()), KOpt::arr(move |(a, z): (i32, i32)| (a, z.wrapping_add(k2i))))((x, c))
-        );
-        prop_assert_eq!(
-            KOpt::compose(KOpt::arr(assoc), KOpt::first(KOpt::first(f.clone())))(((x, b), c)),
-            KOpt::compose(KOpt::first(f.clone()), KOpt::arr(assoc))(((x, b), c))
-        );
-        // Overridden second matches default derivation
-        let swap_in = KOpt::arr(|(c, a): (i32, i32)| (a, c));
-        let swap_out = KOpt::arr(|(y, c): (i32, i32)| (c, y));
-        prop_assert_eq!(
-            KOpt::second(f.clone())((c, x)),
-            KOpt::compose(swap_out, KOpt::compose(KOpt::first(f.clone()), swap_in))((c, x))
-        );
-
-        // ArrowChoice: functoriality, injection, naturality, associativity, overridden right
-        prop_assert_eq!(
-            KOpt::left::<i32, i32, i32>(KOpt::compose(f.clone(), g.clone()))(Ok(x)),
-            KOpt::compose(KOpt::left(f.clone()), KOpt::left(g.clone()))(Ok(x))
-        );
-        prop_assert_eq!(
-            KOpt::compose(KOpt::arr(Ok::<i32, i32>), f.clone())(x),
-            KOpt::compose(KOpt::left(f.clone()), KOpt::arr(Ok::<i32, i32>))(x)
-        );
-        prop_assert_eq!(
-            KOpt::compose(KOpt::arr(move |r: Result<i32, i32>| r.map_err(|e| e.wrapping_add(k2i))), KOpt::left(f.clone()))(Ok(x)),
-            KOpt::compose(KOpt::left(f.clone()), KOpt::arr(move |r: Result<i32, i32>| r.map_err(|e| e.wrapping_add(k2i))))(Ok(x))
-        );
-        for input in [Ok(Ok(x)), Ok(Err(b)), Err(c)] {
-            prop_assert_eq!(
-                KOpt::compose(KOpt::arr(assocsum::<i32, i32, i32>), KOpt::left(KOpt::left(f.clone())))(input),
-                KOpt::compose(KOpt::left(f.clone()), KOpt::arr(assocsum::<i32, i32, i32>))(input)
-            );
-        }
-        let mirror = |r: Result<i32, i32>| match r { Ok(v) => Err(v), Err(v) => Ok(v) };
-        prop_assert_eq!(
-            KOpt::right(f.clone())(Err(x)),
-            KOpt::compose(KOpt::arr(mirror), KOpt::compose(KOpt::left(f.clone()), KOpt::arr(mirror)))(Err(x))
-        );
-
-        // ArrowApply: identity, precomposition, postcomposition
-        let app_id = KOpt::compose(
-            KOpt::app::<i32, (i32, i32)>(),
-            KOpt::first(KOpt::arr(|a: i32| KOpt::arr(move |y: i32| (a, y)))),
-        );
-        prop_assert_eq!(app_id((x, b)), KOpt::id::<(i32, i32)>()((x, b)));
-        let g_cl = g.clone();
-        prop_assert_eq!(
-            KOpt::compose(KOpt::app::<i32, i32>(), KOpt::first(KOpt::arr(move |ff| KOpt::compose(ff, g_cl.clone()))))((f.clone(), x)),
-            KOpt::compose(KOpt::app::<i32, i32>(), KOpt::second(g))((f.clone(), x))
-        );
-        let h_cl = h.clone();
-        prop_assert_eq!(
-            KOpt::compose(KOpt::app::<i32, i32>(), KOpt::first(KOpt::arr(move |ff| KOpt::compose(h_cl.clone(), ff))))((f.clone(), x)),
-            KOpt::compose(h, KOpt::app::<i32, i32>())((f, x))
-        );
+        prop_assert_eq!(KOpt::compose(f, KOpt::zero_arrow::<i32, i32>())(x), None);
     }
 
     // ── KleisliF<VecF>: branching & empty Category, Arrow, Choice, Apply, Plus ─
 
     #[test]
-    fn kleisli_vec_branching_laws(x in -30i32..30, c in -30i32..30, k1 in -10i16..10, k2 in -10i16..10, k3 in -10i16..10) {
+    fn kleisli_vec_branching_laws(x in -30i32..30, b in -30i32..30, c in -30i32..30, k1 in -10i16..10, k2 in -10i16..10, k3 in -10i16..10) {
         let f = vec_fn(k1);
         let g = vec_fn(k2);
         let h = vec_fn(k3);
-        prop_assert_eq!(KVec::compose(KVec::id(), f.clone())(x), f(x));
-        prop_assert_eq!(KVec::compose(f.clone(), KVec::id())(x), f(x));
-        let lhs = KVec::compose(KVec::compose(f.clone(), g.clone()), h.clone());
-        let rhs = KVec::compose(f.clone(), KVec::compose(g.clone(), h.clone()));
-        prop_assert_eq!(lhs(x), rhs(x));
-
-        // Arrow projection & overridden second
-        prop_assert_eq!(
-            KVec::compose(KVec::arr(|(y, _): (i32, i32)| y), KVec::first(f.clone()))((x, c)),
-            KVec::compose(f.clone(), KVec::arr(|(a, _): (i32, i32)| a))((x, c))
-        );
-        let swap_in = KVec::arr(|(c, a): (i32, i32)| (a, c));
-        let swap_out = KVec::arr(|(y, c): (i32, i32)| (c, y));
-        prop_assert_eq!(
-            KVec::second(f.clone())((c, x)),
-            KVec::compose(swap_out, KVec::compose(KVec::first(f.clone()), swap_in))((c, x))
-        );
-
-        // ArrowChoice & ArrowApply
-        prop_assert_eq!(
-            KVec::compose(KVec::arr(Ok::<i32, i32>), f.clone())(x),
-            KVec::compose(KVec::left(f.clone()), KVec::arr(Ok::<i32, i32>))(x)
-        );
-        prop_assert_eq!(
-            KVec::compose(KVec::app::<i32, i32>(), KVec::id())((f.clone(), x)),
-            f(x)
-        );
+        check_kleisli_laws::<VecF>(f.clone(), g.clone(), h.clone(), x, b, c, i32::from(k2));
 
         // ArrowPlus associativity & identities (concatenation)
         let p_lhs = KVec::plus(KVec::plus(f.clone(), g.clone()), h.clone());
@@ -309,28 +341,11 @@ proptest! {
     // ── KleisliF<ResultF<i32>>: error-carrying Category, Arrow, Choice, Apply ─
 
     #[test]
-    fn kleisli_result_laws(x in -50i32..50, c in -50i32..50, k1 in -15i16..15, k2 in -15i16..15, k3 in -15i16..15) {
+    fn kleisli_result_laws(x in -50i32..50, b in -50i32..50, c in -50i32..50, k1 in -15i16..15, k2 in -15i16..15, k3 in -15i16..15) {
         let f = res_fn(k1);
         let g = res_fn(k2);
         let h = res_fn(k3);
-        prop_assert_eq!(KRes::compose(KRes::id(), f.clone())(x), f(x));
-        prop_assert_eq!(KRes::compose(f.clone(), KRes::id())(x), f(x));
-        prop_assert_eq!(
-            KRes::compose(KRes::compose(f.clone(), g.clone()), h.clone())(x),
-            KRes::compose(f.clone(), KRes::compose(g.clone(), h.clone()))(x)
-        );
-        prop_assert_eq!(
-            KRes::compose(KRes::arr(|(y, _): (i32, i32)| y), KRes::first(f.clone()))((x, c)),
-            KRes::compose(f.clone(), KRes::arr(|(a, _): (i32, i32)| a))((x, c))
-        );
-        prop_assert_eq!(
-            KRes::compose(KRes::arr(Ok::<i32, i32>), f.clone())(x),
-            KRes::compose(KRes::left(f.clone()), KRes::arr(Ok::<i32, i32>))(x)
-        );
-        prop_assert_eq!(
-            KRes::compose(KRes::app::<i32, i32>(), KRes::id())((f.clone(), x)),
-            f(x)
-        );
+        check_kleisli_laws::<ResultF<i32>>(f, g, h, x, b, c, i32::from(k2));
     }
 
     // ── CokleisliF<NonEmptyVecF>: context-sensitive associativity & id ────

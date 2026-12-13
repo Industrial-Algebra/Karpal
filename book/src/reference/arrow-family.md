@@ -23,7 +23,7 @@ HKT2
 - **Arrow** -- lifts pure functions and routes through products (tuples).
 - **ArrowChoice** -- routes through sum types (`Result`).
 - **ArrowApply** -- first-class arrow application, equivalent in power to Monad.
-- **ArrowLoop** -- feedback/fixpoint combinator using `D: Default` for strict evaluation.
+- **ArrowLoop** -- single-pass seeded feedback using `D: Default` for strict evaluation (not Paterson's lazy fixpoint/yanking trace; use `loop_fixpoint` for bounded iterative convergence).
 - **ArrowZero** -- a failing/empty arrow.
 - **ArrowPlus** -- associative choice between arrows.
 
