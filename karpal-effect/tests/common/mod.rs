@@ -20,10 +20,21 @@
 //! * A **single-package workspace** — this crate on its own — is *published*:
 //!   that is a crates.io tarball, and equally the isolated copy `cargo package`
 //!   verifies.
-//! * Otherwise the workspace is **Karpal's** if its members carry the signature
-//!   ([`SIGNATURE`]: this crate together with the two proc-macro crates, which
-//!   a fork keeps even when it edits its URL) or its root manifest declares the
-//!   Karpal repository URL.
+//! * Otherwise the workspace is **Karpal's** on any one of three independent
+//!   kinds of evidence that its root is the Karpal repository, so that no single
+//!   edit to the repository's metadata can hide it: its root manifest declares
+//!   the Karpal repository URL (*declared*); its members carry the signature
+//!   ([`SIGNATURE`]: this crate together with the two proc-macro crates —
+//!   *compositional*); or its root holds one of the repository's own files that
+//!   neither guard reads ([`MARKERS`] — *physical*).
+//!
+//! Each kind has failed on its own in an earlier round: a fork edits the URL
+//! (round 3); writes its members as a glob or with `./` (round 4 — which is why
+//! Cargo, not this file, reads them); or excludes one proc-macro crate from the
+//! workspace (round 5 — which is why the member set is no longer the only
+//! compositional evidence). For a real checkout to be misread as published it
+//! would now take all three: the URL edited, the signature broken, and every
+//! marker removed.
 //!
 //! The error direction is deliberate: a workspace that looks like Karpal's but
 //! lacks a required file is reported as a failure naming the file, never as a
@@ -43,6 +54,17 @@ const SIGNATURE: &[&str] = &[
     "karpal-effect",
     "karpal-proof-derive",
     "karpal-verify-derive",
+];
+
+/// Root-relative files of the Karpal repository that neither guard reads. A
+/// file is a marker if it exists and contains the given text. Generic names are
+/// avoided or content-checked: other Rust repositories have a `book.toml` too,
+/// and a downstream that vendors two Karpal crates into its own mdBook project
+/// must not be mistaken for this repository.
+const MARKERS: &[(&str, &str)] = &[
+    ("book.toml", "title = \"Karpal\""),
+    ("book-ja/book.toml", "title = \"Karpal\""),
+    ("docs/design/structured-emptiness.md", ""),
 ];
 
 /// Whether this crate sits inside the Karpal source checkout.
@@ -73,9 +95,16 @@ impl Checkout {
 }
 
 /// The decision, from what Cargo reports: `root` is the workspace root, `here`
-/// this crate's directory, `members` the member package names, and
-/// `repository` what the root manifest declares (if anything).
-pub fn is_karpal(root: &Path, here: &Path, members: &[String], repository: Option<&str>) -> bool {
+/// this crate's directory, `members` the member package names, `repository`
+/// what the root manifest declares (if anything), and `marker` whether the root
+/// holds one of the repository's own files ([`MARKERS`]).
+pub fn is_karpal(
+    root: &Path,
+    here: &Path,
+    members: &[String],
+    repository: Option<&str>,
+    marker: bool,
+) -> bool {
     if root == here {
         // The crate is the whole workspace: a published crate verifies and
         // tests exactly like this.
@@ -83,7 +112,18 @@ pub fn is_karpal(root: &Path, here: &Path, members: &[String], repository: Optio
     }
     let has_signature = SIGNATURE.iter().all(|c| members.iter().any(|m| m == c));
     let declares_karpal = repository.is_some_and(|r| r.trim_end_matches('/') == REPOSITORY);
-    has_signature || declares_karpal
+    has_signature || declares_karpal || marker
+}
+
+/// Whether `root` holds one of the repository's marker files.
+///
+/// A marker is positive evidence only: a file that cannot be read contributes
+/// nothing, and is not an error (no guard reads these files).
+fn has_repository_marker(root: &Path) -> bool {
+    MARKERS.iter().any(|(rel, needle)| {
+        std::fs::read_to_string(root.join(rel))
+            .is_ok_and(|text| needle.is_empty() || text.contains(needle))
+    })
 }
 
 /// Ask Cargo, then decide with [`is_karpal`].
@@ -158,7 +198,13 @@ pub fn source_checkout() -> Where {
         .and_then(|r| r.as_str())
         .map(str::to_owned);
     let members: Vec<String> = packages.keys().cloned().collect();
-    if is_karpal(&root, here, &members, repository.as_deref()) {
+    if is_karpal(
+        &root,
+        here,
+        &members,
+        repository.as_deref(),
+        has_repository_marker(&root),
+    ) {
         Where::Source(Checkout { root, packages })
     } else {
         Where::Published
@@ -207,42 +253,115 @@ mod tests {
         ]);
         let fork = "https://example.org/my-fork";
 
-        // the crate on its own: a tarball, or the copy `cargo package` verifies
+        // the crate on its own is never the checkout, whatever else is true:
+        // a tarball, or the copy `cargo package` verifies
         assert!(!is_karpal(
             here,
             here,
             &members(&["karpal-effect"]),
-            Some(REPOSITORY)
+            Some(REPOSITORY),
+            true
         ));
 
-        // Karpal's workspace
-        assert!(is_karpal(root, here, &signature, Some(REPOSITORY)));
-        // a fork that edited the URL: the member list still carries the signature
-        assert!(is_karpal(root, here, &signature, Some(fork)));
-        // no `repository` declared at all
-        assert!(is_karpal(root, here, &signature, None));
-        // the URL with a trailing slash
-        assert!(is_karpal(root, here, &[], Some(&format!("{REPOSITORY}/"))));
+        // Karpal's workspace: each kind of evidence on its own suffices …
+        assert!(is_karpal(root, here, &signature, Some(REPOSITORY), true));
+        assert!(
+            is_karpal(root, here, &signature, Some(fork), false),
+            "signature alone"
+        );
+        assert!(
+            is_karpal(root, here, &[], Some(&format!("{REPOSITORY}/")), false),
+            "URL alone, slash tolerated"
+        );
+        assert!(
+            is_karpal(root, here, &[], None, true),
+            "a repository file alone"
+        );
+        // … and none of them is required
+        assert!(is_karpal(root, here, &signature, None, false));
 
-        // a foreign workspace that merely vendors this crate and a sibling
+        // round 5, F24: a fork that edits the URL and excludes one proc-macro
+        // crate from the workspace is still the checkout — the books are right
+        // there, and so is the repository's own material
+        let without_proof_derive = members(&[
+            "karpal-core",
+            "karpal-effect",
+            "karpal-verify-derive",
+            "karpal-discovery",
+        ]);
+        assert!(
+            is_karpal(root, here, &without_proof_derive, Some(fork), true),
+            "exclusion of one signature crate must not hide the checkout"
+        );
+
+        // nothing that says Karpal: not the checkout
+        assert!(!is_karpal(
+            root,
+            here,
+            &without_proof_derive,
+            Some(fork),
+            false
+        ));
         assert!(!is_karpal(
             root,
             here,
             &members(&["karpal-core", "karpal-effect"]),
-            Some(fork)
+            Some(fork),
+            false
         ));
-        // two of the three signature crates do not make the signature
+        assert!(!is_karpal(
+            root,
+            here,
+            &members(&["karpal-effect", "karpal-proof-derive"]),
+            Some(fork),
+            false
+        ));
+        assert!(!is_karpal(
+            root,
+            here,
+            &members(&["karpal-effect"]),
+            None,
+            false
+        ));
+    }
+
+    /// The markers are files of this repository, not names any Rust project
+    /// might have: the content check is what keeps a downstream's own
+    /// `book.toml` from counting.
+    #[test]
+    fn markers_need_the_repository_s_own_content() {
+        let tmp =
+            std::env::temp_dir().join(format!("karpal-effect-markers-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(tmp.join("docs/design")).unwrap();
+        assert!(!has_repository_marker(&tmp), "an empty root has no marker");
+
+        std::fs::write(
+            tmp.join("book.toml"),
+            "[book]\ntitle = \"Someone Else's Book\"\n",
+        )
+        .unwrap();
         assert!(
-            !is_karpal(
-                root,
-                here,
-                &members(&["karpal-effect", "karpal-proof-derive"]),
-                Some(fork)
-            ),
-            "two of three is not the signature"
+            !has_repository_marker(&tmp),
+            "a generic mdBook config with another title is not evidence"
         );
-        // unrelated workspace, no repository declared
-        assert!(!is_karpal(root, here, &members(&["karpal-effect"]), None));
+
+        std::fs::write(tmp.join("book.toml"), "[book]\ntitle = \"Karpal\"\n").unwrap();
+        assert!(has_repository_marker(&tmp));
+        std::fs::write(
+            tmp.join("book.toml"),
+            "[book]\ntitle = \"Someone Else's Book\"\n",
+        )
+        .unwrap();
+        assert!(!has_repository_marker(&tmp));
+
+        std::fs::write(
+            tmp.join("docs/design/structured-emptiness.md"),
+            "# Structured emptiness\n",
+        )
+        .unwrap();
+        assert!(has_repository_marker(&tmp));
+        std::fs::remove_dir_all(&tmp).unwrap();
     }
 
     /// The decision as actually made for this test's own situation: whichever
@@ -260,6 +379,43 @@ mod tests {
                 co.package_dir("karpal-core").is_some(),
                 "Karpal's workspace has karpal-core"
             );
+        }
+    }
+
+    /// The wiring, checked where it can be checked independently of the
+    /// detector: when the manifest directly above this crate declares the
+    /// Karpal repository — read here with plain TOML, no Cargo — the detector
+    /// must report the checkout, rooted exactly there. (Round 5's finding
+    /// showed every test can pass while the guards skip; this one cannot.)
+    /// In any other situation — a fork's URL, a published crate — it asserts
+    /// nothing, because nothing can be established without the detector.
+    #[test]
+    fn where_the_manifest_above_declares_karpal_the_checkout_is_recognised() {
+        let here = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let above = here.parent().map(|p| p.join("Cargo.toml"));
+        let declares = above
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .and_then(|t| toml::from_str::<toml::Value>(&t).ok())
+            .and_then(|d| {
+                d.get("workspace")?
+                    .get("package")?
+                    .get("repository")?
+                    .as_str()
+                    .map(|r| r.trim_end_matches('/') == REPOSITORY)
+            })
+            .unwrap_or(false);
+        if !declares {
+            eprintln!(
+                "the manifest above does not declare the Karpal repository; nothing to assert"
+            );
+            return;
+        }
+        match source_checkout() {
+            Where::Source(co) => assert_eq!(co.root, here.parent().unwrap()),
+            Where::Published => panic!(
+                "the manifest directly above declares the Karpal repository, \
+                 yet the crate was taken for published"
+            ),
         }
     }
 }
