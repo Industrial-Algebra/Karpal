@@ -673,6 +673,7 @@ dependencies = [
  "karpal-core",
  "karpal-proof-derive",
  "proptest",
+ "serde_json",
 ]
 
 [[package]]

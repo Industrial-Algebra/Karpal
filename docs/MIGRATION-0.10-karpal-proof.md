@@ -1,0 +1,91 @@
+# MIGRATION 0.10 — `karpal-proof` / `karpal-proof-derive`
+
+Audit of crates 9/17 for 0.10.0 (PR #194). The 0.10 audit standard is that
+**breaking API changes are acceptable when soundness demands them**; the
+changes below close type-level-soundness holes found in Round 1. Every break
+is listed with its replacement.
+
+## Summary of breaks
+
+| 0.9.1 | 0.10.0 | Why |
+|---|---|---|
+| `Proven::from_semigroup`, `from_monoid`, `from_group`, `from_abelian`, `from_semiring`, `from_ring`, `from_field`, `from_lattice`, `from_bounded_lattice` | renamed to `assume_*` | A trait impl provides *operations*, not a proof of the laws. `f64: Field` is approximate IEEE-754 arithmetic; `from_field(1e16)` certified a non-associative "field". The `assume_` prefix names the trust decision. |
+| `Monoid`, `Semiring`, `Ring`, `Group`, `AbelianGroup`, `BoundedLattice`, `Field`, `Module`, `VectorSpace` implemented for `Proven<P, T>` | **removed** (only `Semigroup` and `Lattice` remain) | Their nullary constructors (`empty`, `zero`, `one`, `top`, `bottom`) minted `Proven<P, T>` for an **arbitrary** `P` with no input witness: `let _: Proven<False, i32> = Monoid::empty();` compiled. Binary operations (`combine`, `meet`, `join`) preserve an existing witness and are kept. |
+| `impl Implies<Q> for P {}` | `unsafe impl Implies<Q> for P {}` | The orphan rule lets any crate add implications for its own marker types; `impl Implies<IsField> for False {}` then manufactured a field proof for `String`. Extending the trusted relation is now an explicit trust decision. |
+| `impl Justifies<L, R> for Rule {}` | `unsafe impl Justifies<L, R> for Rule {}` | Same: a safe impl was an unrestricted rewrite axiom (`Justifies<u8, String>`). |
+| `Positive::<f32|f64>::reciprocal() -> Positive` | `reciprocal() -> Option<Positive>` | `Positive::try_new(f64::from_bits(1)).unwrap().reciprocal()` was `+inf`, and again `+0.0` — violating strict positivity. Now `None` when the reciprocal is not representable. |
+| `#[derive(Verify*)]` on a generic type | **compile error** naming the restriction | Used to emit `<Wrapper as Monoid>::empty()` (E0107). |
+| `#[derive(Verify*)]` tested the strategy's element type / inherent methods | tests the annotated type's **trait** operations (UFCS) | `#[verify(strategy = "0i32..100")]` on `struct Broken(i32)` tested `i32` addition; an inherent `combine` shadowed the trait method. Both passed while the real operation was non-associative. |
+| `karpal-proof-derive` expansions referencing `karpal_core::…` / `karpal_algebra::…` | resolve via `karpal_proof::__private` | Consumers of the re-exported macros needed an undeclared direct dependency on `karpal-core`. |
+
+## Migrating
+
+### Witnesses from trait impls
+
+```rust
+// 0.9.1
+let p = Proven::<IsMonoid, i32>::from_monoid(5);
+
+// 0.10.0 — the trait impl is trusted, not checked
+let p = Proven::<IsMonoid, i32>::assume_monoid(5);
+```
+
+For a witness that is actually checked, use `karpal_proof::law_check`
+(runtime, proptest-style) or `karpal-verify` (external prover discharge).
+
+### Identities of a `Proven` value
+
+`Proven<P, T>` no longer has `empty()`/`zero()`/`one()`/`top()`/`bottom()`.
+Construct the identity of `T` and witness it the way you witnessed the other
+values:
+
+```rust
+// 0.9.1
+let e: Proven<IsMonoid, i32> = Proven::empty();
+
+// 0.10.0
+let e: Proven<IsMonoid, i32> = Proven::assume_monoid(0);
+```
+
+### Extending `Implies` / `Justifies`
+
+```rust
+// 0.9.1
+impl Implies<MyProperty> for MyStrongerProperty {}
+
+// 0.10.0 — you assert the implication; an unsound impl lets others forge witnesses
+// SAFETY: every `MyStrongerProperty` type provably satisfies `MyProperty`.
+unsafe impl Implies<MyProperty> for MyStrongerProperty {}
+```
+
+Inside the workspace, `karpal-diagram`'s and `karpal-higher`'s coherence
+justifications (`PentagonIdentity`, `TriangleIdentity`, `HexagonIdentity`,
+`ByNormalization`, `ByYanking`, `InterchangeIdentity`, …) are now `unsafe
+impl`s with a `SAFETY:` comment; they were reviewed as part of this audit.
+
+### `Positive::reciprocal`
+
+```rust
+// 0.9.1
+let r: Positive<f64> = p.reciprocal();
+
+// 0.10.0
+let r: Positive<f64> = p.reciprocal().expect("reciprocal is representable");
+```
+
+### Derives
+
+* The `#[verify(strategy = "…")]` strategy must yield the **annotated** type:
+  `"(0i32..50).prop_map(MyWrapper)"`, not `"0i32..50"` for `struct MyWrapper(i32)`.
+* Generic annotated types are rejected; derive on a concrete instantiation or
+  write the law tests by hand.
+* An inherent method named `combine`/`add`/`mul`/`invert`/`negate`/`meet`/`join`
+  no longer affects what the derive tests.
+
+## Non-breaking fixes in the same PR
+
+* Strict rustdoc (`-D warnings -D missing-docs`) now passes in all three
+  feature configurations; crate/module/method docs added.
+* `alloc`-only and no-default test suites compile and pass (derive tests are
+  gated on `derive`; `law_check` tests on `std`/`alloc`).
+* README and book examples compile against the current API.

@@ -46,7 +46,7 @@ Small runtime-checked wrappers for stronger domain invariants.
 use karpal_proof::{NonEmpty, Positive};
 
 let xs = NonEmpty::try_new(vec![1, 2, 3]).expect("vector is non-empty");
-let p = Positive::new(42).expect("value is positive");
+let p = Positive::<i32>::try_new(42).expect("value is positive");
 ```
 
 These wrappers are useful even when you are not doing external verification: they make illegal states unrepresentable after construction.
@@ -66,9 +66,23 @@ Rewrites capture law-guided transformations such as associativity, commutativity
 
 ``` rust
 use karpal_proof::VerifyMonoid;
+use karpal_core::{Monoid, Semigroup};
 
 #[derive(Clone, Debug, PartialEq, Eq, VerifyMonoid)]
+#[verify(strategy = "(-100i32..100).prop_map(SumI32)")]
 struct SumI32(i32);
+
+impl Semigroup for SumI32 {
+    fn combine(self, other: Self) -> Self {
+        SumI32(self.0 + other.0)
+    }
+}
+
+impl Monoid for SumI32 {
+    fn empty() -> Self {
+        SumI32(0)
+    }
+}
 ```
 
 This remains a Rust-native, test-oriented workflow: it is excellent for continuous checking and regression prevention, but it is distinct from importing a theorem prover result.

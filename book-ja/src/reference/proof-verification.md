@@ -46,7 +46,7 @@ let value: i32 = checked.into_inner();
 use karpal_proof::{NonEmpty, Positive};
 
 let xs = NonEmpty::try_new(vec![1, 2, 3]).expect("vector is non-empty");
-let p = Positive::new(42).expect("value is positive");
+let p = Positive::<i32>::try_new(42).expect("value is positive");
 ```
 
 外部検証をしていなくてもこれらのラッパは有用です: 構築後に不正な状態を表現不可能にします。
@@ -66,9 +66,23 @@ let p = Positive::new(42).expect("value is positive");
 
 ``` rust
 use karpal_proof::VerifyMonoid;
+use karpal_core::{Monoid, Semigroup};
 
 #[derive(Clone, Debug, PartialEq, Eq, VerifyMonoid)]
+#[verify(strategy = "(-100i32..100).prop_map(SumI32)")]
 struct SumI32(i32);
+
+impl Semigroup for SumI32 {
+    fn combine(self, other: Self) -> Self {
+        SumI32(self.0 + other.0)
+    }
+}
+
+impl Monoid for SumI32 {
+    fn empty() -> Self {
+        SumI32(0)
+    }
+}
 ```
 
 これは Rust ネイティブのテスト指向ワークフローです: 継続的チェックと回帰防止に優れていますが、定理証明器の結果をインポートすることとは異なります。
