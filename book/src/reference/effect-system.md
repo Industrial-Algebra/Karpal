@@ -1,6 +1,6 @@
 # Effect System & Monad Transformers
 
-The `karpal-effect` crate provides monad transformers — composable building blocks for stacking effects (errors, state, environment, logging) on top of any inner monad. It also introduces `FunctorSt`, `ApplicativeSt`, and `ChainSt` — variants of the functor hierarchy with `'static` bounds required by Rust's `Box<dyn Fn>`.
+The `karpal-effect` crate provides monad transformers — composable building blocks for stacking effects (errors, state, environment, logging) on top of any inner monad. It also introduces `FunctorSt`, `ApplicativeSt`, and `ChainSt` — variants of the functor hierarchy with `'static` bounds, which closure-backed representations (`Rc<dyn Fn …>`) need because a trait object's default lifetime bound is `'static`.
 
 ## Overview
 
@@ -8,14 +8,14 @@ The `karpal-effect` crate provides monad transformers — composable building bl
 |------------------|-----------------------------------|-----------------------------------------------------------|
 | `ExceptTF<E, M>` | `M::Of<Result<A, E>>`             | Error handling — short-circuits on `Err`                  |
 | `WriterTF<W, M>` | `M::Of<(A, W)>`                   | Log accumulation — `W` must be a `Monoid`                 |
-| `ReaderTF<E, M>` | `Box<dyn Fn(E) -> M::Of<A>>`      | Shared environment — every computation reads the same `E` |
-| `StateTF<S, M>`  | `Box<dyn Fn(S) -> M::Of<(S, A)>>` | Mutable state — state is threaded through computations    |
+| `ReaderTF<E, M>` | `ReaderT<E, M, A>` = `Rc<dyn Fn(E) -> M::Of<A>>` | Shared environment — every computation reads the same `E` |
+| `StateTF<S, M>`  | `StateT<S, M, A>` = `Rc<dyn Fn(S) -> M::Of<(S, A)>>` | Mutable state — state is threaded through computations |
 
 All four transformers implement `HKT`, `FunctorSt`, `ChainSt`, and `MonadTrans`. `ExceptTF` and `WriterTF` additionally implement `ApplicativeSt`.
 
 ## Static Type Classes
 
-The standard `Functor` / `Applicative` / `Chain` traits in `karpal-core` do not have `'static` bounds on their type parameters. Monad transformers that use `Box<dyn Fn>` internally need these bounds, so `karpal-effect` introduces parallel traits with the suffix `St`.
+The standard `Functor` / `Applicative` / `Chain` traits in `karpal-core` do not have `'static` bounds on their type parameters. Monad transformers whose values are `Rc<dyn Fn …>` need these bounds (a trait object's default lifetime bound is `'static`), so `karpal-effect` introduces parallel traits with the suffix `St`.
 
 
 ### FunctorSt / ApplicativeSt / ChainSt
@@ -54,7 +54,7 @@ pub trait ChainSt: FunctorSt {
 | `IdentityF`  | Yes         | Yes             | Yes       |
 | `VecF`       | Yes         | Yes             | Yes       |
 
-These implementations are trivial — for `OptionF`, `fmap_st` is just `fa.map(f)`. The `'static` bound matches what `Box<dyn Fn>` requires, so base types that work with boxed closures satisfy it automatically.
+These implementations are trivial — for `OptionF`, `fmap_st` is just `fa.map(f)`. The `'static` bound matches what a `dyn Fn` trait object requires, so base types that work with closure-backed representations satisfy it automatically.
 
 
 ### MonadTrans
@@ -255,9 +255,9 @@ Adds a shared, read-only environment to an inner monad.
 ``` rust
 pub struct ReaderTF<E, M>(PhantomData<(E, M)>);
 
-// ReaderTF<E, M>::Of<A> = Box<dyn Fn(E) -> M::Of<A>>
+// ReaderTF<E, M>::Of<A> = ReaderT<E, M, A>
 impl<E: 'static, M: HKT + 'static> HKT for ReaderTF<E, M> {
-    type Of<A> = Box<dyn Fn(E) -> M::Of<A>>;
+    type Of<A> = ReaderT<E, M, A>;
 }
 ```
 
@@ -271,15 +271,15 @@ ReaderT wraps a function from environment to inner monad. The environment is **s
 | `ChainSt`       | `E: Clone`, `M: ChainSt + 'static` |
 | `MonadTrans<M>` | `M: FunctorSt + 'static`           |
 
-**Note:** `ApplicativeSt` is **not** implemented for `ReaderTF`. The trait's `pure_st` method cannot produce a `Box<dyn Fn(E) -> M::Of<A>>` without being able to clone `A`. Adding a blanket `A: Clone` bound to `ApplicativeSt::pure_st` would impose that requirement on *every* `ApplicativeSt` implementation (including `ExceptTF`), preventing its use with non-`Clone` values. Instead, use the standalone `reader_t_pure` function when you specifically need a `Clone` `A`; it requires `A: Clone` explicitly.
+**Note:** `ApplicativeSt` is **not** implemented for `ReaderTF`. The trait's `pure_st` method cannot produce a `ReaderT<E, M, A>` — an `Fn` closure returning an owned `A` on *every* call — without being able to clone `A` (sharing the closure does not produce more `A`s). Adding a blanket `A: Clone` bound to `ApplicativeSt::pure_st` would impose that requirement on *every* `ApplicativeSt` implementation (including `ExceptTF`), preventing its use with non-`Clone` values. Instead, use the standalone `reader_t_pure` function when you specifically need a `Clone` `A`; it requires `A: Clone` explicitly.
 
 #### Operations
 
 ``` rust
-fn reader_t_pure<E, M: ApplicativeSt, A: Clone>(a: A) -> Box<dyn Fn(E) -> M::Of<A>>;
-fn reader_t_ask<E: Clone, M: ApplicativeSt>() -> Box<dyn Fn(E) -> M::Of<E>>;
-fn reader_t_local<E, M: HKT, A>(f: impl Fn(E) -> E, reader) -> Box<dyn Fn(E) -> M::Of<A>>;
-fn reader_t_reader<E, M: ApplicativeSt, A>(f: impl Fn(E) -> A) -> Box<dyn Fn(E) -> M::Of<A>>;
+fn reader_t_pure<E, M: ApplicativeSt, A: Clone>(a: A) -> ReaderT<E, M, A>;
+fn reader_t_ask<E, M: ApplicativeSt>() -> ReaderT<E, M, E>;
+fn reader_t_local<E, M: HKT, A>(f: impl Fn(E) -> E, reader) -> ReaderT<E, M, A>;
+fn reader_t_reader<E, M: ApplicativeSt, A>(f: impl Fn(E) -> A) -> ReaderT<E, M, A>;
 fn reader_t_run<E, M: HKT, A>(reader, env: E) -> M::Of<A>;
 ```
 
@@ -323,9 +323,9 @@ Adds mutable state to an inner monad. State is threaded through computations.
 ``` rust
 pub struct StateTF<S, M>(PhantomData<(S, M)>);
 
-// StateTF<S, M>::Of<A> = Box<dyn Fn(S) -> M::Of<(S, A)>>
+// StateTF<S, M>::Of<A> = StateT<S, M, A>
 impl<S: 'static, M: HKT + 'static> HKT for StateTF<S, M> {
-    type Of<A> = Box<dyn Fn(S) -> M::Of<(S, A)>>;
+    type Of<A> = StateT<S, M, A>;
 }
 ```
 
@@ -336,7 +336,7 @@ Unlike ReaderT, the state is **threaded** (modified) — each chained computatio
 | Trait           | Bounds                               |
 |-----------------|--------------------------------------|
 | `FunctorSt`     | `M: FunctorSt + 'static`             |
-| `ChainSt`       | `S: Clone`, `M: ChainSt + 'static`   |
+| `ChainSt`       | `M: ChainSt + 'static`             |
 | `MonadTrans<M>` | `S: Clone`, `M: FunctorSt + 'static` |
 
 Like ReaderT, `ApplicativeSt` is **not** implemented — use the standalone `state_t_pure` function (which requires `A: Clone`).
@@ -344,10 +344,10 @@ Like ReaderT, `ApplicativeSt` is **not** implemented — use the standalone `sta
 #### Operations
 
 ``` rust
-fn state_t_pure<S: Clone, M: ApplicativeSt, A: Clone>(a: A) -> Box<dyn Fn(S) -> M::Of<(S, A)>>;
-fn state_t_get<S: Clone, M: ApplicativeSt>() -> Box<dyn Fn(S) -> M::Of<(S, S)>>;
-fn state_t_put<S: Clone, M: ApplicativeSt>(new_state: S) -> Box<dyn Fn(S) -> M::Of<(S, ())>>;
-fn state_t_modify<S: Clone, M: ApplicativeSt>(f: impl Fn(S) -> S) -> Box<dyn Fn(S) -> M::Of<(S, ())>>;
+fn state_t_pure<S, M: ApplicativeSt, A: Clone>(a: A) -> StateT<S, M, A>;
+fn state_t_get<S: Clone, M: ApplicativeSt>() -> StateT<S, M, S>;
+fn state_t_put<S: Clone, M: ApplicativeSt>(new_state: S) -> StateT<S, M, ()>;
+fn state_t_modify<S, M: ApplicativeSt>(f: impl Fn(S) -> S) -> StateT<S, M, ()>;
 fn state_t_run<S, M: HKT, A>(state, initial: S) -> M::Of<(S, A)>;
 ```
 
@@ -378,11 +378,11 @@ assert_eq!(program(10), Some((20, 20)));
 // Inner monad can short-circuit (OptionF with None)
 let guarded = state_t_chain::<i32, OptionF, _, _>(
     state_t_get::<i32, OptionF>(),
-    |x| -> Box<dyn Fn(i32) -> Option<(i32, i32)>> {
+    |x| -> std::rc::Rc<dyn Fn(i32) -> Option<(i32, i32)>> {
         if x > 100 {
             state_t_pure::<i32, OptionF, _>(x)
         } else {
-            Box::new(|_| None)
+            std::rc::Rc::new(|_| None)
         }
     },
 );
@@ -402,10 +402,10 @@ assert_eq!(guarded(200), Some((200, 200)));
 
 ## Design Notes
 
-- **Why separate `FunctorSt` / `ChainSt` traits?** — Rust's `Box<dyn Fn>` requires `'static` bounds on captured types. Adding `'static` to the main `Functor` trait would unnecessarily constrain non-transformer code. The `St` family provides a parallel hierarchy that coexists cleanly.
-- **Why no `ApplicativeSt` for ReaderT and StateT?** — `pure_st` must produce a `Box<dyn Fn(E) -> M::Of<A>>` from a single `A`. The closure may be called multiple times, so `A` must be cloneable. But adding `A: Clone` to the trait would impose that requirement globally on every `ApplicativeSt` implementation, preventing use with non-`Clone` values. The solution: standalone `reader_t_pure` / `state_t_pure` functions with explicit `A: Clone` bounds.
-- **Why `M: 'static` on closure-based transformers?** — `Box<dyn Fn(E) -> M::Of<A>>` has an implicit `'static` lifetime bound, which propagates to `M::Of<A>`. Adding `M: 'static` to the HKT impl ensures the associated type satisfies this bound.
-- **Rc for closure sharing** — `reader_t_fmap` and `reader_t_chain` wrap the user-provided function in `Rc` because the outer closure (which is `Fn`, not `FnOnce`) may be called multiple times, and each call creates an inner closure that needs its own reference.
+- **Why separate `FunctorSt` / `ChainSt` traits?** — A `dyn Fn` trait object requires `'static` bounds on captured types. Adding `'static` to the main `Functor` trait would unnecessarily constrain non-transformer code. The `St` family provides a parallel hierarchy that coexists cleanly.
+- **Why no `ApplicativeSt` for ReaderT and StateT?** — `pure_st` must produce a `ReaderT<E, M, A>` — an `Fn` closure returning an owned `A` — from a single `A`, and the closure may be called any number of times, so `A` must be cloneable; sharing the closure itself (`Rc`) does not create more `A`s. But adding `A: Clone` to the trait would impose that requirement globally on every `ApplicativeSt` implementation, preventing use with non-`Clone` values. The solution: standalone `reader_t_pure` / `state_t_pure` functions with explicit `A: Clone` bounds.
+- **Why `M: 'static` on closure-based transformers?** — `Rc<dyn Fn(E) -> M::Of<A>>` has an implicit `'static` lifetime bound, which propagates to `M::Of<A>`. Adding `M: 'static` to the HKT impl ensures the associated type satisfies this bound.
+- **`Rc` as the carrier** — a ReaderT/StateT computation *is* an `Rc<dyn Fn …>` (the public aliases `ReaderT`/`StateT`), the same choice `karpal-arrow` made for its arrows (#190). It makes a computation `Clone` at refcount cost, which is what lets `MonadTrans::lift` (it requires `M::Of<A>: Clone`) lift a Reader/State computation into an outer `ExceptTF`/`WriterTF`. The user-provided functions inside `fmap`/`chain` are also `Rc`-shared, because the outer closure is `Fn` and each call needs its own reference.
 - **`no_std` compatible** — the `MonadTrans` trait and its definition work in `no_std`. The transformers themselves require `alloc` (for `Box` and `Rc`).
 
 
