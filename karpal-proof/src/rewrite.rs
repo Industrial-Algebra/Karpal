@@ -7,7 +7,11 @@ use core::marker::PhantomData;
 ///
 /// Types implementing this trait declare which algebraic identities
 /// are valid rewrite steps.
-pub trait Justifies<Lhs, Rhs> {}
+/// # Safety
+///
+/// Implementing `Justifies<Lhs, Rhs>` asserts that `Lhs` and `Rhs` are
+/// semantically equivalent under the justification rule `Self`.
+pub unsafe trait Justifies<Lhs, Rhs> {}
 
 /// Witness that type-level expression `Lhs` equals `Rhs`,
 /// justified by rule `Via`.
@@ -136,35 +140,35 @@ pub struct Zero;
 // ---------------------------------------------------------------------------
 
 // Associativity: (a∘b)∘c = a∘(b∘c) and reverse
-impl Justifies<AssocLeft, AssocRight> for ByAssociativity {}
-impl Justifies<AssocRight, AssocLeft> for ByAssociativity {}
+unsafe impl Justifies<AssocLeft, AssocRight> for ByAssociativity {}
+unsafe impl Justifies<AssocRight, AssocLeft> for ByAssociativity {}
 
 // Commutativity: a∘b = b∘a and reverse
-impl Justifies<CombineAB, CombineBA> for ByCommutativity {}
-impl Justifies<CombineBA, CombineAB> for ByCommutativity {}
+unsafe impl Justifies<CombineAB, CombineBA> for ByCommutativity {}
+unsafe impl Justifies<CombineBA, CombineAB> for ByCommutativity {}
 
 // Identity: a∘e = a and reverse
-impl Justifies<WithIdentity, JustA> for ByIdentity {}
-impl Justifies<JustA, WithIdentity> for ByIdentity {}
+unsafe impl Justifies<WithIdentity, JustA> for ByIdentity {}
+unsafe impl Justifies<JustA, WithIdentity> for ByIdentity {}
 
 // Inverse: a∘a⁻¹ = e and reverse
-impl Justifies<WithInverse, Identity> for ByInverse {}
-impl Justifies<Identity, WithInverse> for ByInverse {}
+unsafe impl Justifies<WithInverse, Identity> for ByInverse {}
+unsafe impl Justifies<Identity, WithInverse> for ByInverse {}
 
 // Distribution: a*(b+c) = a*b + a*c and reverse
-impl Justifies<Undistributed, Distributed> for ByDistribution {}
-impl Justifies<Distributed, Undistributed> for ByDistribution {}
+unsafe impl Justifies<Undistributed, Distributed> for ByDistribution {}
+unsafe impl Justifies<Distributed, Undistributed> for ByDistribution {}
 
 // Zero annihilation: 0*a = 0 and reverse
-impl Justifies<ZeroTimes, Zero> for ByAnnihilation {}
-impl Justifies<Zero, ZeroTimes> for ByAnnihilation {}
+unsafe impl Justifies<ZeroTimes, Zero> for ByAnnihilation {}
+unsafe impl Justifies<Zero, ZeroTimes> for ByAnnihilation {}
 
 // Symmetry: if V justifies Lhs→Rhs, BySymmetry<V> justifies Rhs→Lhs
-impl<V, Lhs, Rhs> Justifies<Rhs, Lhs> for BySymmetry<V> where V: Justifies<Lhs, Rhs> {}
+unsafe impl<V, Lhs, Rhs> Justifies<Rhs, Lhs> for BySymmetry<V> where V: Justifies<Lhs, Rhs> {}
 
 // Transitivity: if V1 justifies Lhs→Mid and V2 justifies Mid→Rhs,
 // ByTransitivity<V1, V2, Mid> justifies Lhs→Rhs
-impl<V1, V2, Lhs, Mid, Rhs> Justifies<Lhs, Rhs> for ByTransitivity<V1, V2, Mid>
+unsafe impl<V1, V2, Lhs, Mid, Rhs> Justifies<Lhs, Rhs> for ByTransitivity<V1, V2, Mid>
 where
     V1: Justifies<Lhs, Mid>,
     V2: Justifies<Mid, Rhs>,
@@ -229,6 +233,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::type_complexity)]
     fn three_step_chain() {
         // WithInverse → Identity → WithInverse → Identity
         let s1: Rewrite<WithInverse, Identity, ByInverse> = Rewrite::witness();

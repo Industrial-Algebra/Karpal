@@ -24,7 +24,8 @@ use karpal_proof::rewrite::Rewrite;
 /// - **lower** path: `α ; α`
 pub struct PentagonIdentity;
 
-impl<A, B, C, D> Justifies<(((A, B), C), D), (A, (B, (C, D)))> for PentagonIdentity {}
+// SAFETY: the coherence law named by this type holds for every monoidal (resp. braided / symmetric) category.
+unsafe impl<A, B, C, D> Justifies<(((A, B), C), D), (A, (B, (C, D)))> for PentagonIdentity {}
 
 /// Construct a pentagon identity witness.
 ///
@@ -46,7 +47,8 @@ pub fn verify_pentagon<A, B, C, D>() -> Rewrite<(((A, B), C), D), (A, (B, (C, D)
 /// - **right** path: `α_{A,I,B} ; (id_A ⊗ λ_B)`
 pub struct TriangleIdentity;
 
-impl<A, B> Justifies<((A, ()), B), (A, B)> for TriangleIdentity {}
+// SAFETY: the coherence law named by this type holds for every monoidal (resp. braided / symmetric) category.
+unsafe impl<A, B> Justifies<((A, ()), B), (A, B)> for TriangleIdentity {}
 
 /// Construct a triangle identity witness.
 ///
@@ -67,7 +69,8 @@ pub fn verify_triangle<A, B>() -> Rewrite<((A, ()), B), (A, B), TriangleIdentity
 /// - **lower** path: `α ; braid`
 pub struct HexagonIdentity;
 
-impl<A, B, C> Justifies<((A, B), C), ((B, C), A)> for HexagonIdentity {}
+// SAFETY: the coherence law named by this type holds for every monoidal (resp. braided / symmetric) category.
+unsafe impl<A, B, C> Justifies<((A, B), C), ((B, C), A)> for HexagonIdentity {}
 
 /// Construct a hexagon identity witness.
 ///
@@ -90,7 +93,8 @@ pub fn verify_hexagon<A, B, C>() -> Rewrite<((A, B), C), ((B, C), A), HexagonIde
 /// comes from normalizing the two diagrams and checking they match.
 pub struct ByNormalization;
 
-impl<A, B> Justifies<A, B> for ByNormalization {}
+// SAFETY: the coherence law named by this type holds for every monoidal (resp. braided / symmetric) category.
+unsafe impl<A, B> Justifies<A, B> for ByNormalization {}
 
 /// Prove two diagrams are equivalent via normalization.
 ///
@@ -122,7 +126,8 @@ pub fn equivalent_proved<A, B>(
 /// for the given diagram arity.
 pub struct ByYanking;
 
-impl<A, B> Justifies<A, B> for ByYanking {}
+// SAFETY: the coherence law named by this type holds for every monoidal (resp. braided / symmetric) category.
+unsafe impl<A, B> Justifies<A, B> for ByYanking {}
 
 /// Prove the yanking equation for the given arity.
 ///

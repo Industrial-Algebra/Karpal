@@ -19,7 +19,8 @@ use karpal_proof::rewrite::Rewrite;
 /// `(α ∘ᵥ β) ∘ₕ (γ ∘ᵥ δ) = (α ∘ₕ γ) ∘ᵥ (β ∘ₕ δ)`
 pub struct InterchangeIdentity;
 
-impl Justifies<(), ()> for InterchangeIdentity {}
+// SAFETY: Interchange identity holds for the strict 2-category coherence unit.
+unsafe impl Justifies<(), ()> for InterchangeIdentity {}
 
 /// Construct an interchange law witness.
 #[cfg(any(feature = "std", feature = "alloc"))]
@@ -35,7 +36,8 @@ pub fn verify_interchange() -> Rewrite<(), (), InterchangeIdentity> {
 /// `α_{f,g,h⊗k} ∘ α_{f⊗g,h,k} = (id_f ⊗ α_{g,h,k}) ∘ α_{f,g⊗h,k} ∘ (α_{f,g,h} ⊗ id_k)`
 pub struct BicategoryPentagonIdentity;
 
-impl Justifies<(), ()> for BicategoryPentagonIdentity {}
+// SAFETY: Mac Lane pentagon identity holds for the bicategory coherence unit.
+unsafe impl Justifies<(), ()> for BicategoryPentagonIdentity {}
 
 /// Construct a bicategory pentagon witness.
 #[cfg(any(feature = "std", feature = "alloc"))]
@@ -51,7 +53,8 @@ pub fn verify_bicategory_pentagon() -> Rewrite<(), (), BicategoryPentagonIdentit
 /// `(id_f ⊗ λ_g) = α_{f,id,g} ∘ (ρ_f ⊗ id_g)`
 pub struct BicategoryTriangleIdentity;
 
-impl Justifies<(), ()> for BicategoryTriangleIdentity {}
+// SAFETY: Triangle identity holds for the bicategory coherence unit.
+unsafe impl Justifies<(), ()> for BicategoryTriangleIdentity {}
 
 /// Construct a bicategory triangle witness.
 #[cfg(any(feature = "std", feature = "alloc"))]
