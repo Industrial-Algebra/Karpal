@@ -201,13 +201,20 @@ fn the_runtime_proofs_cannot_be_minted_without_the_check() {
     let crate_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .canonicalize()
         .unwrap();
-    let scratch = crate_dir
+    let base = crate_dir
         .join("..")
         .join("target")
-        .join("karpal-diagram-compile-fail")
-        .join("soundness");
-    let _ = std::fs::remove_dir_all(&scratch);
-    let shared_target = scratch.join("target");
+        .join("karpal-diagram-compile-fail");
+    // This invocation's own directory, unique per process and instant: a
+    // fixed name, deleted at start, made two concurrent invocations delete
+    // each other's crates (Round 4 R4-3). The cache is shared and never
+    // deleted by the guard; cargo's build-directory lock serializes its use.
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let scratch = base.join(format!("soundness-{}-{nanos}", std::process::id()));
+    let shared_target = base.join("cache");
     let mut verdicts = Vec::new();
 
     for (name, item, expected, must_compile) in CONSUMERS {
@@ -262,6 +269,8 @@ fn the_runtime_proofs_cannot_be_minted_without_the_check() {
         verdicts.push((name.to_string(), problem));
     }
 
+    // Only this invocation's own directory is removed; the shared cache stays.
+    let _ = std::fs::remove_dir_all(&scratch);
     let failed: Vec<_> = verdicts.iter().filter(|(_, v)| v.is_some()).collect();
     assert!(
         failed.is_empty(),

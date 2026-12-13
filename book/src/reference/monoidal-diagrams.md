@@ -15,7 +15,7 @@ String diagrams, monoidal categories, coherence witnesses, and verification — 
 | `Trace`    | `Tensor`    | `trace(morphism)` — close a feedback wire             |
 
 ``` rust
-use karpal_arrow::FnA;
+use karpal_arrow::{Arrow, FnA};
 use karpal_diagram::{Braiding, Tensor, Trace};
 
 // Tensor product
@@ -26,11 +26,11 @@ let parallel = FnA::tensor(
 assert_eq!(parallel((3, 4)), (6, 5));
 
 // Braiding
-let swap = FnA::braid::();
+let swap = FnA::braid::<i32, bool>();
 assert_eq!(swap((7, true)), (true, 7));
 
 // Trace (close feedback)
-let traced = FnA::trace::(FnA::arr(|(a, d)| (a + d, d)));
+let traced = FnA::trace(FnA::arr(|(a, d): (i32, i32)| (a + d, d)));
 assert_eq!(traced(7), 7);
 ```
 
@@ -77,6 +77,8 @@ Diagrams normalize to a canonical form using these rewrite rules:
 | `YankCupCap`                 | (cup ⊗ id) ; (id ⊗ cap) → id            |
 
 ``` rust
+use karpal_diagram::{Diagram, NormalizationRule};
+
 let yanked = Diagram::cup(1)
     .parallel(Diagram::identity(1))
     .then(Diagram::identity(1).parallel(Diagram::cap(1)));
@@ -102,11 +104,11 @@ Monoidal coherence laws are encoded as `karpal-proof::Justifies` witnesses:
 | `HexagonIdentity`  | braid ; α⁻¹ ; braid ; α⁻¹ = α ; braid |
 
 ``` rust
-use karpal_diagram::coherence::verify_hexagon;
+use karpal_diagram::coherence::{HexagonIdentity, verify_hexagon};
 use karpal_proof::rewrite::Rewrite;
 
-let _proof: Rewrite<((i32, u8), bool), ((u8, bool), i32), _> =
-    verify_hexagon::();
+let _proof: Rewrite<((i32, u8), bool), ((u8, bool), i32), HexagonIdentity> =
+    verify_hexagon();
 ```
 
 
@@ -119,6 +121,7 @@ private field and only the checking function can construct one.
 
 ``` rust
 use karpal_diagram::coherence::{ByNormalization, ByYanking, equivalent_proved, prove_yanking};
+use karpal_diagram::Diagram;
 
 let a = Diagram::swap(1, 2).then(Diagram::swap(2, 1));
 let witness: ByNormalization<(), ()> =

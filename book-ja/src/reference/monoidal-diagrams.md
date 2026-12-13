@@ -15,7 +15,7 @@
 | `Trace`    | `Tensor`    | `trace(morphism)` — フィードバックワイヤーを閉じる             |
 
 ``` rust
-use karpal_arrow::FnA;
+use karpal_arrow::{Arrow, FnA};
 use karpal_diagram::{Braiding, Tensor, Trace};
 
 // テンソル積
@@ -26,11 +26,11 @@ let parallel = FnA::tensor(
 assert_eq!(parallel((3, 4)), (6, 5));
 
 // 組み紐 (Braiding)
-let swap = FnA::braid::();
+let swap = FnA::braid::<i32, bool>();
 assert_eq!(swap((7, true)), (true, 7));
 
 // トレース (フィードバックを閉じる)
-let traced = FnA::trace::(FnA::arr(|(a, d)| (a + d, d)));
+let traced = FnA::trace(FnA::arr(|(a, d): (i32, i32)| (a + d, d)));
 assert_eq!(traced(7), 7);
 ```
 
@@ -77,6 +77,8 @@ println!("{}", circuit.render_svg());
 | `YankCupCap`                 | (cup ⊗ id) ; (id ⊗ cap) → id            |
 
 ``` rust
+use karpal_diagram::{Diagram, NormalizationRule};
+
 let yanked = Diagram::cup(1)
     .parallel(Diagram::identity(1))
     .then(Diagram::identity(1).parallel(Diagram::cap(1)));
@@ -102,11 +104,11 @@ assert!(a.equivalent_to(&Diagram::identity(3)));
 | `HexagonIdentity`  | braid ; α⁻¹ ; braid ; α⁻¹ = α ; braid |
 
 ``` rust
-use karpal_diagram::coherence::verify_hexagon;
+use karpal_diagram::coherence::{HexagonIdentity, verify_hexagon};
 use karpal_proof::rewrite::Rewrite;
 
-let _proof: Rewrite<((i32, u8), bool), ((u8, bool), i32), _> =
-    verify_hexagon::();
+let _proof: Rewrite<((i32, u8), bool), ((u8, bool), i32), HexagonIdentity> =
+    verify_hexagon();
 ```
 
 
@@ -116,6 +118,7 @@ let _proof: Rewrite<((i32, u8), bool), ((u8, bool), i32), _> =
 
 ``` rust
 use karpal_diagram::coherence::{ByNormalization, ByYanking, equivalent_proved, prove_yanking};
+use karpal_diagram::Diagram;
 
 // 正規化で同値性を証明
 let a = Diagram::swap(1, 2).then(Diagram::swap(2, 1));

@@ -1,15 +1,17 @@
 // Copyright (C) 2026 Industrial Algebra
 // SPDX-License-Identifier: Apache-2.0
 
-//! Every code block `mdbook test` would compile, in the two
-//! `proof-verification` chapters, compiles.
+//! Every code block `mdbook test` would compile, in the `proof-verification`
+//! and `monoidal-diagrams` chapters (EN and JA), compiles.
 //!
-//! Rounds 1 F13, 2 R2-4 and 3 R3-3 were the same defect at three depths: a
-//! book example calling a constructor this crate no longer had, with nothing
-//! compiling the *chapter*; then a guard that compiled the chapter's fences
-//! but read them with a hand-written scanner, which silently skipped a tilde
-//! fence, a fence inside a list item and an unlabelled fence — three forms
-//! `mdbook test` compiles.
+//! Rounds 1 F13, 2 R2-4, 3 R3-3 and 4 R4-1/R4-2 were one defect at four
+//! depths: a book example calling a constructor this crate no longer had,
+//! with nothing compiling the *chapter*; then a guard that read the chapter
+//! with a hand-written scanner, which silently skipped a tilde fence, a fence
+//! inside a list item and an unlabelled fence — three forms `mdbook test`
+//! compiles; then a policy that skipped `text,rust` on its first token,
+//! which rustdoc also compiles; and an example, in a chapter no guard read,
+//! whose import lived in an earlier fence.
 //!
 //! # What is discovered
 //!
@@ -32,10 +34,10 @@
 //! * an **unlabelled** fence and an **indented** block, which are Rust for
 //!   rustdoc.
 //!
-//! A block whose first token names a non-Rust language ([`NON_RUST`]) is
-//! skipped. Everything else — an unknown language, a brace attribute, a
-//! `tag=value`, `compile_fail` — is **refused** by name with its line: the
-//! guard does not guess how a tool reads it. (Transcribing the fence grammar
+//! A block whose only token names a non-Rust language ([`NON_RUST`]) is
+//! skipped. Everything else — an unknown language, a second token after a
+//! language, a brace attribute, a `tag=value`, `compile_fail` — is **refused**
+//! by name with its line: the guard does not guess how a tool reads it. (Transcribing the fence grammar
 //! was tried in the effect audit and was wrong five rounds running; the
 //! alternative, skipping what one does not recognise, is R3-3.)
 //!
@@ -56,11 +58,13 @@ use std::process::Command;
 const CHAPTERS: &[(&str, &str)] = &[
     ("en", "book/src/reference/proof-verification.md"),
     ("ja", "book-ja/src/reference/proof-verification.md"),
+    ("en_monoidal", "book/src/reference/monoidal-diagrams.md"),
+    ("ja_monoidal", "book-ja/src/reference/monoidal-diagrams.md"),
 ];
 
-/// Code blocks compiled per chapter, in file order. EN and JA carry the same
-/// nine examples; the JA prose differs, the code does not.
-const EXPECTED: &[(&str, usize)] = &[("en", 9), ("ja", 9)];
+/// Code blocks compiled per chapter, in file order. Each chapter's JA twin
+/// carries the same examples; the prose differs, the code does not.
+const EXPECTED: &[(&str, usize)] = &[("en", 9), ("ja", 9), ("en_monoidal", 6), ("ja_monoidal", 6)];
 
 // ---------------------------------------------------------------------------
 // Discovery
@@ -215,7 +219,19 @@ const ALLOWED_RUST_ATTRS: &[&str] = &[
     "mdbook-runnable",
 ];
 
-/// First tokens that are certainly not Rust, so their bodies are skipped.
+/// What `rustdoc --test` — which is what `mdbook test` runs — did with mixed
+/// and attributed non-Rust info strings, read off the tool (Round 4 R4-1):
+/// both `stable` 1.100.1 and `nightly-2026-12-11` behaved identically.
+const ORACLE: &[(&str, &str)] = &[
+    ("text,rust", "one doctest ran, failed E0308"),
+    ("bash,rust", "one doctest ran, failed E0308"),
+    ("text,should_panic", "no doctest ran"),
+    ("text,no_run", "no doctest ran"),
+    ("text,edition2024", "no doctest ran"),
+];
+
+/// First tokens that are certainly not Rust, so their bodies are skipped —
+/// when they are the block's *only* token.
 const NON_RUST: &[&str] = &[
     "text", "toml", "json", "yaml", "bash", "sh", "shell", "console", "plain", "diff", "lean",
     "smt2", "markdown", "md",
@@ -242,7 +258,17 @@ fn decide(kind: &Kind) -> Decision {
                 _ => Decision::Compile,
             }
         }
-        Some(lang) if NON_RUST.contains(&lang) => Decision::Skip,
+        Some(lang) if NON_RUST.contains(&lang) => {
+            // A language tags the whole block. Anything after it is a mixed
+            // spelling this guard has not verified — and rustdoc compiles
+            // some of them (`text,rust`, see [`ORACLE`]) — so refuse, never
+            // skip on the first token alone.
+            if tokens.all(|t| t.is_empty()) {
+                Decision::Skip
+            } else {
+                Decision::Refuse
+            }
+        }
         Some(_) => Decision::Refuse,
         None => Decision::Compile,
     }
@@ -275,13 +301,13 @@ fn decisions(md: &str, chapter: &str) -> Result<Vec<(usize, Decision, String)>, 
 // ---------------------------------------------------------------------------
 
 #[test]
-fn every_rust_block_in_the_proof_chapters_compiles() {
+fn every_rust_block_in_the_guarded_chapters_compiles() {
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
     let Some(root) = source_checkout(manifest) else {
         eprintln!("skipping: the crate is not inside the Karpal source checkout");
         return;
     };
-    let scratch = scratch_dir("proof-chapters");
+    let (scratch, cache) = scratch_dirs();
     let ws = manifest.parent().unwrap().canonicalize().unwrap();
     std::fs::create_dir_all(scratch.join("src/bin")).unwrap();
     std::fs::write(scratch.join("src/lib.rs"), "").unwrap();
@@ -291,11 +317,14 @@ fn every_rust_block_in_the_proof_chapters_compiles() {
             "[package]\nname = \"karpal-proof-book\"\nedition = \"2024\"\npublish = false\n\n[workspace]\n\n\
              [dependencies]\nkarpal-proof = {{ path = {:?}, features = [\"derive\"] }}\n\
              karpal-core = {{ path = {:?} }}\nkarpal-algebra = {{ path = {:?} }}\n\
-             karpal-verify = {{ path = {:?} }}\n",
+             karpal-verify = {{ path = {:?} }}\nkarpal-diagram = {{ path = {:?} }}\n\
+             karpal-arrow = {{ path = {:?} }}\n",
             ws.join("karpal-proof"),
             ws.join("karpal-core"),
             ws.join("karpal-algebra"),
-            ws.join("karpal-verify")
+            ws.join("karpal-verify"),
+            ws.join("karpal-diagram"),
+            ws.join("karpal-arrow")
         ),
     )
     .unwrap();
@@ -329,6 +358,7 @@ fn every_rust_block_in_the_proof_chapters_compiles() {
             .unwrap();
             let out = Command::new(env!("CARGO"))
                 .current_dir(&scratch)
+                .env("CARGO_TARGET_DIR", &cache)
                 .args(["build", "--offline", "--bin", &name])
                 .output()
                 .unwrap_or_else(|e| panic!("spawn cargo build: {e}"));
@@ -341,6 +371,8 @@ fn every_rust_block_in_the_proof_chapters_compiles() {
             }
         }
     }
+    // Only this invocation's own directory is removed; the shared cache stays.
+    let _ = std::fs::remove_dir_all(&scratch);
     assert!(
         failures.is_empty(),
         "book examples that do not compile:\n{}",
@@ -418,16 +450,32 @@ fn partition_source(s: &str) -> (String, String) {
     (before, after)
 }
 
-/// A throwaway directory for this guard's artifacts, under `target/`.
-fn scratch_dir(purpose: &str) -> PathBuf {
+/// This invocation's throwaway package directory and the shared cargo cache,
+/// both under `target/`.
+///
+/// The package directory is unique per process and instant (Round 4 R4-3: a
+/// fixed name, deleted at start, made two concurrent invocations delete each
+/// other's crates). The cache is never deleted by the guard; cargo's own
+/// build-directory lock serializes concurrent use of it.
+fn scratch_dirs() -> (PathBuf, PathBuf) {
+    let base = book_target();
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let scratch = base.join(format!("run-{}-{nanos}", std::process::id()));
+    std::fs::create_dir_all(&scratch).unwrap();
+    let cache = base.join("cache");
+    (scratch, cache)
+}
+
+/// `target/karpal-proof-book`, wherever this test's target directory is.
+fn book_target() -> PathBuf {
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
     let target = std::env::var_os("CARGO_TARGET_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| manifest.join("..").join("target"));
-    let dir = target.join("karpal-proof-book").join(purpose);
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+    target.join("karpal-proof-book")
 }
 
 // ---------------------------------------------------------------------------
@@ -502,6 +550,22 @@ mod policy {
     #[test]
     fn non_rust_language_is_skipped() {
         assert_eq!(compiled("```text\nnot rust\n```\n"), Vec::<usize>::new());
+    }
+
+    #[test]
+    fn a_non_rust_language_must_be_the_only_token() {
+        // Round 4 R4-1: `text,rust` was skipped on its first token although
+        // rustdoc compiles it (ORACLE). A language tag owns the whole info
+        // string; anything after it is refused, never skipped.
+        for (info, _) in ORACLE {
+            let md = format!("```{info}\nlet bad: () = 123;\n```\n");
+            let err = decisions(&md, "c.md").expect_err(info);
+            assert!(err.contains("c.md:1"), "{info}: {err}");
+        }
+        assert!(decisions("```rust,text\nlet x = 1;\n```\n", "c.md").is_err());
+        // empty separators leave no token, as in rustdoc's tokenizer
+        assert_eq!(compiled("```text,\nnot rust\n```\n"), Vec::<usize>::new());
+        assert_eq!(compiled("```text,,\nnot rust\n```\n"), Vec::<usize>::new());
     }
 
     #[test]
