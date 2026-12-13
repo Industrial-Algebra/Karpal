@@ -8,15 +8,28 @@ use karpal_core::{Monoid, Semigroup};
 
 use crate::property::*;
 
-/// A value of type `T` accompanied by a compile-time witness
-/// that property `P` holds for `T`.
+/// A value of type `T` accompanied by a type-level marker that property `P`
+/// is asserted for `T`.
 ///
-/// Construction is deliberately restricted: safe constructors
-/// require the relevant trait bound (e.g., `from_semigroup` requires
-/// `T: Semigroup`). The trait implementation *is* the proof.
+/// Three kinds of evidence can put a `P` here, and they are named apart:
 ///
-/// For properties verified externally (proptest, SMT solver, inspection),
-/// use the unsafe [`Proven::axiom`] constructor.
+/// - **Assumed** — [`Proven::assume_semigroup`] and the other `assume_*`
+///   constructors trust that `T`'s operational trait implementation satisfies
+///   the laws. A trait impl supplies *operations*, not a proof: `f64: Field`
+///   is approximate IEEE-754 arithmetic. Use these for their name, not as a
+///   checked result.
+/// - **Checked at runtime** — `karpal_proof::law_check` (with the `std` or
+///   `alloc` feature) runs a law on sampled values and returns
+///   `Result<(), LawViolation>`; it does not produce a `Proven`, because
+///   finitely many samples do not establish a law.
+/// - **Discharged externally** — `karpal-verify` bridges to SMT/Lean and
+///   records a certificate; import the result with [`Proven::axiom`], which
+///   is `unsafe` because the compiler cannot check the prover's output.
+///
+/// Only binary operations (`Semigroup::combine`, `Lattice::meet`/`join`) are
+/// forwarded to `Proven<P, T>`: they preserve an existing witness. Nullary
+/// constructors (`empty`, `zero`, `top`, …) are deliberately not, since they
+/// would mint a witness for an arbitrary `P` from nothing.
 pub struct Proven<P, T> {
     value: T,
     _property: PhantomData<P>,

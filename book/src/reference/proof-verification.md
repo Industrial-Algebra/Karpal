@@ -30,7 +30,9 @@ A value `T` paired with evidence for property marker `P`.
 ``` rust
 use karpal_proof::{IsMonoid, Proven};
 
-let checked: Proven<IsMonoid, i32> = Proven::from_monoid(5);
+// `assume_*` trusts the trait implementation's laws; it is not a check.
+// For runtime-checked laws use `law_check`; for prover-discharged ones `karpal-verify`.
+let checked: Proven<IsMonoid, i32> = Proven::assume_monoid(5);
 let value: i32 = checked.into_inner();
 ```
 
@@ -137,7 +139,16 @@ The same obligation bundle can be exported to different backends:
 - **Lean 4** via `Lean4`, `export_lean_bundle(...)`, and the structured Lean export APIs
 
 ``` rust
-use karpal_verify::{export_smt_bundle, export_lean_bundle};
+use karpal_verify::{
+    export_lean_bundle, export_smt_bundle, AlgebraicSignature, ObligationBundle, Origin, Sort,
+};
+
+// The same bundle as above, built here so the example stands on its own.
+let bundle = ObligationBundle::semigroup(
+    "sum_semigroup",
+    Origin::new("karpal-core", "Semigroup for Sum<i32>"),
+    &AlgebraicSignature::semigroup(Sort::Int, "combine"),
+);
 
 let smt_scripts = export_smt_bundle(&bundle);
 let lean_module = export_lean_bundle("KarpalVerify", &bundle);
