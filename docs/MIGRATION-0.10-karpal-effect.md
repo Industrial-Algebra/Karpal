@@ -39,7 +39,10 @@ pub type ReaderT<E, M, A> = Rc<dyn Fn(E) -> <M as HKT>::Of<A>>;
 pub type StateT<S, M, A> = Rc<dyn Fn(S) -> <M as HKT>::Of<(S, A)>>;
 ```
 
-re-exported at the crate root. Every `reader_t_*` / `state_t_*` function returns the alias.
+re-exported at the crate root. Every *computation-producing* `reader_t_*` / `state_t_*` helper
+returns the alias. The two runners do not: `reader_t_run` returns the inner monad's result
+`M::Of<A>` for a given environment, and `state_t_run` returns `M::Of<(S, A)>` for a given initial
+state — they take the computation by `&dyn Fn` and hand back what the inner monad produced.
 
 ### What changes for a consumer
 
@@ -146,10 +149,14 @@ clippy and rustdoc gates on this crate (`.github/workflows/ci.yml`).
   inner monads.
 * `MonadReader`/`MonadWriter`/`MonadState`/`MonadError` do not exist as traits. The ROADMAP now
   marks them *planned*; the per-transformer functions are what the crate provides.
-* A new property suite, `tests/transformer_laws.rs` (30 properties), runs the functor and
-  monad laws, the `MonadTrans` laws, and the per-transformer effect laws over
-  `IdentityF`/`OptionF`/`ResultF<i32>`/`VecF`, every transformer, and two-deep stacks — on
-  effectful, failing, branching computations, not `pure`.
+* A new property suite, `tests/transformer_laws.rs` (40 tests: 39 property tests and one
+  reachability check), runs the functor and monad laws, the `MonadTrans` laws, and the
+  per-transformer effect laws over `IdentityF`/`OptionF`/`ResultF<i32>`/`VecF`, every
+  transformer, and two- and three-deep stacks — on effectful, failing, branching computations,
+  not `pure`. `ReaderT` is run over `OptionF`, `ResultF<i32>`, `VecF`, `IdentityF` and
+  `ExceptTF<i32, OptionF>`; `StateT` over `OptionF`, `ResultF<i32>`, `VecF` and
+  `WriterTF<String, OptionF>` — all five laws each, built from the transformers' own
+  `fmap`/`chain`, at an environment / initial state generated independently of the law's value.
 
 ## Downstream checklist
 
