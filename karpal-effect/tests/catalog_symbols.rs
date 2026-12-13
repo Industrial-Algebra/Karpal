@@ -111,18 +111,26 @@ fn every_catalog_symbol_resolves() {
 
 #[test]
 fn witness_list_matches_the_catalog() {
-    let root = match common::source_checkout() {
+    let co = match common::source_checkout() {
         common::Where::Published => {
             // Published crate: no repository alongside. The compile-time witness
             // above still ran; only the two-sided sync is skipped.
             eprintln!("skipping: the crate is not inside the Karpal source checkout");
             return;
         }
-        common::Where::Source(co) => co.root,
+        common::Where::Source(co) => co,
     };
-    const CATALOG: &str = "karpal-discovery/data/concepts.toml";
-    let path = root.join(CATALOG);
-    let text = common::require(&root, CATALOG);
+    // The catalog lives in the `karpal-discovery` package; its directory is
+    // taken from Cargo's member list, so the workspace layout is not assumed.
+    let discovery = co.package_dir("karpal-discovery").unwrap_or_else(|| {
+        panic!(
+            "the workspace at {} has no member package `karpal-discovery`, whose catalog this test checks",
+            co.root.display()
+        )
+    });
+    const CATALOG: &str = "data/concepts.toml";
+    let path = discovery.join(CATALOG);
+    let text = common::require(discovery, CATALOG);
     // Every string VALUE in the parsed document that names a karpal-effect path.
     // The file is parsed as TOML, not split on quotes: a quote inside a comment
     // or a multi-line string is not a value, and a real parser is the only way
