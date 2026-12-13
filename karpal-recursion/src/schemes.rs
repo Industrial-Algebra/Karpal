@@ -291,6 +291,8 @@ fn free_to_cofree<F: HKT + Functor, A, B>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(all(not(feature = "std"), feature = "alloc"))]
+    use alloc::{boxed::Box, format, string::String, string::ToString, vec, vec::Vec};
     use karpal_core::hkt::OptionF;
 
     // === Test helpers: Natural numbers as Fix<OptionF> ===
@@ -669,10 +671,7 @@ mod tests {
     #[test]
     fn zygo_degenerates_to_cata() {
         let via_zygo = zygo::<OptionF, u32, u32>(
-            |layer| match layer {
-                None => 0u32,
-                Some(n) => n,
-            },
+            |layer| layer.unwrap_or_default(),
             |layer| match layer {
                 None => 0,
                 Some((_b, a)) => a + 1,

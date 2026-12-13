@@ -29,6 +29,26 @@ impl<F: HKT> Clone for Fix<F> {
     }
 }
 
+impl<F: HKT> core::fmt::Debug for Fix<F>
+where
+    F::Of<Fix<F>>: core::fmt::Debug,
+{
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_tuple("Fix").field(&self.0).finish()
+    }
+}
+
+impl<F: HKT> PartialEq for Fix<F>
+where
+    F::Of<Fix<F>>: PartialEq,
+{
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0) || *self.0 == *other.0
+    }
+}
+
+impl<F: HKT> Eq for Fix<F> where F::Of<Fix<F>>: Eq {}
+
 impl<F: HKT> Fix<F> {
     /// Wrap one layer of `F<Fix<F>>` into `Fix<F>`.
     pub fn new(f: F::Of<Fix<F>>) -> Self {

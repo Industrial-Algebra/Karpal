@@ -22,7 +22,9 @@ use crate::schemes::ana;
 /// This is the same pragmatic compromise used by `Lan` in karpal-free.
 #[allow(clippy::type_complexity)]
 pub struct Nu<F: HKT, Seed> {
+    /// The initial seed value for corecursive observation.
     pub seed: Seed,
+    /// The coalgebra observing one `F`-layer from a borrowed seed.
     pub coalgebra: Box<dyn Fn(&Seed) -> F::Of<Seed>>,
 }
 
@@ -47,7 +49,6 @@ impl<F: HKT, Seed> Nu<F, Seed> {
     pub fn to_fix(self) -> Fix<F>
     where
         F: Functor,
-        Seed: Clone,
     {
         let coalg = self.coalgebra;
         ana(|s: Seed| coalg(&s), self.seed)
