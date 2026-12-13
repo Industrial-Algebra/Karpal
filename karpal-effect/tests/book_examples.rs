@@ -131,7 +131,7 @@ fn every_runnable_book_example_compiles() {
             root.display()
         )
     });
-    let scratch = scratch_dir();
+    let scratch = scratch_dir("chapters");
     write_scratch_manifest(Path::new(env!("CARGO_MANIFEST_DIR")), core, &scratch);
 
     let mut bins = Vec::new();
@@ -912,7 +912,7 @@ fn hidden_lines_are_restored_as_rustdoc_does() {
         ("a bare `#` that is the whole body", "#", "", true),
     ];
 
-    let dir = scratch_dir();
+    let dir = scratch_dir("hidden-lines");
     let rustc = std::env::var("RUSTC").unwrap_or_else(|_| "rustc".to_owned());
     for (i, (what, body, restored, compiles)) in cases.iter().enumerate() {
         assert_eq!(unhide(body), *restored, "{what}: the restored body");
@@ -957,9 +957,12 @@ fn hidden_lines_are_restored_as_rustdoc_does() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-fn scratch_dir() -> PathBuf {
+/// A fresh scratch directory for one test, under a name that names it: two
+/// tests of this binary run at once, and one must not delete the other's
+/// files.
+fn scratch_dir(purpose: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!(
-        "karpal-effect-book-examples-{}",
+        "karpal-effect-book-examples-{purpose}-{}",
         std::process::id()
     ));
     let _ = std::fs::remove_dir_all(&dir);
