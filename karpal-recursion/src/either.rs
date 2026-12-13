@@ -5,8 +5,11 @@
 ///
 /// `Left` typically represents early termination (an already-computed `Fix`),
 /// while `Right` represents continuation (a seed to unfold further).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Either<L, R> {
+    /// The left variant (typically early termination with a finished `Fix`).
     Left(L),
+    /// The right variant (typically continuation with a seed to unfold).
     Right(R),
 }
 
@@ -39,6 +42,8 @@ impl<L, R> Either<L, R> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(all(not(feature = "std"), feature = "alloc"))]
+    use alloc::string::ToString;
 
     #[test]
     fn either_left() {

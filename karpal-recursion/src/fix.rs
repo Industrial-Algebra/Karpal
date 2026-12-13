@@ -67,7 +67,7 @@ impl<F: HKT> HKT for FixF<F> {
     type Of<T> = Fix<F>;
 }
 
-impl<F: HKT + Functor> Functor for FixF<F> {
+impl<F: HKT> Functor for FixF<F> {
     fn fmap<A, B>(fa: Fix<F>, _f: impl Fn(A) -> B) -> Fix<F> {
         fa
     }
