@@ -115,16 +115,16 @@ let _proof: Rewrite<((i32, u8), bool), ((u8, bool), i32), _> =
 Runtime diagram normalization connects to type-level proofs via `ByNormalization` and `ByYanking`:
 
 ``` rust
-use karpal_diagram::coherence::{equivalent_proved, prove_yanking, ByYanking};
-use karpal_proof::rewrite::Rewrite;
+use karpal_diagram::coherence::{ByNormalization, ByYanking, equivalent_proved, prove_yanking};
+use karpal_proof::rewrite::CheckedRewrite;
 
-// Prove equivalence via normalization
+// The evidence is the check that ran; a `CheckedRewrite` has no `witness()`.
 let a = Diagram::swap(1, 2).then(Diagram::swap(2, 1));
-let witness: Rewrite<_, _, _> =
+let witness: CheckedRewrite<(), (), (), ByNormalization> =
     equivalent_proved::<(), ()>(&a, &Diagram::identity(3)).unwrap();
 
 // Prove yanking
-let yank_proof: Rewrite<_, _, ByYanking> = prove_yanking::<(), ()>(2);
+let yank_proof: CheckedRewrite<usize, (), (), ByYanking> = prove_yanking::<(), ()>(2);
 ```
 
 

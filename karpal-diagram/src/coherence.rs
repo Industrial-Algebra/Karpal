@@ -9,10 +9,15 @@
 //! These are *axioms* of the `Tensor` and `Braiding` traits — the
 //! `Justifies` impls declare them true, and the `verify_*` functions
 //! produce type-level `Rewrite` witnesses.
+//!
+//! Runtime-checked rules ([`ByNormalization`], [`ByYanking`]) are different:
+//! their evidence is a check that ran, so they return a [`CheckedRewrite`]
+//! carrying that evidence and have no blanket `Justifies` impl — the
+//! checked function is the only way to mint one.
 
 use karpal_proof::rewrite::Justifies;
 #[cfg(any(feature = "std", feature = "alloc"))]
-use karpal_proof::rewrite::Rewrite;
+use karpal_proof::rewrite::{CheckedRewrite, Rewrite};
 
 // ---------------------------------------------------------------------------
 // Pentagon identity
@@ -24,7 +29,7 @@ use karpal_proof::rewrite::Rewrite;
 /// - **lower** path: `α ; α`
 pub struct PentagonIdentity;
 
-// SAFETY: the coherence law named by this type holds for every monoidal (resp. braided / symmetric) category.
+// SAFETY: Mac Lane's pentagon, a theorem of every monoidal category.
 unsafe impl<A, B, C, D> Justifies<(((A, B), C), D), (A, (B, (C, D)))> for PentagonIdentity {}
 
 /// Construct a pentagon identity witness.
@@ -47,7 +52,7 @@ pub fn verify_pentagon<A, B, C, D>() -> Rewrite<(((A, B), C), D), (A, (B, (C, D)
 /// - **right** path: `α_{A,I,B} ; (id_A ⊗ λ_B)`
 pub struct TriangleIdentity;
 
-// SAFETY: the coherence law named by this type holds for every monoidal (resp. braided / symmetric) category.
+// SAFETY: Mac Lane's triangle, a theorem of every monoidal category.
 unsafe impl<A, B> Justifies<((A, ()), B), (A, B)> for TriangleIdentity {}
 
 /// Construct a triangle identity witness.
@@ -67,9 +72,17 @@ pub fn verify_triangle<A, B>() -> Rewrite<((A, ()), B), (A, B), TriangleIdentity
 ///
 /// - **upper** path: `braid ; α⁻¹ ; braid ; α⁻¹`
 /// - **lower** path: `α ; braid`
+///
+/// This is the **symmetric** hexagon: both paths have permutation `BCA`, but
+/// their braid words have different writhe (6 vs 2 as stated), so they agree
+/// precisely when the braiding is its own inverse — a symmetric monoidal
+/// category, which is what [`crate::Braiding`] for `FnA` models (`swap`).
+/// The braided hexagon uses component braidings with alternating
+/// orientation and is a different identity.
 pub struct HexagonIdentity;
 
-// SAFETY: the coherence law named by this type holds for every monoidal (resp. braided / symmetric) category.
+// SAFETY: a theorem of every symmetric monoidal category: both paths are the
+// permutation `BCA` and the braiding is involutive, so writhe is immaterial.
 unsafe impl<A, B, C> Justifies<((A, B), C), ((B, C), A)> for HexagonIdentity {}
 
 /// Construct a hexagon identity witness.
@@ -88,31 +101,33 @@ pub fn verify_hexagon<A, B, C>() -> Rewrite<((A, B), C), ((B, C), A), HexagonIde
 /// Justification: diagram equivalence established by runtime normalization.
 ///
 /// This bridges the runtime `Diagram::equivalent_to` check with the
-/// `karpal-proof` type-level `Justifies`/`Rewrite` framework. Any two
-/// types `A` and `B` can serve as phantom markers — the real evidence
-/// comes from normalizing the two diagrams and checking they match.
-pub struct ByNormalization;
+/// `karpal-proof` type-level rewrite framework. The rule carries a private
+/// token, so it can be *named* in a type (`CheckedRewrite<_, _, ByNormalization>`)
+/// but not *constructed* outside this module — and the only constructor is
+/// [`equivalent_proved`], which runs the check. A blanket `Justifies<A, B>`
+/// impl would let `Rewrite::witness()` mint a normalization "proof" for any
+/// two types with no diagram ever checked.
+pub struct ByNormalization(Private);
 
-// SAFETY: the coherence law named by this type holds for every monoidal (resp. braided / symmetric) category.
-unsafe impl<A, B> Justifies<A, B> for ByNormalization {}
+/// Proof token: unnameable outside this module, so `ByNormalization` and
+/// `ByYanking` cannot be built by downstream code.
+struct Private;
 
 /// Prove two diagrams are equivalent via normalization.
 ///
-/// Normalizes both diagrams and, if they match, returns a type-level
-/// `Rewrite` witness. The type parameters `A` and `B` are phantom markers
+/// Normalizes both diagrams and, if they match, returns a rewrite carrying
+/// the runtime evidence. The type parameters `A` and `B` are phantom markers
 /// that let callers distinguish different proof instances.
 ///
-/// Returns `None` when the diagrams differ after normalization.
+/// Returns `None` when the diagrams differ after normalization. The returned
+/// [`CheckedRewrite`] has no `witness()` constructor: this function is the
+/// only way to obtain one.
 #[cfg(any(feature = "std", feature = "alloc"))]
 pub fn equivalent_proved<A, B>(
     a: &crate::Diagram,
     b: &crate::Diagram,
-) -> Option<Rewrite<A, B, ByNormalization>> {
-    if a.equivalent_to(b) {
-        Some(Rewrite::witness())
-    } else {
-        None
-    }
+) -> Option<CheckedRewrite<(), A, B, ByNormalization>> {
+    a.equivalent_to(b).then(|| CheckedRewrite::new(()))
 }
 
 // ---------------------------------------------------------------------------
@@ -122,12 +137,9 @@ pub fn equivalent_proved<A, B>(
 /// Justification: cup/cap yanking equation verified by normalization.
 ///
 /// The yanking equation `(cup ⊗ id) ; (id ⊗ cap) = id` is a defining
-/// axiom of compact-closed categories. This witness asserts it holds
-/// for the given diagram arity.
-pub struct ByYanking;
-
-// SAFETY: the coherence law named by this type holds for every monoidal (resp. braided / symmetric) category.
-unsafe impl<A, B> Justifies<A, B> for ByYanking {}
+/// axiom of compact-closed categories. Like [`ByNormalization`], the rule is
+/// sealed: only [`prove_yanking`], which runs the check, can produce it.
+pub struct ByYanking(Private);
 
 /// Prove the yanking equation for the given arity.
 ///
@@ -139,7 +151,7 @@ unsafe impl<A, B> Justifies<A, B> for ByYanking {}
 /// Panics if the yanking diagram fails to normalize to identity —
 /// this should never happen for a correct monoidal diagram implementation.
 #[cfg(any(feature = "std", feature = "alloc"))]
-pub fn prove_yanking<A, B>(arity: usize) -> Rewrite<A, B, ByYanking> {
+pub fn prove_yanking<A, B>(arity: usize) -> CheckedRewrite<usize, A, B, ByYanking> {
     let left_yank = crate::Diagram::cup(arity)
         .parallel(crate::Diagram::identity(arity))
         .then(crate::Diagram::identity(arity).parallel(crate::Diagram::cap(arity)));
@@ -157,7 +169,8 @@ pub fn prove_yanking<A, B>(arity: usize) -> Rewrite<A, B, ByYanking> {
         "right yanking equation failed for arity {arity}"
     );
 
-    Rewrite::witness()
+    // The evidence is the arity whose yanking equations were just checked.
+    CheckedRewrite::new(arity)
 }
 
 // ---------------------------------------------------------------------------

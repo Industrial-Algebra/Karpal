@@ -17,6 +17,9 @@ is listed with its replacement.
 | `#[derive(Verify*)]` on a generic type | **compile error** naming the restriction | Used to emit `<Wrapper as Monoid>::empty()` (E0107). |
 | `#[derive(Verify*)]` tested the strategy's element type / inherent methods | tests the annotated type's **trait** operations (UFCS) | `#[verify(strategy = "0i32..100")]` on `struct Broken(i32)` tested `i32` addition; an inherent `combine` shadowed the trait method. Both passed while the real operation was non-associative. |
 | `karpal-proof-derive` expansions referencing `karpal_core::…` / `karpal_algebra::…` | resolve via `karpal_proof::__private` | Consumers of the re-exported macros needed an undeclared direct dependency on `karpal-core`. |
+| `impl<A, B> Justifies<A, B> for ByNormalization {}`, `… for ByYanking {}` (blanket, `karpal-diagram`) | **removed**; the rules are sealed and the checked functions return `CheckedRewrite` | `Rewrite::<u8, String, _>::witness()` minted a "normalization proof" for any two types with no diagram ever checked. `ByNormalization`/`ByYanking` now carry a private token; only `equivalent_proved` / `prove_yanking` build one, and what they return carries the runtime evidence. |
+| `equivalent_proved(..) -> Option<Rewrite<A, B, ByNormalization>>`, `prove_yanking(arity) -> Rewrite<A, B, ByYanking>` | `Option<CheckedRewrite<(), A, B, ByNormalization>>`, `CheckedRewrite<usize, A, B, ByYanking>` | A `Rewrite` is zero-sized because its justification is a *law*; a check that ran is not a law but a value. `CheckedRewrite` has no `witness()`; its `evidence()` is the check. To compose with law-justified `Rewrite`s, `unsafe fn assume(self) -> Rewrite<_, _, Via>` is the explicit trust step. |
+| `HexagonIdentity` documented as a braided-category identity | documented as the **symmetric** hexagon | The two paths stated (`braid ; α⁻¹ ; braid ; α⁻¹` vs `α ; braid`) have the same permutation but different writhe, so they agree exactly when the braiding is involutive. `FnA`'s `Braiding` is `swap`, so the identity holds there; a general braided category needs the alternating-orientation hexagon instead. |
 
 ## Migrating
 
@@ -81,6 +84,12 @@ let r: Positive<f64> = p.reciprocal().expect("reciprocal is representable");
   write the law tests by hand.
 * An inherent method named `combine`/`add`/`mul`/`invert`/`negate`/`meet`/`join`
   no longer affects what the derive tests.
+* An inherent method named `clone` no longer affects what the derive tests
+  either: operands are duplicated through `Clone::clone` (UFCS), so
+  `fn clone(&self) -> Self` returning something else cannot make an unlawful
+  type look lawful.
+* `epsilon = "…"` works for `Clone` but not `Copy` carriers: the generated
+  assertion subtracts clones and keeps the originals for its diagnostic.
 
 ## Non-breaking fixes in the same PR
 
@@ -89,3 +98,9 @@ let r: Positive<f64> = p.reciprocal().expect("reciprocal is representable");
 * `alloc`-only and no-default test suites compile and pass (derive tests are
   gated on `derive`; `law_check` tests on `std`/`alloc`).
 * README and book examples compile against the current API.
+* A test compiles every Rust fence of the two `proof-verification` chapters
+  (EN and JA) as a real binary against the current API, so a book example
+  cannot outlive the constructor it calls.
+* `tests/soundness.rs` asserts each removed nullary constructor is a
+  compile error for `Proven<False, _>`, against a scratch crate, and a
+  positive control that the binary `Semigroup` impl still exists.
