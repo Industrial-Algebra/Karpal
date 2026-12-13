@@ -3,6 +3,22 @@
 
 #![allow(clippy::type_complexity)]
 
+//! `StateT` — the state-threading transformer.
+//!
+//! `StateTF<S, M>::Of<A> = Box<dyn Fn(S) -> M::Of<(S, A)>>`. The state is
+//! **threaded**: `chain` feeds the first action's output state into the
+//! second. With `M = IdentityF` this is the state monad.
+//!
+//! # Laws
+//!
+//! Written for `get = state_t_get`, `put = state_t_put`, `modify =
+//! state_t_modify` (all over a lawful `M`):
+//!
+//! * `chain(put(s), |_| get) == pure(s)` and the final state is `s`
+//! * `chain(get, |s| put(s)) == pure(())` — `get` does not modify
+//! * `chain(put(s), |_| put(s')) == put(s')`
+//! * `modify(f) == chain(get, |s| put(f(s)))`
+
 use core::marker::PhantomData;
 
 use karpal_core::hkt::HKT;
@@ -11,7 +27,11 @@ use crate::classes::{ApplicativeSt, ChainSt, FunctorSt};
 use crate::trans::MonadTrans;
 
 #[cfg(all(not(feature = "std"), feature = "alloc"))]
+use alloc::boxed::Box;
+#[cfg(all(not(feature = "std"), feature = "alloc"))]
 use alloc::rc::Rc;
+#[cfg(feature = "std")]
+use std::boxed::Box;
 #[cfg(feature = "std")]
 use std::rc::Rc;
 

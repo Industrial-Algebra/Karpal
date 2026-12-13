@@ -29,19 +29,35 @@ Instances: `OptionF`, `ResultF<E>`, `VecF`, `IdentityF`.
 Each transformer provides standalone helper functions:
 
 ```rust
-use karpal_effect::{ReaderTF, reader_t_pure, reader_t_chain, reader_t_ask};
-use karpal_core::hkt::OptionF;
+use karpal_effect::{ReaderTF, MonadTrans, reader_t_ask, reader_t_chain, reader_t_reader, reader_t_run};
+use karpal_core::hkt::{HKT, OptionF};
 
-type ReaderOpt<E, A> = <ReaderTF<E, OptionF> as karpal_core::hkt::HKT>::Of<A>;
+/// A computation of `A` that reads a key-value environment.
+type ReaderOpt<E, A> = <ReaderTF<E, OptionF> as HKT>::Of<A>;
 
-// Build a reader that looks up a key in the environment
-let lookup = reader_t_chain::<&[(&str, &str)], OptionF, &str, String>(
+// `ask` reads the whole environment; `chain` then looks a key up.
+// (The environment type `E` is the *first* type argument, and the element
+// type is inferred — there is nothing to annotate here.)
+let lookup = reader_t_chain::<&[(&str, &str)], OptionF, _, Option<String>>(
     reader_t_ask::<&[(&str, &str)], OptionF>(),
-    |env| reader_t_pure::<_, OptionF, _>(
-        env.iter().find(|(k, _)| *k == "host").map(|(_, v)| v.to_string())
-            .unwrap_or_default()
-    ),
+    |_env: &[(&str, &str)]| {
+        reader_t_reader::<&[(&str, &str)], OptionF, _>(|e: &[(&str, &str)]| {
+            e.iter().find(|(k, _)| *k == "host").map(|(_, v)| v.to_string())
+        })
+    },
 );
+
+// Run it against a concrete environment. (`run`'s inner-monad parameter is
+// not inferable through the `dyn Fn`, so it is named explicitly.)
+let env: &[(&str, &str)] = &[("host", "example.org"), ("port", "443")];
+let found: Option<Option<String>> = reader_t_run::<_, OptionF, _>(&*lookup, env);
+assert_eq!(found, Some(Some("example.org".to_string())));
+
+// The same computation over an inner `Option` short-circuits when lifted from
+// `None` — the transformer preserves the inner monad's failure.
+let lifted = ReaderTF::<&[(&str, &str)], OptionF>::lift(None::<String>);
+let none: Option<String> = reader_t_run::<_, OptionF, _>(&*lifted, env);
+assert_eq!(none, None);
 ```
 
 ### MonadTrans

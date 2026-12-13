@@ -1,6 +1,22 @@
 // Copyright (C) 2026 Industrial Algebra
 // SPDX-License-Identifier: Apache-2.0
 
+//! `ReaderT` — the shared-environment transformer.
+//!
+//! `ReaderTF<E, M>::Of<A> = Box<dyn Fn(E) -> M::Of<A>>`. Every computation
+//! reads the **same** `E`; `local f` runs a sub-computation under `f(e)`.
+//!
+//! # Laws
+//!
+//! Written for `ask = reader_t_ask`, `local = reader_t_local`, `reader =
+//! reader_t_reader` (all over a lawful `M`):
+//!
+//! * `fmap(|_| ())(ask) == pure(())` — `ask` reads, never alters
+//! * `local(f)(ask) == fmap(f)(ask)`
+//! * `local(f)(reader(g)) == reader(g . f)`
+//! * `local(f)(local(g)(m)) == local(g . f)(m)`
+//! * `local(f)(pure(a)) == pure(a)`
+
 use core::marker::PhantomData;
 
 use karpal_core::hkt::HKT;
@@ -9,7 +25,11 @@ use crate::classes::{ApplicativeSt, ChainSt, FunctorSt};
 use crate::trans::MonadTrans;
 
 #[cfg(all(not(feature = "std"), feature = "alloc"))]
+use alloc::boxed::Box;
+#[cfg(all(not(feature = "std"), feature = "alloc"))]
 use alloc::rc::Rc;
+#[cfg(feature = "std")]
+use std::boxed::Box;
 #[cfg(feature = "std")]
 use std::rc::Rc;
 
@@ -133,6 +153,8 @@ impl<E: Clone + 'static, M: ChainSt + 'static> ChainSt for ReaderTF<E, M> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(all(not(feature = "std"), feature = "alloc"))]
+    use alloc::string::{String, ToString};
     use karpal_core::hkt::OptionF;
 
     #[test]

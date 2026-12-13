@@ -1,6 +1,22 @@
 // Copyright (C) 2026 Industrial Algebra
 // SPDX-License-Identifier: Apache-2.0
 
+//! `ExceptT` — the error transformer.
+//!
+//! `ExceptTF<E, M>::Of<A> = M::Of<Result<A, E>>`. Adds short-circuiting
+//! failure on top of any inner monad `M`; with `M = IdentityF` this is
+//! `Result<A, E>` itself.
+//!
+//! # Laws
+//!
+//! Written for `chain = except_t_chain`, `pure = except_t_pure`, `throw =
+//! except_t_throw`, `catch = except_t_catch` (all over a lawful `M`):
+//!
+//! * `catch(throw(e), h) == h(e)`
+//! * `catch(pure(a), h) == pure(a)`
+//! * `catch(m, throw) == m`
+//! * `chain(throw(e), f) == throw(e)` (failure short-circuits)
+
 use core::marker::PhantomData;
 
 use karpal_core::hkt::HKT;
@@ -35,7 +51,10 @@ pub fn except_t_fmap<E: 'static, M: FunctorSt, A: 'static, B: 'static>(
     fa: M::Of<Result<A, E>>,
     f: impl Fn(A) -> B + 'static,
 ) -> M::Of<Result<B, E>> {
-    M::fmap_st(fa, move |r| r.map(&f))
+    M::fmap_st(fa, move |r| match r {
+        Ok(a) => Ok(f(a)),
+        Err(e) => Err(e),
+    })
 }
 
 /// ExceptT `chain`: sequence error-handling computations.
@@ -222,7 +241,7 @@ mod law_tests {
         // Functor identity
         #[test]
         fn except_t_functor_identity(x in any::<Option<Result<i32, i32>>>()) {
-            let left = except_t_fmap::<i32, OptionF, _, _>(x.clone(), |a| a);
+            let left = except_t_fmap::<i32, OptionF, _, _>(x, |a| a);
             prop_assert_eq!(left, x);
         }
 
@@ -231,7 +250,7 @@ mod law_tests {
         fn except_t_functor_composition(x in any::<Option<Result<i16, i16>>>()) {
             let f = |a: i16| a.wrapping_add(1);
             let g = |a: i16| a.wrapping_mul(2);
-            let left = except_t_fmap::<i16, OptionF, _, _>(x.clone(), move |a| g(f(a)));
+            let left = except_t_fmap::<i16, OptionF, _, _>(x, move |a| g(f(a)));
             let right = except_t_fmap::<i16, OptionF, _, _>(
                 except_t_fmap::<i16, OptionF, _, _>(x, f),
                 g,
@@ -254,8 +273,9 @@ mod law_tests {
         // Monad right identity: chain(m, pure) == m
         #[test]
         fn except_t_monad_right_identity(x in any::<Option<Result<i32, i32>>>()) {
+            #[allow(clippy::redundant_closure)]
             let left = except_t_chain::<i32, OptionF, _, _>(
-                x.clone(),
+                x,
                 |a| except_t_pure::<i32, OptionF, _>(a),
             );
             prop_assert_eq!(left, x);

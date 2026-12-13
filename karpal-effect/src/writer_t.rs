@@ -1,6 +1,21 @@
 // Copyright (C) 2026 Industrial Algebra
 // SPDX-License-Identifier: Apache-2.0
 
+//! `WriterT` — the log-accumulating transformer.
+//!
+//! `WriterTF<W, M>::Of<A> = M::Of<(A, W)>`. `pure` pairs with the empty log
+//! and `chain` combines logs left-to-right (`w1 <> w2`), so `tell w >> tell
+//! w' == tell (w <> w')` for any `Semigroup` `W` — commutative or not.
+//!
+//! # Laws
+//!
+//! Written for `tell = writer_t_tell`, `listen = writer_t_listen`, `pass =
+//! writer_t_pass` (all over a lawful `M`, `W: Monoid`):
+//!
+//! * `listen(tell(w)) == fmap(|()| ((), w))(tell(w))`
+//! * `pass(fmap(|()| ((), |w| w))(tell(w))) == pure(())` — identity `pass`
+//! * `chain(tell(w), |_| tell(w')) == tell(w <> w')`
+
 use core::marker::PhantomData;
 
 use karpal_core::hkt::HKT;
@@ -9,6 +24,11 @@ use karpal_core::semigroup::Semigroup;
 
 use crate::classes::{ApplicativeSt, ChainSt, FunctorSt};
 use crate::trans::MonadTrans;
+
+#[cfg(all(not(feature = "std"), feature = "alloc"))]
+use alloc::boxed::Box;
+#[cfg(feature = "std")]
+use std::boxed::Box;
 
 /// WriterT monad transformer: adds log accumulation to an inner monad.
 ///
@@ -115,6 +135,8 @@ impl<W: Semigroup + Clone + 'static, M: ChainSt + FunctorSt> ChainSt for WriterT
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(all(not(feature = "std"), feature = "alloc"))]
+    use alloc::string::{String, ToString};
     use karpal_core::hkt::{IdentityF, OptionF};
 
     #[test]
@@ -176,9 +198,10 @@ mod tests {
 
     #[test]
     fn writer_t_pass_test() {
+        /// `pass` input: `((A, log transformer), W)` inside the inner monad.
+        type PassInput<A, W> = Option<((A, Box<dyn Fn(W) -> W>), W)>;
         let f: Box<dyn Fn(String) -> String> = Box::new(|w| w.to_uppercase());
-        let val: Option<((i32, Box<dyn Fn(String) -> String>), String)> =
-            Some(((42, f), "hello".to_string()));
+        let val: PassInput<i32, String> = Some(((42, f), "hello".to_string()));
         let result = writer_t_pass::<String, OptionF, i32>(val);
         assert_eq!(result, Some((42, "HELLO".to_string())));
     }
@@ -216,6 +239,8 @@ mod tests {
 #[cfg(test)]
 mod law_tests {
     use super::*;
+    #[cfg(all(not(feature = "std"), feature = "alloc"))]
+    use alloc::string::{String, ToString};
     use karpal_core::hkt::OptionF;
     use proptest::prelude::*;
 
@@ -246,6 +271,7 @@ mod law_tests {
         #[test]
         fn writer_t_monad_right_identity(a in any::<i16>(), w in "[a-z]{0,5}") {
             let val: Option<(i16, String)> = Some((a, w));
+            #[allow(clippy::redundant_closure)]
             let left = writer_t_chain::<String, OptionF, _, _>(
                 val.clone(),
                 |x| writer_t_pure::<String, OptionF, _>(x),
