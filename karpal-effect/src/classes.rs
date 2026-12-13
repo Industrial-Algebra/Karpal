@@ -5,7 +5,7 @@
 //!
 //! These mirror `karpal_core`'s [`Functor`], [`Applicative`] and [`Chain`] with
 //! `'static` bounds on the element types, which is what closure-backed
-//! representations (`Box<dyn Fn(..) -> _>`) need. Every base instance is a
+//! representations (`Rc<dyn Fn(..) -> _>`, as in `ReaderTF`/`StateTF`) need. Every base instance is a
 //! [`Functor`] (etc.), so the blanket impls below bridge it automatically;
 //! the closure-backed transformers in this crate implement the `St` traits
 //! directly.
@@ -21,18 +21,30 @@ use karpal_core::hkt::HKT;
 
 /// Functor with `'static` bounds on type parameters.
 ///
-/// This mirrors [`Functor`] but adds `'static` bounds required by types that
-/// use `Box<dyn Fn>` internally (monad transformers, `ReaderF`, etc.).
+/// This mirrors [`Functor`] but adds `'static` bounds on the element types.
+/// Closure-backed representations — `ReaderTF` and `StateTF`, whose values
+/// are `Rc<dyn Fn(..) -> _>` — need those bounds, because a trait object's
+/// default lifetime bound is `'static`.
 ///
 /// # Bridge to the base hierarchy
 ///
 /// Any type that implements [`Functor`] automatically implements `FunctorSt`
 /// via a blanket impl. You do NOT need to implement both — just implement
-/// `Functor`, and `FunctorSt` is provided for free.
+/// `Functor`, and `FunctorSt` is provided for free. (A type cannot implement
+/// both directly: the compiler rejects the overlap with E0119.)
 ///
-/// Types that CANNOT implement `Functor` (because they use `Box<dyn Fn>` and
-/// need `'static`) should implement `FunctorSt` directly. This includes the
-/// monad transformers in this crate.
+/// Types implement `FunctorSt` *directly* when the blanket route is not
+/// available or not sufficient:
+///
+/// * `ReaderTF`/`StateTF` genuinely cannot implement base [`Functor`]: their
+///   `fmap` must return a fresh `Rc<dyn Fn>` closure capturing `f`, so `A`/`B`
+///   must be `'static`.
+/// * `ExceptTF`/`WriterTF` have direct representations (`M::Of<Result<A, E>>`,
+///   `M::Of<(A, W)>`) and *could* be written as base `Functor`s over a base
+///   `M: Functor`. They implement the `St` traits directly instead so that
+///   they stack on `St`-only inner monads (including `ReaderTF`/`StateTF`),
+///   and so that their instances sit on the same level as the transformers
+///   they compose with.
 ///
 /// # Laws
 ///
@@ -124,11 +136,13 @@ impl<F: Chain> ChainSt for F {
 // Note on transformer types
 // ---------------------------------------------------------------------------
 //
-// Monad transformers (ReaderTF, StateTF, WriterTF, ExceptTF) implement
-// FunctorSt/ChainSt DIRECTLY because they use Box<dyn Fn> internally and
-// cannot implement the base Functor trait (which lacks 'static bounds).
-// These impls live in each transformer's module and do NOT conflict with
-// the blanket impls above, because transformers do not implement Functor.
+// All four transformers (ReaderTF, StateTF, WriterTF, ExceptTF) implement
+// FunctorSt/ChainSt DIRECTLY; the impls live in each transformer's module.
+// They do not conflict with the blanket impls above because none of them
+// implements the base Functor/Chain traits. ReaderTF and StateTF cannot
+// (closure-backed, 'static bounds needed); ExceptTF and WriterTF could, and
+// implement the St traits instead so they stack on St-only inner monads.
+// See `FunctorSt`'s documentation.
 
 #[cfg(test)]
 mod tests {

@@ -1,11 +1,9 @@
 // Copyright (C) 2026 Industrial Algebra
 // SPDX-License-Identifier: Apache-2.0
 
-#![allow(clippy::type_complexity)]
-
 //! `StateT` — the state-threading transformer.
 //!
-//! `StateTF<S, M>::Of<A> = Box<dyn Fn(S) -> M::Of<(S, A)>>`. The state is
+//! `StateTF<S, M>::Of<A> = StateT<S, M, A>`. The state is
 //! **threaded**: `chain` feeds the first action's output state into the
 //! second. With `M = IdentityF` this is the state monad.
 //!
@@ -27,17 +25,22 @@ use crate::classes::{ApplicativeSt, ChainSt, FunctorSt};
 use crate::trans::MonadTrans;
 
 #[cfg(all(not(feature = "std"), feature = "alloc"))]
-use alloc::boxed::Box;
-#[cfg(all(not(feature = "std"), feature = "alloc"))]
 use alloc::rc::Rc;
-#[cfg(feature = "std")]
-use std::boxed::Box;
 #[cfg(feature = "std")]
 use std::rc::Rc;
 
+/// A StateT computation over inner monad `M`: a shared-reference closure
+/// from the incoming state `S` to `M::Of<(S, A)>` (outgoing state, result).
+///
+/// This is [`StateTF::Of`](karpal_core::hkt::HKT::Of). It is `Rc`-backed, so a
+/// computation is `Clone` at the cost of a reference count and can be lifted
+/// into an outer transformer (`MonadTrans` requires
+/// `M::Of<A>: Clone`).
+pub type StateT<S, M, A> = Rc<dyn Fn(S) -> <M as HKT>::Of<(S, A)>>;
+
 /// StateT monad transformer: adds mutable state to an inner monad.
 ///
-/// `StateTF<S, M>::Of<A> = Box<dyn Fn(S) -> M::Of<(S, A)>>`
+/// `StateTF<S, M>::Of<A> = StateT<S, M, A>`
 ///
 /// Unlike ReaderT, the state is threaded (modified) through computations.
 /// When the inner monad is `IdentityF`, this is equivalent to the State monad
@@ -45,32 +48,32 @@ use std::rc::Rc;
 pub struct StateTF<S, M>(PhantomData<(S, M)>);
 
 impl<S: 'static, M: HKT + 'static> HKT for StateTF<S, M> {
-    type Of<A> = Box<dyn Fn(S) -> M::Of<(S, A)>>;
+    type Of<A> = StateT<S, M, A>;
 }
 
 impl<S: Clone + 'static, M: FunctorSt + 'static> MonadTrans<M> for StateTF<S, M> {
-    fn lift<A: 'static>(ma: M::Of<A>) -> Box<dyn Fn(S) -> M::Of<(S, A)>>
+    fn lift<A: 'static>(ma: M::Of<A>) -> StateT<S, M, A>
     where
         M::Of<A>: Clone,
     {
-        Box::new(move |s| M::fmap_st(ma.clone(), move |a| (s.clone(), a)))
+        Rc::new(move |s| M::fmap_st(ma.clone(), move |a| (s.clone(), a)))
     }
 }
 
 /// StateT `pure`: wrap a value without modifying state.
-pub fn state_t_pure<S: Clone + 'static, M: ApplicativeSt + 'static, A: Clone + 'static>(
+pub fn state_t_pure<S: 'static, M: ApplicativeSt + 'static, A: Clone + 'static>(
     a: A,
-) -> Box<dyn Fn(S) -> M::Of<(S, A)>> {
-    Box::new(move |s| M::pure_st((s, a.clone())))
+) -> StateT<S, M, A> {
+    Rc::new(move |s| M::pure_st((s, a.clone())))
 }
 
 /// StateT `fmap`: apply a function to the result, leaving state unchanged.
 pub fn state_t_fmap<S: 'static, M: FunctorSt + 'static, A: 'static, B: 'static>(
-    fa: Box<dyn Fn(S) -> M::Of<(S, A)>>,
+    fa: StateT<S, M, A>,
     f: impl Fn(A) -> B + 'static,
-) -> Box<dyn Fn(S) -> M::Of<(S, B)>> {
+) -> StateT<S, M, B> {
     let f_rc = Rc::new(f);
-    Box::new(move |s| {
+    Rc::new(move |s| {
         let f_inner = f_rc.clone();
         M::fmap_st(fa(s), move |(s2, a)| (s2, f_inner(a)))
     })
@@ -79,12 +82,12 @@ pub fn state_t_fmap<S: 'static, M: FunctorSt + 'static, A: 'static, B: 'static>(
 /// StateT `chain`: sequence stateful computations, threading state.
 ///
 /// The state from the first computation is passed to the second.
-pub fn state_t_chain<S: Clone + 'static, M: ChainSt + 'static, A: 'static, B: 'static>(
-    fa: Box<dyn Fn(S) -> M::Of<(S, A)>>,
-    f: impl Fn(A) -> Box<dyn Fn(S) -> M::Of<(S, B)>> + 'static,
-) -> Box<dyn Fn(S) -> M::Of<(S, B)>> {
+pub fn state_t_chain<S: 'static, M: ChainSt + 'static, A: 'static, B: 'static>(
+    fa: StateT<S, M, A>,
+    f: impl Fn(A) -> StateT<S, M, B> + 'static,
+) -> StateT<S, M, B> {
     let f_rc = Rc::new(f);
-    Box::new(move |s| {
+    Rc::new(move |s| {
         let f_inner = f_rc.clone();
         M::chain_st(fa(s), move |(s2, a)| {
             let state_b = f_inner(a);
@@ -94,9 +97,8 @@ pub fn state_t_chain<S: Clone + 'static, M: ChainSt + 'static, A: 'static, B: 's
 }
 
 /// StateT `get`: read the current state.
-pub fn state_t_get<S: Clone + 'static, M: ApplicativeSt + 'static>()
--> Box<dyn Fn(S) -> M::Of<(S, S)>> {
-    Box::new(|s: S| {
+pub fn state_t_get<S: Clone + 'static, M: ApplicativeSt + 'static>() -> StateT<S, M, S> {
+    Rc::new(|s: S| {
         let s2 = s.clone();
         M::pure_st((s, s2))
     })
@@ -105,15 +107,15 @@ pub fn state_t_get<S: Clone + 'static, M: ApplicativeSt + 'static>()
 /// StateT `put`: replace the state.
 pub fn state_t_put<S: Clone + 'static, M: ApplicativeSt + 'static>(
     new_state: S,
-) -> Box<dyn Fn(S) -> M::Of<(S, ())>> {
-    Box::new(move |_| M::pure_st((new_state.clone(), ())))
+) -> StateT<S, M, ()> {
+    Rc::new(move |_| M::pure_st((new_state.clone(), ())))
 }
 
 /// StateT `modify`: apply a function to the state.
-pub fn state_t_modify<S: Clone + 'static, M: ApplicativeSt + 'static>(
+pub fn state_t_modify<S: 'static, M: ApplicativeSt + 'static>(
     f: impl Fn(S) -> S + 'static,
-) -> Box<dyn Fn(S) -> M::Of<(S, ())>> {
-    Box::new(move |s| {
+) -> StateT<S, M, ()> {
+    Rc::new(move |s| {
         let new_s = f(s);
         M::pure_st((new_s, ()))
     })
@@ -128,28 +130,30 @@ pub fn state_t_run<S, M: HKT, A>(state: &dyn Fn(S) -> M::Of<(S, A)>, initial: S)
 //
 // Why no ApplicativeSt?
 //
-// `StateTF::Of<A> = Box<dyn Fn(S) -> M::Of<(S, A)>>`. Same `Fn`/`FnOnce`
-// friction as ReaderTF: `pure_st<A>(a)` must produce an `Fn` closure
-// that returns `M::Of<(S, A)>` on every invocation, but `M::pure_st((s, a))`
-// consumes `a`. Without `A: Clone`, the closure is `FnOnce`, not `Fn`.
+// `StateTF::Of<A> = StateT<S, M, A>`, an `Fn` closure that must return
+// `M::Of<(S, A)>` on *every* invocation. `M::pure_st((s, a))` consumes `a`,
+// and sharing the closure (`Rc`) does not produce further `a` values — so a
+// reusable `pure` needs `A: Clone`, which the trait's `pure_st<A>` does not
+// have. This is a property of "an owned `A` on every call", not of the
+// carrier type. Same reason as ReaderTF.
 //
 // Use the standalone `state_t_pure` function instead (which requires
 // `A: Clone + 'static`).
 
 impl<S: 'static, M: FunctorSt + 'static> FunctorSt for StateTF<S, M> {
     fn fmap_st<A: 'static, B: 'static>(
-        fa: Box<dyn Fn(S) -> M::Of<(S, A)>>,
+        fa: StateT<S, M, A>,
         f: impl Fn(A) -> B + 'static,
-    ) -> Box<dyn Fn(S) -> M::Of<(S, B)>> {
+    ) -> StateT<S, M, B> {
         state_t_fmap::<S, M, A, B>(fa, f)
     }
 }
 
-impl<S: Clone + 'static, M: ChainSt + 'static> ChainSt for StateTF<S, M> {
+impl<S: 'static, M: ChainSt + 'static> ChainSt for StateTF<S, M> {
     fn chain_st<A: 'static, B: 'static>(
-        fa: Box<dyn Fn(S) -> M::Of<(S, A)>>,
-        f: impl Fn(A) -> Box<dyn Fn(S) -> M::Of<(S, B)>> + 'static,
-    ) -> Box<dyn Fn(S) -> M::Of<(S, B)>> {
+        fa: StateT<S, M, A>,
+        f: impl Fn(A) -> StateT<S, M, B> + 'static,
+    ) -> StateT<S, M, B> {
         state_t_chain::<S, M, A, B>(fa, f)
     }
 }
@@ -213,11 +217,11 @@ mod tests {
         // OptionF inner monad can short-circuit
         let program = state_t_chain::<i32, OptionF, _, _>(
             state_t_get::<i32, OptionF>(),
-            |x| -> Box<dyn Fn(i32) -> Option<(i32, i32)>> {
+            |x| -> Rc<dyn Fn(i32) -> Option<(i32, i32)>> {
                 if x > 100 {
                     state_t_pure::<i32, OptionF, _>(x)
                 } else {
-                    Box::new(|_| None) // short-circuit
+                    Rc::new(|_| None) // short-circuit
                 }
             },
         );
@@ -271,7 +275,7 @@ mod law_tests {
         // Monad left identity: chain(pure(a), f) == f(a)
         #[test]
         fn state_t_monad_left_identity(a in -100i32..100, s in -100i32..100) {
-            let f = |x: i32| -> Box<dyn Fn(i32) -> Option<(i32, i32)>> {
+            let f = |x: i32| -> Rc<dyn Fn(i32) -> Option<(i32, i32)>> {
                 state_t_pure::<i32, OptionF, _>(x + 1)
             };
             let left = state_t_chain::<i32, OptionF, _, _>(

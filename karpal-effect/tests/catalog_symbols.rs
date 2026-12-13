@@ -1,0 +1,135 @@
+// Copyright (C) 2026 Industrial Algebra
+// SPDX-License-Identifier: Apache-2.0
+
+//! Every symbol the discovery catalog attributes to this crate must exist at
+//! the path the catalog names.
+//!
+//! `karpal-discovery/data/concepts.toml` lists `karpal-effect::<item>` paths
+//! for its concepts. Those paths are *string* metadata, so a renamed or
+//! un-exported item would silently point at nothing (which is exactly what
+//! happened: fourteen helper paths named items that lived only in submodules).
+//!
+//! This test closes that in both directions:
+//!
+//! 1. [`every_catalog_symbol_resolves`] compiles a `use` of each listed item —
+//!    a path that does not exist fails to *compile*, not just to run.
+//! 2. [`witness_list_matches_the_catalog`] reads the catalog at runtime (from
+//!    the repository; skipped when absent, as in a published tarball) and
+//!    asserts the witness list and the catalog's `karpal-effect::` entries are
+//!    the same set — so adding a symbol to one side without the other fails.
+
+// The witness: one `use` line per catalog path. Keep this list and
+// `data/concepts.toml` in lockstep; the sync test below enforces it.
+use karpal_effect::{
+    ApplicativeSt, ChainSt, ExceptTF, FunctorSt, MonadTrans, ReaderTF, StateTF, WriterTF,
+    except_t_catch, except_t_run, except_t_throw, reader_t_ask, reader_t_local, reader_t_run,
+    state_t_get, state_t_modify, state_t_put, state_t_run, writer_t_listen, writer_t_pass,
+    writer_t_run, writer_t_tell,
+};
+
+/// The catalog paths, as strings, for the sync test. Mirrors the `use` above.
+const WITNESS: &[&str] = &[
+    "karpal-effect::MonadTrans",
+    "karpal-effect::ReaderTF",
+    "karpal-effect::reader_t_ask",
+    "karpal-effect::reader_t_local",
+    "karpal-effect::reader_t_run",
+    "karpal-effect::StateTF",
+    "karpal-effect::state_t_get",
+    "karpal-effect::state_t_put",
+    "karpal-effect::state_t_modify",
+    "karpal-effect::state_t_run",
+    "karpal-effect::WriterTF",
+    "karpal-effect::writer_t_tell",
+    "karpal-effect::writer_t_listen",
+    "karpal-effect::writer_t_pass",
+    "karpal-effect::writer_t_run",
+    "karpal-effect::ExceptTF",
+    "karpal-effect::except_t_throw",
+    "karpal-effect::except_t_catch",
+    "karpal-effect::except_t_run",
+    "karpal-effect::FunctorSt",
+    "karpal-effect::ApplicativeSt",
+    "karpal-effect::ChainSt",
+];
+
+#[test]
+// The point of this test is to spell each catalog path at its full type, so
+// nested fn-pointer annotations are intentional here (not an API surface).
+#[allow(clippy::type_complexity)]
+fn every_catalog_symbol_resolves() {
+    use karpal_core::hkt::{HKT, OptionF};
+    type Opt<A> = <OptionF as HKT>::Of<A>;
+    type Rsl<A> = Opt<Result<A, i32>>;
+    type Fm = fn(Opt<i32>, fn(i32) -> i32) -> Opt<i32>;
+    type Ch = fn(Opt<i32>, fn(i32) -> Opt<i32>) -> Opt<i32>;
+    type Rd<A> = <ReaderTF<i32, OptionF> as HKT>::Of<A>;
+    type St<A> = <StateTF<i32, OptionF> as HKT>::Of<A>;
+    type Wr<A> = Opt<(A, String)>;
+    type Markers = (
+        WriterTF<String, OptionF>,
+        ExceptTF<i32, OptionF>,
+        StateTF<i32, OptionF>,
+        ReaderTF<i32, OptionF>,
+    );
+
+    // Types and traits: a path that does not exist fails to compile.
+    let _: fn(i32) -> Opt<i32> = <OptionF as ApplicativeSt>::pure_st;
+    let _: Fm = <OptionF as FunctorSt>::fmap_st::<i32, i32>;
+    let _: Ch = <OptionF as ChainSt>::chain_st::<i32, i32>;
+    let _: Rd<i32> = <ReaderTF<i32, OptionF> as MonadTrans<OptionF>>::lift(Some(0));
+    let _: Option<Markers> = None; // the four marker types, as a type
+
+    // Functions: each import is taken as a value, so an unused-import lint
+    // cannot hide a name that drifted, and a missing one fails to link.
+    let _: fn(i32) -> Rsl<i32> = except_t_throw::<i32, OptionF, i32>;
+    let _: fn(Rsl<i32>) -> Rsl<i32> = except_t_run::<i32, OptionF, i32>;
+    type Catch = fn(Rsl<i32>, fn(i32) -> Rsl<i32>) -> Rsl<i32>;
+    let _: Catch = except_t_catch::<i32, OptionF, i32>;
+    let _: fn() -> Rd<i32> = reader_t_ask::<i32, OptionF>;
+    type Local = fn(fn(i32) -> i32, Rd<i32>) -> Rd<i32>;
+    let _: Local = reader_t_local::<i32, OptionF, i32>;
+    let _: fn(&dyn Fn(i32) -> Opt<i32>, i32) -> Opt<i32> = reader_t_run::<i32, OptionF, i32>;
+    let _: fn() -> St<i32> = state_t_get::<i32, OptionF>;
+    let _: fn(i32) -> St<()> = state_t_put::<i32, OptionF>;
+    let _: fn(fn(i32) -> i32) -> St<()> = state_t_modify::<i32, OptionF>;
+    type StRun = fn(&dyn Fn(i32) -> Opt<(i32, i32)>, i32) -> Opt<(i32, i32)>;
+    let _: StRun = state_t_run::<i32, OptionF, i32>;
+    let _: fn(String) -> Wr<()> = writer_t_tell::<String, OptionF>;
+    let _: fn(Wr<i32>) -> Opt<((i32, String), String)> = writer_t_listen::<String, OptionF, i32>;
+    /// `pass` input.
+    type PassIn = Opt<((i32, Box<dyn Fn(String) -> String>), String)>;
+    let _: fn(PassIn) -> Wr<i32> = writer_t_pass::<String, OptionF, i32>;
+    let _: fn(Wr<i32>) -> Wr<i32> = writer_t_run::<String, OptionF, i32>;
+}
+
+#[test]
+fn witness_list_matches_the_catalog() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../karpal-discovery/data/concepts.toml"
+    );
+    let Ok(text) = std::fs::read_to_string(path) else {
+        // Published tarball: no repository alongside. The compile-time witness
+        // above still ran; only the two-sided sync is skipped.
+        eprintln!("skipping: {path} not present");
+        return;
+    };
+    // Every double-quoted string in the file that names a karpal-effect path —
+    // robust to both `["a", "b"]` on one line and one-string-per-line arrays.
+    let mut catalog: Vec<&str> = text
+        .split('"')
+        .enumerate()
+        .filter(|(i, s)| i % 2 == 1 && s.starts_with("karpal-effect::"))
+        .map(|(_, s)| s)
+        .collect();
+    catalog.sort_unstable();
+    catalog.dedup();
+    let mut witness: Vec<&str> = WITNESS.to_vec();
+    witness.sort_unstable();
+    assert_eq!(
+        catalog, witness,
+        "karpal-discovery/data/concepts.toml `karpal-effect::` paths and the witness list \
+         in this test differ — keep them in lockstep"
+    );
+}

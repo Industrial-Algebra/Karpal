@@ -3,7 +3,7 @@
 
 //! `ReaderT` — the shared-environment transformer.
 //!
-//! `ReaderTF<E, M>::Of<A> = Box<dyn Fn(E) -> M::Of<A>>`. Every computation
+//! `ReaderTF<E, M>::Of<A> = ReaderT<E, M, A>`. Every computation
 //! reads the **same** `E`; `local f` runs a sub-computation under `f(e)`.
 //!
 //! # Laws
@@ -25,48 +25,57 @@ use crate::classes::{ApplicativeSt, ChainSt, FunctorSt};
 use crate::trans::MonadTrans;
 
 #[cfg(all(not(feature = "std"), feature = "alloc"))]
-use alloc::boxed::Box;
-#[cfg(all(not(feature = "std"), feature = "alloc"))]
 use alloc::rc::Rc;
-#[cfg(feature = "std")]
-use std::boxed::Box;
 #[cfg(feature = "std")]
 use std::rc::Rc;
 
+/// A ReaderT computation over inner monad `M`: a shared-reference closure
+/// from the environment `E` to `M::Of<A>`.
+///
+/// This is [`ReaderTF::Of`](karpal_core::hkt::HKT::Of). It is `Rc`-backed, so a
+/// computation is `Clone` at the cost of a reference count and can be lifted
+/// into an outer transformer (`MonadTrans` requires
+/// `M::Of<A>: Clone`).
+pub type ReaderT<E, M, A> = Rc<dyn Fn(E) -> <M as HKT>::Of<A>>;
+
 /// ReaderT monad transformer: adds environment-passing to an inner monad.
 ///
-/// `ReaderTF<E, M>::Of<A> = Box<dyn Fn(E) -> M::Of<A>>`
+/// `ReaderTF<E, M>::Of<A> = ReaderT<E, M, A>`
 ///
 /// When the inner monad is `IdentityF`, this is equivalent to `ReaderF<E>`.
+///
+/// A computation is a shared-reference closure, so it is `Clone` (cheaply)
+/// and can be lifted into an outer transformer through `MonadTrans`,
+/// whose `lift` requires `M::Of<A>: Clone`.
 pub struct ReaderTF<E, M>(PhantomData<(E, M)>);
 
 impl<E: 'static, M: HKT + 'static> HKT for ReaderTF<E, M> {
-    type Of<A> = Box<dyn Fn(E) -> M::Of<A>>;
+    type Of<A> = ReaderT<E, M, A>;
 }
 
 impl<E: 'static, M: FunctorSt + 'static> MonadTrans<M> for ReaderTF<E, M> {
-    fn lift<A: 'static>(ma: M::Of<A>) -> Box<dyn Fn(E) -> M::Of<A>>
+    fn lift<A: 'static>(ma: M::Of<A>) -> ReaderT<E, M, A>
     where
         M::Of<A>: Clone,
     {
-        Box::new(move |_| ma.clone())
+        Rc::new(move |_| ma.clone())
     }
 }
 
 /// ReaderT `pure`: wrap a value, ignoring the environment.
 pub fn reader_t_pure<E: 'static, M: ApplicativeSt + 'static, A: Clone + 'static>(
     a: A,
-) -> Box<dyn Fn(E) -> M::Of<A>> {
-    Box::new(move |_| M::pure_st(a.clone()))
+) -> ReaderT<E, M, A> {
+    Rc::new(move |_| M::pure_st(a.clone()))
 }
 
 /// ReaderT `fmap`: apply a function to the result.
 pub fn reader_t_fmap<E: 'static, M: FunctorSt + 'static, A: 'static, B: 'static>(
-    fa: Box<dyn Fn(E) -> M::Of<A>>,
+    fa: ReaderT<E, M, A>,
     f: impl Fn(A) -> B + 'static,
-) -> Box<dyn Fn(E) -> M::Of<B>> {
+) -> ReaderT<E, M, B> {
     let f_rc = Rc::new(f);
-    Box::new(move |e| {
+    Rc::new(move |e| {
         let ma = fa(e);
         let f_inner = f_rc.clone();
         M::fmap_st(ma, move |a| f_inner(a))
@@ -77,11 +86,11 @@ pub fn reader_t_fmap<E: 'static, M: FunctorSt + 'static, A: 'static, B: 'static>
 ///
 /// The environment is shared (not threaded) between computations.
 pub fn reader_t_chain<E: Clone + 'static, M: ChainSt + 'static, A: 'static, B: 'static>(
-    fa: Box<dyn Fn(E) -> M::Of<A>>,
-    f: impl Fn(A) -> Box<dyn Fn(E) -> M::Of<B>> + 'static,
-) -> Box<dyn Fn(E) -> M::Of<B>> {
+    fa: ReaderT<E, M, A>,
+    f: impl Fn(A) -> ReaderT<E, M, B> + 'static,
+) -> ReaderT<E, M, B> {
     let f_rc = Rc::new(f);
-    Box::new(move |e: E| {
+    Rc::new(move |e: E| {
         let ma = fa(e.clone());
         let e2 = e;
         let f_inner = f_rc.clone();
@@ -93,24 +102,23 @@ pub fn reader_t_chain<E: Clone + 'static, M: ChainSt + 'static, A: 'static, B: '
 }
 
 /// ReaderT `ask`: get the current environment.
-pub fn reader_t_ask<E: Clone + 'static, M: ApplicativeSt + 'static>() -> Box<dyn Fn(E) -> M::Of<E>>
-{
-    Box::new(|e| M::pure_st(e))
+pub fn reader_t_ask<E: 'static, M: ApplicativeSt + 'static>() -> ReaderT<E, M, E> {
+    Rc::new(|e| M::pure_st(e))
 }
 
 /// ReaderT `local`: modify the environment for a sub-computation.
 pub fn reader_t_local<E: 'static, M: HKT + 'static, A: 'static>(
     f: impl Fn(E) -> E + 'static,
-    reader: Box<dyn Fn(E) -> M::Of<A>>,
-) -> Box<dyn Fn(E) -> M::Of<A>> {
-    Box::new(move |e| reader(f(e)))
+    reader: ReaderT<E, M, A>,
+) -> ReaderT<E, M, A> {
+    Rc::new(move |e| reader(f(e)))
 }
 
 /// ReaderT `reader`: create a computation from a function on the environment.
 pub fn reader_t_reader<E: 'static, M: ApplicativeSt + 'static, A: 'static>(
     f: impl Fn(E) -> A + 'static,
-) -> Box<dyn Fn(E) -> M::Of<A>> {
-    Box::new(move |e| M::pure_st(f(e)))
+) -> ReaderT<E, M, A> {
+    Rc::new(move |e| M::pure_st(f(e)))
 }
 
 /// ReaderT `run`: run the computation with an environment.
@@ -122,30 +130,30 @@ pub fn reader_t_run<E, M: HKT, A>(reader: &dyn Fn(E) -> M::Of<A>, env: E) -> M::
 //
 // Why no ApplicativeSt?
 //
-// `ReaderTF::Of<A> = Box<dyn Fn(E) -> M::Of<A>>`. To implement
-// `pure_st::<A>(a)`, we must create an `Fn` closure that produces
-// `M::Of<A>` on every invocation. But `M::pure_st(a)` consumes `a`,
-// so without `A: Clone` we can only produce `M::Of<A>` once — making
-// the closure `FnOnce`, not `Fn`. This is the same `Fn`/`FnOnce` friction
-// documented in the FreeAp `fold_map` investigation.
+// `ReaderTF::Of<A> = ReaderT<E, M, A>`, an `Fn` closure that must return
+// `M::Of<A>` on *every* invocation. `M::pure_st(a)` consumes `a`, and sharing
+// the closure (`Rc`) does not produce further `a` values — so a reusable
+// `pure` needs `A: Clone`, which the trait's `pure_st<A>` does not have. This
+// is the same owned-value-on-every-call friction documented in the FreeAp
+// `fold_map` investigation, and it is independent of the carrier type.
 //
 // Use the standalone `reader_t_pure` function instead (which requires
 // `A: Clone` and creates a closure that clones `a` on each invocation).
 
 impl<E: 'static, M: FunctorSt + 'static> FunctorSt for ReaderTF<E, M> {
     fn fmap_st<A: 'static, B: 'static>(
-        fa: Box<dyn Fn(E) -> M::Of<A>>,
+        fa: ReaderT<E, M, A>,
         f: impl Fn(A) -> B + 'static,
-    ) -> Box<dyn Fn(E) -> M::Of<B>> {
+    ) -> ReaderT<E, M, B> {
         reader_t_fmap::<E, M, A, B>(fa, f)
     }
 }
 
 impl<E: Clone + 'static, M: ChainSt + 'static> ChainSt for ReaderTF<E, M> {
     fn chain_st<A: 'static, B: 'static>(
-        fa: Box<dyn Fn(E) -> M::Of<A>>,
-        f: impl Fn(A) -> Box<dyn Fn(E) -> M::Of<B>> + 'static,
-    ) -> Box<dyn Fn(E) -> M::Of<B>> {
+        fa: ReaderT<E, M, A>,
+        f: impl Fn(A) -> ReaderT<E, M, B> + 'static,
+    ) -> ReaderT<E, M, B> {
         reader_t_chain::<E, M, A, B>(fa, f)
     }
 }
@@ -252,7 +260,7 @@ mod law_tests {
     proptest! {
         #[test]
         fn reader_t_monad_left_identity(a in -100i32..100, e in -100i32..100) {
-            let f = |x: i32| -> Box<dyn Fn(i32) -> Option<i32>> {
+            let f = |x: i32| -> Rc<dyn Fn(i32) -> Option<i32>> {
                 reader_t_pure::<i32, OptionF, _>(x + 1)
             };
             let left = reader_t_chain::<i32, OptionF, _, _>(

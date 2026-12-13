@@ -6,8 +6,9 @@ Monad transformers and effect system for Rust, built on the Karpal HKT encoding.
 
 ### Static-bound functor hierarchy
 
-Parallel trait hierarchy with `'static` bounds to support types using
-`Box<dyn Fn>` internally (e.g., reader and state transformers):
+Parallel trait hierarchy with `'static` bounds, which closure-backed
+representations (`Rc<dyn Fn …>`, e.g. the reader and state transformers)
+need because a trait object's default lifetime bound is `'static`:
 
 | Trait | Purpose |
 |-------|---------|
@@ -23,8 +24,8 @@ Instances: `OptionF`, `ResultF<E>`, `VecF`, `IdentityF`.
 |-------------|---------------|--------|
 | `ExceptTF<E, M>` | `M::Of<Result<A, E>>` | Error handling |
 | `WriterTF<W, M>` | `M::Of<(A, W)>` | Log accumulation |
-| `ReaderTF<E, M>` | `Box<dyn Fn(E) -> M::Of<A>>` | Shared environment |
-| `StateTF<S, M>` | `Box<dyn Fn(S) -> M::Of<(S, A)>>` | Mutable state |
+| `ReaderTF<E, M>` | `ReaderT<E, M, A>` = `Rc<dyn Fn(E) -> M::Of<A>>` | Shared environment |
+| `StateTF<S, M>` | `StateT<S, M, A>` = `Rc<dyn Fn(S) -> M::Of<(S, A)>>` | Mutable state |
 
 Each transformer provides standalone helper functions:
 
@@ -77,7 +78,7 @@ use karpal_core::hkt::HKT;
 | Feature | Default | Description |
 |---------|---------|-------------|
 | `std`   | yes     | Enables `VecF` instances and transformer implementations |
-| `alloc` | no      | Same instances via `alloc` (for `no_std`) |
+| `alloc` | no      | Same instances via `alloc` (for `no_std`); all tests and doctests run under it |
 
 ## License
 

@@ -45,13 +45,13 @@ pub use except_t::{
 };
 #[cfg(any(feature = "std", feature = "alloc"))]
 pub use reader_t::{
-    ReaderTF, reader_t_ask, reader_t_chain, reader_t_fmap, reader_t_local, reader_t_pure,
+    ReaderT, ReaderTF, reader_t_ask, reader_t_chain, reader_t_fmap, reader_t_local, reader_t_pure,
     reader_t_reader, reader_t_run,
 };
 #[cfg(any(feature = "std", feature = "alloc"))]
 pub use state_t::{
-    StateTF, state_t_chain, state_t_fmap, state_t_get, state_t_modify, state_t_pure, state_t_put,
-    state_t_run,
+    StateT, StateTF, state_t_chain, state_t_fmap, state_t_get, state_t_modify, state_t_pure,
+    state_t_put, state_t_run,
 };
 #[cfg(any(feature = "std", feature = "alloc"))]
 pub use writer_t::{
