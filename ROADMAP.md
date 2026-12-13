@@ -248,10 +248,10 @@ Newtype markers: `Sum<T>`, `Product<T>`, `Min<T>`, `Max<T>`, `First<T>`,
 | WriterT | Log-accumulating transformer |
 | StateT | Stateful computation transformer |
 | ExceptT | Error-handling transformer |
-| MonadReader | `ask`, `local`, `reader` |
-| MonadWriter | `tell`, `listen`, `pass` |
-| MonadState | `get`, `put`, `modify` |
-| MonadError | `throw_error`, `catch_error` |
+| MonadReader *(planned)* | overloaded `ask`, `local`, `reader` — today these are `reader_t_ask` / `reader_t_local` / `reader_t_reader` on `ReaderTF` only |
+| MonadWriter *(planned)* | overloaded `tell`, `listen`, `pass` — today `writer_t_*` on `WriterTF` only |
+| MonadState *(planned)* | overloaded `get`, `put`, `modify` — today `state_t_*` on `StateTF` only |
+| MonadError *(planned)* | overloaded `throw`, `catch` — today `except_t_throw` / `except_t_catch` on `ExceptTF` only |
 
 ---
 
