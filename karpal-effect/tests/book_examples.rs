@@ -307,232 +307,92 @@ fn tokens(info: &str) -> impl Iterator<Item = &str> {
     info.split([',', ' ', '\t']).filter(|t| !t.is_empty())
 }
 
-/// The active compiler's host target triple, read from `rustc -vV` (`host: …`)
-/// and cached once per process — the exact target string rustdoc matches
-/// `ignore-<cfg>` against.
-fn host_triple() -> &'static str {
-    static HOST: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    HOST.get_or_init(|| {
-        let rustc = std::env::var("RUSTC").unwrap_or_else(|_| "rustc".to_owned());
-        let out = Command::new(&rustc)
-            .arg("-vV")
-            .output()
-            .unwrap_or_else(|e| panic!("spawn {rustc} -vV: {e}"));
-        assert!(out.status.success(), "{rustc} -vV failed");
-        let stdout = String::from_utf8_lossy(&out.stdout);
-        stdout
-            .lines()
-            .find_map(|l| l.strip_prefix("host: ").map(|s| s.trim().to_owned()))
-            .unwrap_or_else(|| panic!("{rustc} -vV had no `host:` line:\n{stdout}"))
-    })
-}
-
-/// Rustdoc's info-string tokens, following `rustdoc::html::markdown::TagIterator`:
-///
-/// - Plain tokens outside `{...}` are `LangToken`s.
-/// - At most one `{...}` attribute block is permitted; inside it, only
-///   `.class` (alphanumeric / `_` / `-`) and `key=val` attributes are valid.
-///   They are `ClassAttribute` / `KeyValueAttribute` — they are NOT
-///   `LangToken`s and therefore never act as `ignore`, `compile_fail`, or
-///   `custom` directives.
-/// - Any other item inside `{...}` (bare words like `rust` or `no_run`, `#id`,
-///   punctuation like `;`), a second `{...}` block, or an unclosed `{` sets
-///   `is_error`, causing rustdoc to treat the fence as non-Rust (`None`).
-fn rustdoc_tokens(info: &str) -> Option<Vec<&str>> {
-    let mut out = Vec::new();
-    let bytes = info.as_bytes();
-    let mut i = 0;
-    let mut seen_brace = false;
-    while i < bytes.len() {
-        while i < bytes.len() && matches!(bytes[i], b' ' | b'\t' | b',') {
-            i += 1;
-        }
-        if i >= bytes.len() {
-            break;
-        }
-        if bytes[i] == b'{' {
-            if seen_brace {
-                return None;
-            }
-            seen_brace = true;
-            i += 1;
-            let start = i;
-            while i < bytes.len() && bytes[i] != b'}' {
-                i += 1;
-            }
-            if i >= bytes.len() {
-                return None;
-            }
-            let inner = &info[start..i];
-            i += 1;
-            for part in inner.split([',', ' ', '\t']).filter(|s| !s.is_empty()) {
-                if let Some(class) = part.strip_prefix('.') {
-                    if class.is_empty()
-                        || !class
-                            .bytes()
-                            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-                    {
-                        return None;
-                    }
-                } else if let Some((k, v)) = part.split_once('=') {
-                    if k.is_empty() || v.is_empty() {
-                        return None;
-                    }
-                } else {
-                    return None;
-                }
-            }
-        } else {
-            let start = i;
-            while i < bytes.len() && !matches!(bytes[i], b' ' | b'\t' | b',' | b'{') {
-                i += 1;
-            }
-            out.push(&info[start..i]);
-        }
-    }
-    Some(out)
-}
-
-/// Whether rustdoc would compile a fence with this info string, following
-/// `rustdoc::html::markdown::LangString::parse` (with unlabelled fences
-/// excluded as not-an-example here):
-///
-/// - `rust` sets `seen_rust_tags = true`.
-/// - `should_panic`, `no_run`, `ignore`, and `ignore-*` set
-///   `seen_rust_tags = !seen_other_tags`.
-/// - `test_harness`, `compile_fail`, and `standalone_crate` set
-///   `seen_rust_tags = !seen_other_tags || seen_rust_tags`.
-/// - `edition*` leaves both flags unchanged.
-/// - `custom` sets `seen_custom_tag = true`.
-/// - Any other token sets `seen_other_tags = true`.
-/// - `ignore-*` overrides `ignore` (`Ignore::Some` vs `Ignore::All`); a
-///   conditional `ignore-<cfg>` is only ignored when `<cfg>` is a substring of
-///   the compiler's actual host target triple (`rustc -vV`).
-fn rustdoc_compiles(info: &str) -> bool {
-    if info.trim().is_empty() {
-        return false;
-    }
-    let Some(ts) = rustdoc_tokens(info) else {
-        return false;
-    };
-    let mut seen_rust_tags = false;
-    let mut seen_other_tags = false;
-    let mut seen_custom_tag = false;
-    let mut ignore_all = false;
-    let mut ignores: Vec<&str> = Vec::new();
-    let mut compile_fail = false;
-
-    for &t in &ts {
-        match t {
-            "should_panic" | "no_run" => {
-                seen_rust_tags = !seen_other_tags;
-            }
-            "ignore" => {
-                ignore_all = true;
-                seen_rust_tags = !seen_other_tags;
-            }
-            x if x.starts_with("ignore-") => {
-                ignores.push(&x["ignore-".len()..]);
-                seen_rust_tags = !seen_other_tags;
-            }
-            "rust" => {
-                seen_rust_tags = true;
-            }
-            "custom" => {
-                seen_custom_tag = true;
-            }
-            "test_harness" | "standalone_crate" => {
-                seen_rust_tags = !seen_other_tags || seen_rust_tags;
-            }
-            "compile_fail" => {
-                compile_fail = true;
-                seen_rust_tags = !seen_other_tags || seen_rust_tags;
-            }
-            x if x.starts_with("edition") => {}
-            _ => {
-                seen_other_tags = true;
-            }
-        }
-    }
-
-    let is_rust = !seen_custom_tag && (!seen_other_tags || seen_rust_tags);
-    if !is_rust || compile_fail {
-        return false;
-    }
-    if !ignores.is_empty() {
-        let host = host_triple();
-        return !ignores.iter().any(|s| host.contains(s));
-    }
-    !ignore_all
-}
-
-/// Whether mdBook **v0.4.40** would offer a fence as a playground. It builds
-/// one class string from the info string — whitespace becomes commas — and
-/// tests it by substring, so `rusty`, `ignored` and `ignore-should_panic` match
-/// too. `runnable` is the book's `output.html.playground.runnable`.
-fn playground_deployed(info: &str, runnable: bool) -> bool {
-    let classes: String = format!(
-        "language-{}",
-        info.chars()
-            .map(|c| if c == ' ' || c == '\t' { ',' } else { c })
-            .filter(|c| !c.is_whitespace())
-            .collect::<String>()
-    );
-    classes.contains("language-rust")
-        && ((!classes.contains("ignore")
-            && !classes.contains("noplayground")
-            && !classes.contains("noplaypen")
-            && runnable)
-            || classes.contains("mdbook-runnable"))
-}
-
-/// Whether mdBook **0.5.3** would offer a fence as a playground: the first
-/// token becomes `language-<first>` and the remaining tokens are classes
-/// as-is; it tests membership of `language-rust` in that set, so a later
-/// `language-rust` token (e.g. `text,language-rust,ignored`) also matches.
-fn playground_current(info: &str, runnable: bool) -> bool {
-    let mut ts = tokens(info);
-    let Some(first) = ts.next() else {
-        return false;
-    };
-    let first_class = format!("language-{first}");
-    let rest: Vec<&str> = ts.collect();
-    let has = |class: &str| first_class == class || rest.contains(&class);
-    has("language-rust")
-        && ((!has("ignore") && !has("noplayground") && !has("noplaypen") && runnable)
-            || has("mdbook-runnable"))
-}
-
-/// Attributes that change how a body is compiled, and that this guard
-/// therefore refuses by name rather than compiling the wrong thing.
-const REFUSED: &[&str] = &[
-    "test_harness",
-    "standalone_crate",
-    "edition2015",
-    "edition2018",
-    "edition2021",
+/// Non-Rust languages that may appear as a single-token info string and are
+/// skipped by all three tools (rustdoc, mdBook v0.4.40, mdBook 0.5.3).
+/// Any extra token (e.g. `text,language-rust,ignored` or `text,rust`) is NOT
+/// skipped — it is refused loudly.
+const NON_RUST_LANGS: &[&str] = &[
+    "text", "toml", "bash", "sh", "shell", "json", "yaml", "markdown", "md", "console", "plain",
+    "diff", "dot", "mermaid",
 ];
 
-/// Whether a fence with this info string must compile here ([the module's
-/// rule](self#what-counts-as-an-example)); `where_` names the chapter in a
-/// refusal.
-fn example(info: &str, runnable: bool, where_: &str) -> bool {
-    let offered = playground_deployed(info, runnable) || playground_current(info, runnable);
-    if !(offered || rustdoc_compiles(info)) {
-        return false;
+/// Rust/mdBook attributes that this guard understands and accepts on a `rust`
+/// fence. Anything outside this allow-list (including pandoc `{...}` brace
+/// syntax, `ignore-*`, `test_harness`, `standalone_crate`, other editions, or
+/// unknown classes) is refused loudly rather than guessed at.
+const ALLOWED_RUST_ATTRS: &[&str] = &[
+    "no_run",
+    "should_panic",
+    "editable",
+    "linenums",
+    "edition2024",
+    "noplaypen",
+    "noplayground",
+    "mdbook-runnable",
+    "ignore",
+    "compile_fail",
+];
+
+/// What this guard does with a fence.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Decision {
+    /// Compile it.
+    Compile,
+    /// Not an example: unlabelled, a plain non-Rust language, or the author's
+    /// explicit opt-out (`rust,ignore` without `mdbook-runnable`, or `rust,compile_fail`).
+    NotAnExample,
+    /// An info string outside the verified allow-list; refused loudly by name.
+    Refuse,
+}
+
+/// Fail-closed classification of a fence info string.
+///
+/// Rather than re-implementing rustdoc's and mdBook's info-string lexers and
+/// error-recovery paths, this guard accepts only a small verified allow-list
+/// where all three tools (rustdoc, mdBook v0.4.40, mdBook 0.5.3) agree:
+/// - empty `""` → `NotAnExample` (unlabelled schematic fence)
+/// - single token in [`NON_RUST_LANGS`] → `NotAnExample`
+/// - `rust` followed only by tokens in [`ALLOWED_RUST_ATTRS`]:
+///   - `compile_fail` → `NotAnExample`
+///   - `ignore` without `mdbook-runnable` → `NotAnExample`
+///   - otherwise → `Compile`
+/// - everything else → `Refuse` (panics loudly naming the chapter and info string).
+fn classify(info: &str) -> Decision {
+    let trimmed = info.trim();
+    if trimmed.is_empty() {
+        return Decision::NotAnExample;
     }
-    if tokens(info).any(|t| t == "compile_fail") {
-        // the author's declaration that the code must not compile
-        return false;
+    // Reject brace/quote syntax immediately — never split `{...}` into tokens.
+    if trimmed.contains(['{', '}', '"', '\'']) {
+        return Decision::Refuse;
     }
-    if let Some(a) = tokens(info).find(|t| REFUSED.contains(t)) {
-        panic!(
-            "{where_}: a Rust fence with `{a}` cannot be compiled by this guard, which compiles a \
-             body inside `fn main` in edition {EDITION}, as mdBook does; remove the attribute or \
-             teach the guard"
-        );
+    let ts: Vec<&str> = tokens(trimmed).collect();
+    if ts.len() == 1 && NON_RUST_LANGS.contains(&ts[0]) {
+        return Decision::NotAnExample;
     }
-    true
+    if ts[0] != "rust" || !ts[1..].iter().all(|t| ALLOWED_RUST_ATTRS.contains(t)) {
+        return Decision::Refuse;
+    }
+    if ts.contains(&"compile_fail") {
+        return Decision::NotAnExample;
+    }
+    if ts.contains(&"ignore") && !ts.contains(&"mdbook-runnable") {
+        return Decision::NotAnExample;
+    }
+    Decision::Compile
+}
+
+/// Whether a fence with this info string must compile here; refuses any
+/// unknown or unsupported info string loudly, naming `where_` and `info`.
+fn example(info: &str, _runnable: bool, where_: &str) -> bool {
+    match classify(info) {
+        Decision::Compile => true,
+        Decision::NotAnExample => false,
+        Decision::Refuse => panic!(
+            "{where_}: fence info string `{info}` is outside this guard's verified allow-list \
+             (use `rust` with standard attributes, a plain non-Rust language, or teach the guard)"
+        ),
+    }
 }
 
 /// The book's `output.html.playground.runnable`, default `true`, from its
@@ -598,7 +458,7 @@ fn disagreement(md: &str, runnable: bool) -> Option<String> {
 // ---------------------------------------------------------------------------------------
 
 /// Of the indented code blocks opening at `lines` in `md`, those whose first
-/// line looks like a runnable fence: what an author wrote meaning an example.
+/// line looks like a runnable or refused fence: what an author wrote meaning an example.
 fn fence_look_alikes(md: &str, lines: &[usize]) -> Vec<usize> {
     lines
         .iter()
@@ -607,7 +467,7 @@ fn fence_look_alikes(md: &str, lines: &[usize]) -> Vec<usize> {
             md.lines().nth(n - 1).is_some_and(|l| {
                 let t = l.trim_start();
                 (t.starts_with("```") || t.starts_with("~~~"))
-                    && rustdoc_compiles(t.trim_start_matches(['`', '~']).trim())
+                    && classify(t.trim_start_matches(['`', '~']).trim()) != Decision::NotAnExample
             })
         })
         .collect()
@@ -676,156 +536,97 @@ fn wrap(body: &str) -> String {
 }
 
 // ---------------------------------------------------------------------------------------
-// The tools' answers, pinned
+// The fail-closed allow-list, pinned
 // ---------------------------------------------------------------------------------------
 
-/// A chapter of thirty fence spellings. For each, whether `mdbook build` under
-/// v0.4.40 and under 0.5.3 wrapped it in a playground (`<pre class="playground">`),
-/// read off the rendered HTML, and what this guard decides. Both books had
-/// default settings; the bodies were inert.
-///
-/// Where the two renderers differ, the difference is in their sources: v0.4.40
-/// tests a class string by substring (`hbs_renderer.rs`, `add_playground_pre`),
-/// 0.5.3 a set of classes (`html/tree.rs`, `update_code_blocks`).
-const ATTRIBUTES: &[(&str, bool, bool, Decision)] = &[
-    ("rust", true, true, Decision::Compile),
-    ("rust,no_run", true, true, Decision::Compile),
-    ("rust,ignore", false, false, Decision::NotAnExample),
-    // mdBook's explicit override of `ignore`
-    ("rust,ignore,mdbook-runnable", true, true, Decision::Compile),
-    ("rust,mdbook-runnable", true, true, Decision::Compile),
-    // no playground, but rustdoc compiles them, and so does this guard
-    ("rust,noplaypen", false, false, Decision::Compile),
-    ("rust,noplayground", false, false, Decision::Compile),
-    ("rust,should_panic", true, true, Decision::Compile),
-    // a playground in both renderers; the author's declaration that it must not compile
-    ("rust,compile_fail", true, true, Decision::NotAnExample),
-    ("Rust", false, false, Decision::NotAnExample),
-    // v0.4.40's substring test; 0.5.3 knows better
-    ("rusty", true, false, Decision::Compile),
-    ("rust, ignore", false, false, Decision::NotAnExample),
-    ("ignore,rust", false, false, Decision::NotAnExample),
-    (" rust", true, true, Decision::Compile),
-    // rustdoc's `ignore` is an exact token too, so it compiles these
-    ("rust,ignore-should_panic", false, true, Decision::Compile),
-    ("rust,editable", true, true, Decision::Compile),
-    ("rust,ignored", false, true, Decision::Compile),
-    ("text", false, false, Decision::NotAnExample),
-    // Rust for rustdoc; nothing a reader can run
-    ("", false, false, Decision::NotAnExample),
-    ("rust,allow_fail", true, true, Decision::Compile),
-    ("rust ,no_run", true, true, Decision::Compile),
-    // this guard compiles a body one way; these change how it is compiled
-    (
-        "rust,test_harness",
-        true,
-        true,
-        Decision::Refuse("test_harness"),
-    ),
-    (
-        "rust,standalone_crate",
-        true,
-        true,
-        Decision::Refuse("standalone_crate"),
-    ),
-    ("rust,edition2024", true, true, Decision::Compile),
-    ("rust,linenums", true, true, Decision::Compile),
-    ("rust,custom-class", true, true, Decision::Compile),
-    (
-        "rust,ignore,mdbook-runnable,editable",
-        true,
-        true,
-        Decision::Compile,
-    ),
-    ("rs", false, false, Decision::NotAnExample),
-    // F29: mdBook 0.5.3 tests membership of `language-rust` in the class set;
-    // v0.4.40 disables playground on substring `ignore`
-    ("text,language-rust,ignored", false, true, Decision::Compile),
-    ("text,language-rust", true, true, Decision::Compile),
-    // F30: rustdoc compiles attribute-only Rust fences and `text,rust`
-    ("no_run", false, false, Decision::Compile),
-    ("should_panic", false, false, Decision::Compile),
-    ("edition2024", false, false, Decision::Compile),
-    ("no_run,rust", false, false, Decision::Compile),
-    ("text,rust", false, false, Decision::Compile),
-    // F33: rustdoc's LangString::parse mixed-token and attribute-only cases
-    ("no_run,text", false, false, Decision::Compile),
-    ("should_panic,text", false, false, Decision::Compile),
-    ("ignore-should_panic", false, false, Decision::Compile),
-    (
-        "ignore,ignore-should_panic",
-        false,
-        false,
-        Decision::Compile,
-    ),
-    ("allow_fail", false, false, Decision::NotAnExample),
-    ("allow_fail,no_run", false, false, Decision::NotAnExample),
-    ("edition2024,foo", false, false, Decision::NotAnExample),
-    // F34: conditional ignore matches the compiler's actual host triple
-    ("ignore-unix", false, false, Decision::Compile),
-    // F35/F36: rustdoc's `{...}` brace/dot syntax — `.class` tokens are
-    // `ClassAttribute`s, not directives, so `{.rust .ignore}` compiles too
-    ("{.rust}", false, false, Decision::Compile),
-    ("{.rust .no_run}", false, false, Decision::Compile),
-    ("{.rust .ignore}", false, false, Decision::Compile),
-    ("{.rust .compile_fail}", false, false, Decision::Compile),
-    ("{.rust .custom}", false, false, Decision::Compile),
-    ("{.rust no_run}", false, false, Decision::NotAnExample),
-    ("{rust}", false, false, Decision::NotAnExample),
+/// Fence info strings and what this guard decides:
+/// - `Compile`: `rust` with verified attributes
+/// - `NotAnExample`: unlabelled `""`, a single plain non-Rust language, or
+///   explicit `rust,ignore` (without `mdbook-runnable`) / `rust,compile_fail`
+/// - `Refuse`: everything outside the allow-list (panics loudly naming the
+///   chapter and info string)
+const ATTRIBUTES: &[(&str, Decision)] = &[
+    ("rust", Decision::Compile),
+    (" rust", Decision::Compile),
+    ("rust,no_run", Decision::Compile),
+    ("rust ,no_run", Decision::Compile),
+    ("rust,should_panic", Decision::Compile),
+    ("rust,editable", Decision::Compile),
+    ("rust,linenums", Decision::Compile),
+    ("rust,edition2024", Decision::Compile),
+    ("rust,noplaypen", Decision::Compile),
+    ("rust,noplayground", Decision::Compile),
+    ("rust,mdbook-runnable", Decision::Compile),
+    ("rust,ignore,mdbook-runnable", Decision::Compile),
+    ("rust,ignore,mdbook-runnable,editable", Decision::Compile),
+    // Author opt-outs and plain non-Rust languages
+    ("rust,ignore", Decision::NotAnExample),
+    ("rust, ignore", Decision::NotAnExample),
+    ("rust,compile_fail", Decision::NotAnExample),
+    ("text", Decision::NotAnExample),
+    ("toml", Decision::NotAnExample),
+    ("bash", Decision::NotAnExample),
+    ("", Decision::NotAnExample),
+    // Everything outside the allow-list is refused loudly — never silently skipped
+    ("Rust", Decision::Refuse),
+    ("rs", Decision::Refuse),
+    ("rusty", Decision::Refuse),
+    ("ignore,rust", Decision::Refuse),
+    ("no_run,rust", Decision::Refuse),
+    ("text,rust", Decision::Refuse),
+    ("text,language-rust", Decision::Refuse),
+    ("text,language-rust,ignored", Decision::Refuse),
+    ("no_run", Decision::Refuse),
+    ("should_panic", Decision::Refuse),
+    ("edition2024", Decision::Refuse),
+    ("no_run,text", Decision::Refuse),
+    ("should_panic,text", Decision::Refuse),
+    ("rust,ignored", Decision::Refuse),
+    ("rust,ignore-should_panic", Decision::Refuse),
+    ("ignore-should_panic", Decision::Refuse),
+    ("ignore,ignore-should_panic", Decision::Refuse),
+    ("ignore-unix", Decision::Refuse),
+    ("rust,allow_fail", Decision::Refuse),
+    ("allow_fail", Decision::Refuse),
+    ("rust,custom-class", Decision::Refuse),
+    ("rust,test_harness", Decision::Refuse),
+    ("rust,standalone_crate", Decision::Refuse),
+    ("rust,edition2021", Decision::Refuse),
+    // Pandoc `{...}` brace syntax and recovery paths (F35–F37) — all refused loudly
+    ("{.rust}", Decision::Refuse),
+    ("{.rust .no_run}", Decision::Refuse),
+    ("{.rust .ignore}", Decision::Refuse),
+    ("{.rust .compile_fail}", Decision::Refuse),
+    ("{.rust .custom}", Decision::Refuse),
+    ("{.rust;}", Decision::Refuse),
+    ("{.rust .no_run}{.ignore}", Decision::Refuse),
+    ("{.rust key=\"hello world\"}", Decision::Refuse),
+    ("{.rust no_run}", Decision::Refuse),
+    ("{rust}", Decision::Refuse),
 ];
-
-/// What this guard does with a fence.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Decision {
-    /// Compile it.
-    Compile,
-    /// Not an example: another language, or the author's opt-out.
-    NotAnExample,
-    /// An example this guard cannot compile faithfully; refused by name.
-    Refuse(&'static str),
-}
 
 #[test]
 fn the_attribute_oracle_pins_both_renderers_and_the_guard() {
-    for (info, deployed, current, decision) in ATTRIBUTES {
-        let (deployed, current) = (*deployed, *current);
-        // the parser yields an info string already trimmed
+    for &(info, decision) in ATTRIBUTES {
         let info = info.trim();
-        assert_eq!(
-            playground_deployed(info, true),
-            deployed,
-            "v0.4.40 playground for {info:?}"
-        );
-        assert_eq!(
-            playground_current(info, true),
-            current,
-            "0.5.3 playground for {info:?}"
-        );
-        // with the book's playground switched off, only the override still offers one
-        assert_eq!(
-            playground_deployed(info, false) || playground_current(info, false),
-            tokens(info).any(|t| t == "mdbook-runnable") && (deployed || current),
-            "playground with runnable = false for {info:?}"
-        );
+        assert_eq!(classify(info), decision, "classify({info:?})");
         match decision {
-            Decision::Refuse(a) => {
+            Decision::Refuse => {
                 let msg = std::panic::catch_unwind(|| example(info, true, "chapter.md"))
-                    .expect_err("a refused attribute must panic");
+                    .expect_err("an info string outside the allow-list must panic");
                 let msg = msg.downcast_ref::<String>().cloned().unwrap_or_default();
-                assert!(msg.contains(a) && msg.contains("chapter.md"), "{msg}");
-                // and nothing to refuse when the fence is not an example at all
-                assert!(!example(&format!("text,{a}"), true, "chapter.md"));
+                assert!(msg.contains(info) && msg.contains("chapter.md"), "{msg}");
             }
-            d => assert_eq!(
-                example(info, true, "chapter.md"),
-                *d == Decision::Compile,
-                "guard: {info:?}"
-            ),
+            Decision::Compile => {
+                assert!(example(info, true, "chapter.md"), "guard: {info:?}");
+                assert!(example(info, false, "chapter.md"), "guard: {info:?}");
+            }
+            Decision::NotAnExample => {
+                assert!(!example(info, true, "chapter.md"), "guard: {info:?}");
+                assert!(!example(info, false, "chapter.md"), "guard: {info:?}");
+            }
         }
     }
-    // a book may switch its playground off; rustdoc still compiles, and so does this
-    assert!(example("rust", false, "c"));
-    assert!(example("rust,noplaypen", false, "c"));
 }
 
 /// A fence in a definition list: a playground under mdBook 0.5.3, which reads
@@ -891,13 +692,15 @@ const ORACLE: &str = concat!(
     "```rust\nlet block_13: () = \"block 13\";\n",
 );
 
-/// The blocks of [`ORACLE`] that are examples for this guard: what `mdbook
-/// test` compiled, and block 11, which the deployed mdBook offers as a
-/// playground by its substring test.
+/// The blocks of [`ORACLE`] that compile under the fail-closed allow-list.
 const ORACLE_EXAMPLES: &[&str] = &[
-    "block_01", "block_02", "block_03", "block_06", "block_07", "block_08", "block_09", "block_11",
-    "block_12", "block_16", "block_13",
+    "block_01", "block_02", "block_03", "block_06", "block_07", "block_08", "block_09", "block_12",
+    "block_16", "block_13",
 ];
+
+/// The blocks of [`ORACLE`] whose info strings are outside the allow-list and
+/// therefore refused loudly (`Rust`, `rusty`, `ignore,rust`).
+const ORACLE_REFUSED: &[&str] = &["block_04", "block_11", "block_15"];
 
 /// Where each fence opens and with what info string: the shape of a chapter's
 /// fences, for comparison.
@@ -922,13 +725,23 @@ fn the_fence_oracle_selects_what_mdbook_compiles() {
     ] {
         let selected: Vec<&str> = fences
             .iter()
-            .filter(|f| example(&f.info, true, "oracle"))
+            .filter(|f| classify(&f.info) == Decision::Compile)
             .map(block_name)
             .collect();
         assert_eq!(
             selected,
             ORACLE_EXAMPLES.to_vec(),
             "{which} parser: the rule on the oracle"
+        );
+        let refused: Vec<&str> = fences
+            .iter()
+            .filter(|f| classify(&f.info) == Decision::Refuse)
+            .map(block_name)
+            .collect();
+        assert_eq!(
+            refused,
+            ORACLE_REFUSED.to_vec(),
+            "{which} parser: refused blocks on the oracle"
         );
     }
     assert_eq!(
