@@ -17,8 +17,8 @@ is listed with its replacement.
 | `#[derive(Verify*)]` on a generic type | **compile error** naming the restriction | Used to emit `<Wrapper as Monoid>::empty()` (E0107). |
 | `#[derive(Verify*)]` tested the strategy's element type / inherent methods | tests the annotated type's **trait** operations (UFCS) | `#[verify(strategy = "0i32..100")]` on `struct Broken(i32)` tested `i32` addition; an inherent `combine` shadowed the trait method. Both passed while the real operation was non-associative. |
 | `karpal-proof-derive` expansions referencing `karpal_core::…` / `karpal_algebra::…` | resolve via `karpal_proof::__private` | Consumers of the re-exported macros needed an undeclared direct dependency on `karpal-core`. |
-| `impl<A, B> Justifies<A, B> for ByNormalization {}`, `… for ByYanking {}` (blanket, `karpal-diagram`) | **removed**; the rules are sealed and the checked functions return `CheckedRewrite` | `Rewrite::<u8, String, _>::witness()` minted a "normalization proof" for any two types with no diagram ever checked. `ByNormalization`/`ByYanking` now carry a private token; only `equivalent_proved` / `prove_yanking` build one, and what they return carries the runtime evidence. |
-| `equivalent_proved(..) -> Option<Rewrite<A, B, ByNormalization>>`, `prove_yanking(arity) -> Rewrite<A, B, ByYanking>` | `Option<CheckedRewrite<(), A, B, ByNormalization>>`, `CheckedRewrite<usize, A, B, ByYanking>` | A `Rewrite` is zero-sized because its justification is a *law*; a check that ran is not a law but a value. `CheckedRewrite` has no `witness()`; its `evidence()` is the check. To compose with law-justified `Rewrite`s, `unsafe fn assume(self) -> Rewrite<_, _, Via>` is the explicit trust step. |
+| `impl<A, B> Justifies<A, B> for ByNormalization {}`, `… for ByYanking {}` (blanket, `karpal-diagram`) | **removed**; `ByNormalization<A, B>` and `ByYanking<A, B>` are sealed proof types with a private evidence field | `Rewrite::<u8, String, _>::witness()` minted a "normalization proof" for any two types with no diagram ever checked. A `Rewrite` is zero-sized because its justification is a *law* that holds for every instantiation; a runtime check is not a law but a value, so these are no longer `Rewrite`s at all. The types live where the check runs, and only `equivalent_proved` / `prove_yanking` construct them — a public constructor in another crate could not be restricted to the checking function. |
+| `equivalent_proved(..) -> Option<Rewrite<A, B, ByNormalization>>`, `prove_yanking(arity) -> Rewrite<A, B, ByYanking>` | `Option<ByNormalization<A, B>>` (evidence: the common normal form), `ByYanking<A, B>` (evidence: the arity checked) | There is no conversion to a `Rewrite`, `unsafe` or otherwise: runtime evidence does not establish a law-justification schema. Both types need the `std` or `alloc` feature, as do the functions. |
 | `HexagonIdentity` documented as a braided-category identity | documented as the **symmetric** hexagon | The two paths stated (`braid ; α⁻¹ ; braid ; α⁻¹` vs `α ; braid`) have the same permutation but different writhe, so they agree exactly when the braiding is involutive. `FnA`'s `Braiding` is `swap`, so the identity holds there; a general braided category needs the alternating-orientation hexagon instead. |
 
 ## Migrating
@@ -63,7 +63,7 @@ unsafe impl Implies<MyProperty> for MyStrongerProperty {}
 
 Inside the workspace, `karpal-diagram`'s and `karpal-higher`'s coherence
 justifications (`PentagonIdentity`, `TriangleIdentity`, `HexagonIdentity`,
-`ByNormalization`, `ByYanking`, `InterchangeIdentity`, …) are now `unsafe
+`InterchangeIdentity`, …) are now `unsafe
 impl`s with a `SAFETY:` comment; they were reviewed as part of this audit.
 
 ### `Positive::reciprocal`

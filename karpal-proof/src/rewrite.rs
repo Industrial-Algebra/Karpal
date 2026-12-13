@@ -72,66 +72,6 @@ impl<Lhs, Rhs, Via> Rewrite<Lhs, Rhs, Via> {
     }
 }
 
-/// A rewrite witnessed by **runtime evidence** rather than by a law.
-///
-/// `Rewrite` is a zero-sized type: its justification is a law `Via:
-/// Justifies<Lhs, Rhs>` that holds for every instantiation, so
-/// [`Rewrite::witness`] needs no value. Some justifications are not laws but
-/// *checks that ran* — a diagram normalization, a prover discharge. Those
-/// cannot be zero-sized: the evidence is a value, and the only way to obtain
-/// the rewrite is to hold it.
-///
-/// `CheckedRewrite<E, Lhs, Rhs, Via>` carries that value. It has no `witness()`
-/// constructor; it is built only by [`CheckedRewrite::new`], which requires
-/// the evidence. Use it with a rule type `E` that is otherwise unnameable
-/// (a private token in the checking module), so that downstream code can
-/// annotate a rewrite's type without being able to mint one.
-///
-/// The rule type `Via` should be unnameable downstream (a sealed token), so
-/// the rewrite can be annotated but never minted without the evidence.
-///
-/// For composition with law-justified [`Rewrite`]s, convert with
-/// [`CheckedRewrite::assume`], which discards the evidence and is therefore
-/// an explicitly `unsafe` trust decision.
-pub struct CheckedRewrite<E, Lhs, Rhs, Via> {
-    evidence: E,
-    _phantom: PhantomData<(Lhs, Rhs, Via)>,
-}
-
-impl<E, Lhs, Rhs, Via> CheckedRewrite<E, Lhs, Rhs, Via> {
-    /// Witness `Lhs == Rhs` from evidence `evidence`.
-    ///
-    /// The caller's contract: `evidence` was produced by checking `Lhs == Rhs`
-    /// (a normalization that matched, a prover that succeeded). This is the
-    /// evidence boundary for runtime-checked rules.
-    pub fn new(evidence: E) -> Self {
-        CheckedRewrite {
-            evidence,
-            _phantom: PhantomData,
-        }
-    }
-
-    /// Discard the evidence and keep only the type-level witness.
-    ///
-    /// # Safety
-    ///
-    /// `E` must be evidence that `Lhs == Rhs`, and `Via` must be a rule that
-    /// justifies it. Prefer keeping the `CheckedRewrite`; converting to
-    /// [`Rewrite`] reuses a law-justified type and is an explicit trust
-    /// decision.
-    pub unsafe fn assume<V2>(self) -> Rewrite<Lhs, Rhs, V2> {
-        let _ = self.evidence;
-        Rewrite {
-            _phantom: PhantomData,
-        }
-    }
-
-    /// The evidence this rewrite was built from.
-    pub fn evidence(&self) -> &E {
-        &self.evidence
-    }
-}
-
 // ---------------------------------------------------------------------------
 // Justification types (all ZSTs)
 // ---------------------------------------------------------------------------

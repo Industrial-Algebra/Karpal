@@ -112,19 +112,24 @@ let _proof: Rewrite<((i32, u8), bool), ((u8, bool), i32), _> =
 
 ## Diagrammatic Rewriting Bridge
 
-Runtime diagram normalization connects to type-level proofs via `ByNormalization` and `ByYanking`:
+Runtime diagram normalization yields proofs of its own, `ByNormalization` and
+`ByYanking`. They are not `Rewrite`s: a `Rewrite` is justified by a *law* and
+is zero-sized, whereas a check that ran is evidence, so these carry it in a
+private field and only the checking function can construct one.
 
 ``` rust
 use karpal_diagram::coherence::{ByNormalization, ByYanking, equivalent_proved, prove_yanking};
-use karpal_proof::rewrite::CheckedRewrite;
 
-// The evidence is the check that ran; a `CheckedRewrite` has no `witness()`.
 let a = Diagram::swap(1, 2).then(Diagram::swap(2, 1));
-let witness: CheckedRewrite<(), (), (), ByNormalization> =
+let witness: ByNormalization<(), ()> =
     equivalent_proved::<(), ()>(&a, &Diagram::identity(3)).unwrap();
+// the evidence is the normal form both diagrams reduced to
+let _: &Diagram = witness.evidence();
 
 // Prove yanking
-let yank_proof: CheckedRewrite<usize, (), (), ByYanking> = prove_yanking::<(), ()>(2);
+let yank_proof: ByYanking<(), ()> = prove_yanking::<(), ()>(2);
+// the evidence is the arity whose two yanking equations were checked
+let _: usize = yank_proof.evidence();
 ```
 
 

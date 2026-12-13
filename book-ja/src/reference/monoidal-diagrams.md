@@ -116,15 +116,14 @@ let _proof: Rewrite<((i32, u8), bool), ((u8, bool), i32), _> =
 
 ``` rust
 use karpal_diagram::coherence::{ByNormalization, ByYanking, equivalent_proved, prove_yanking};
-use karpal_proof::rewrite::CheckedRewrite;
 
 // 正規化で同値性を証明
 let a = Diagram::swap(1, 2).then(Diagram::swap(2, 1));
-let witness: CheckedRewrite<(), (), (), ByNormalization> =
+let witness: ByNormalization<(), ()> =
     equivalent_proved::<(), ()>(&a, &Diagram::identity(3)).unwrap();
 
 // ヤンキングを証明
-let yank_proof: CheckedRewrite<usize, (), (), ByYanking> = prove_yanking::<(), ()>(2);
+let yank_proof: ByYanking<(), ()> = prove_yanking::<(), ()>(2);
 ```
 
 

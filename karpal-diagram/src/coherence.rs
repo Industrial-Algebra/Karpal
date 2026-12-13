@@ -10,14 +10,19 @@
 //! `Justifies` impls declare them true, and the `verify_*` functions
 //! produce type-level `Rewrite` witnesses.
 //!
-//! Runtime-checked rules ([`ByNormalization`], [`ByYanking`]) are different:
-//! their evidence is a check that ran, so they return a [`CheckedRewrite`]
-//! carrying that evidence and have no blanket `Justifies` impl — the
-//! checked function is the only way to mint one.
+//! Runtime-checked proofs ([`ByNormalization`], [`ByYanking`]) are not
+//! `Rewrite`s at all. A `Rewrite` is zero-sized because its justification is a
+//! *law* that holds for every instantiation; a check that ran is evidence, a
+//! value. So those two are proof types holding their evidence in a private
+//! field: the only way to obtain one is the function that ran the check, and
+//! there is no `Justifies` impl, `witness()`, `new()`, `Default` or conversion
+//! by which another crate could mint one.
 
+#[cfg(any(feature = "std", feature = "alloc"))]
+use core::marker::PhantomData;
 use karpal_proof::rewrite::Justifies;
 #[cfg(any(feature = "std", feature = "alloc"))]
-use karpal_proof::rewrite::{CheckedRewrite, Rewrite};
+use karpal_proof::rewrite::Rewrite;
 
 // ---------------------------------------------------------------------------
 // Pentagon identity
@@ -74,7 +79,7 @@ pub fn verify_triangle<A, B>() -> Rewrite<((A, ()), B), (A, B), TriangleIdentity
 /// - **lower** path: `α ; braid`
 ///
 /// This is the **symmetric** hexagon: both paths have permutation `BCA`, but
-/// their braid words have different writhe (6 vs 2 as stated), so they agree
+/// their braid words have different writhe (4 vs 2), so they agree
 /// precisely when the braiding is its own inverse — a symmetric monoidal
 /// category, which is what [`crate::Braiding`] for `FnA` models (`swap`).
 /// The braided hexagon uses component braidings with alternating
@@ -98,60 +103,89 @@ pub fn verify_hexagon<A, B, C>() -> Rewrite<((A, B), C), ((B, C), A), HexagonIde
 // Diagrammatic rewriting bridge
 // ---------------------------------------------------------------------------
 
-/// Justification: diagram equivalence established by runtime normalization.
+/// Proof that two diagrams are equivalent, established by runtime normalization.
 ///
-/// This bridges the runtime `Diagram::equivalent_to` check with the
-/// `karpal-proof` type-level rewrite framework. The rule carries a private
-/// token, so it can be *named* in a type (`CheckedRewrite<_, _, ByNormalization>`)
-/// but not *constructed* outside this module — and the only constructor is
-/// [`equivalent_proved`], which runs the check. A blanket `Justifies<A, B>`
-/// impl would let `Rewrite::witness()` mint a normalization "proof" for any
-/// two types with no diagram ever checked.
-pub struct ByNormalization(Private);
+/// This is the sound form of the diagrammatic rewriting bridge: the runtime
+/// `Diagram::equivalent_to` check yields a value that carries its own
+/// evidence — the normal form both diagrams reduced to — in a private field.
+/// `A` and `B` are phantom markers by which callers tell proof instances apart.
+///
+/// It is deliberately **not** a [`Rewrite`] justified by this type. A `Rewrite`
+/// is zero-sized: its justification is a law, and `Rewrite::witness()` needs
+/// only the rule's *type*. A check is not a law. A blanket `Justifies<A, B>`
+/// here would let anyone mint a normalization "proof" for any two types with
+/// no diagram ever checked, and a safe public constructor in another crate
+/// could not be restricted to the checking function. So the type lives where
+/// the check runs, and [`equivalent_proved`] is its only constructor.
+#[cfg(any(feature = "std", feature = "alloc"))]
+pub struct ByNormalization<A, B> {
+    /// The common normal form: the evidence.
+    normalized: crate::Diagram,
+    _markers: PhantomData<(A, B)>,
+}
 
-/// Proof token: unnameable outside this module, so `ByNormalization` and
-/// `ByYanking` cannot be built by downstream code.
-struct Private;
+#[cfg(any(feature = "std", feature = "alloc"))]
+impl<A, B> ByNormalization<A, B> {
+    /// The normal form both diagrams reduced to — the evidence carried.
+    pub fn evidence(&self) -> &crate::Diagram {
+        &self.normalized
+    }
+}
 
 /// Prove two diagrams are equivalent via normalization.
 ///
-/// Normalizes both diagrams and, if they match, returns a rewrite carrying
-/// the runtime evidence. The type parameters `A` and `B` are phantom markers
-/// that let callers distinguish different proof instances.
-///
-/// Returns `None` when the diagrams differ after normalization. The returned
-/// [`CheckedRewrite`] has no `witness()` constructor: this function is the
+/// Returns `None` when the diagrams have different normal forms; otherwise a
+/// [`ByNormalization`] holding the common normal form. This function is the
 /// only way to obtain one.
 #[cfg(any(feature = "std", feature = "alloc"))]
 pub fn equivalent_proved<A, B>(
     a: &crate::Diagram,
     b: &crate::Diagram,
-) -> Option<CheckedRewrite<(), A, B, ByNormalization>> {
-    a.equivalent_to(b).then(|| CheckedRewrite::new(()))
+) -> Option<ByNormalization<A, B>> {
+    let normalized = a.normalize();
+    (normalized == b.normalize()).then_some(ByNormalization {
+        normalized,
+        _markers: PhantomData,
+    })
 }
 
 // ---------------------------------------------------------------------------
 // Compact-closed / yanking witnesses
 // ---------------------------------------------------------------------------
 
-/// Justification: cup/cap yanking equation verified by normalization.
+/// Proof of the yanking equation for a given arity, established by runtime
+/// normalization.
 ///
-/// The yanking equation `(cup ⊗ id) ; (id ⊗ cap) = id` is a defining
-/// axiom of compact-closed categories. Like [`ByNormalization`], the rule is
-/// sealed: only [`prove_yanking`], which runs the check, can produce it.
-pub struct ByYanking(Private);
+/// The yanking equation `(cup ⊗ id) ; (id ⊗ cap) = id` and its mirror are
+/// defining axioms of compact-closed categories. The evidence — the arity
+/// whose two yanking diagrams were checked — sits in a private field, so
+/// [`prove_yanking`] is the only constructor. See [`ByNormalization`] for why
+/// this is not a [`Rewrite`].
+#[cfg(any(feature = "std", feature = "alloc"))]
+pub struct ByYanking<A, B> {
+    arity: usize,
+    _markers: PhantomData<(A, B)>,
+}
+
+#[cfg(any(feature = "std", feature = "alloc"))]
+impl<A, B> ByYanking<A, B> {
+    /// The arity whose left and right yanking equations were checked.
+    pub fn evidence(&self) -> usize {
+        self.arity
+    }
+}
 
 /// Prove the yanking equation for the given arity.
 ///
 /// Builds both left and right yanking diagrams, verifies they normalize
-/// to identity, and returns a type-level `Rewrite` witness.
+/// to identity, and returns a [`ByYanking`] carrying that arity.
 ///
 /// # Panics
 ///
 /// Panics if the yanking diagram fails to normalize to identity —
 /// this should never happen for a correct monoidal diagram implementation.
 #[cfg(any(feature = "std", feature = "alloc"))]
-pub fn prove_yanking<A, B>(arity: usize) -> CheckedRewrite<usize, A, B, ByYanking> {
+pub fn prove_yanking<A, B>(arity: usize) -> ByYanking<A, B> {
     let left_yank = crate::Diagram::cup(arity)
         .parallel(crate::Diagram::identity(arity))
         .then(crate::Diagram::identity(arity).parallel(crate::Diagram::cap(arity)));
@@ -169,8 +203,11 @@ pub fn prove_yanking<A, B>(arity: usize) -> CheckedRewrite<usize, A, B, ByYankin
         "right yanking equation failed for arity {arity}"
     );
 
-    // The evidence is the arity whose yanking equations were just checked.
-    CheckedRewrite::new(arity)
+    // The evidence is the arity whose two yanking equations were just checked.
+    ByYanking {
+        arity,
+        _markers: PhantomData,
+    }
 }
 
 // ---------------------------------------------------------------------------

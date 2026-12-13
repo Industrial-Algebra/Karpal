@@ -3,7 +3,6 @@
 
 use karpal_diagram::Diagram;
 use karpal_diagram::coherence::{ByNormalization, equivalent_proved};
-use karpal_proof::rewrite::CheckedRewrite;
 
 struct MarkerA;
 struct MarkerB;
@@ -13,12 +12,12 @@ fn equivalent_proved_returns_witness_when_diagrams_normalize_equally() {
     let a = Diagram::swap(1, 2).then(Diagram::swap(2, 1));
     let b = Diagram::identity(3);
 
-    let witness: CheckedRewrite<(), MarkerA, MarkerB, ByNormalization> =
+    let witness: ByNormalization<MarkerA, MarkerB> =
         equivalent_proved::<MarkerA, MarkerB>(&a, &b).expect("should prove equivalence");
 
-    // The witness carries the evidence of the check that produced it, and has
-    // no `witness()` constructor — it exists only because the check ran.
-    assert_eq!(*witness.evidence(), ());
+    // The proof carries the evidence of the check that produced it: the normal
+    // form both diagrams reduced to. It exists only because the check ran.
+    assert_eq!(witness.evidence(), &Diagram::identity(3).normalize());
 }
 
 #[test]
@@ -36,7 +35,7 @@ fn equivalent_proved_handles_yanking_equivalence() {
         .parallel(Diagram::identity(1))
         .then(Diagram::identity(1).parallel(Diagram::cap(1)));
 
-    let witness: CheckedRewrite<(), MarkerA, MarkerB, ByNormalization> =
+    let witness: ByNormalization<MarkerA, MarkerB> =
         equivalent_proved::<MarkerA, MarkerB>(&a, &yanked.normalize())
             .expect("normalized yanking equals identity");
 
@@ -50,7 +49,7 @@ fn equivalent_proved_handles_associativity_equivalence() {
         .then(Diagram::box_("h", 1, 1));
     let b = Diagram::box_("f", 1, 1).then(Diagram::box_("g", 1, 1).then(Diagram::box_("h", 1, 1)));
 
-    let witness: CheckedRewrite<(), MarkerA, MarkerB, ByNormalization> =
+    let witness: ByNormalization<MarkerA, MarkerB> =
         equivalent_proved::<MarkerA, MarkerB>(&a, &b).expect("associativity should normalize");
 
     let _ = witness;
@@ -67,17 +66,15 @@ struct YankRight;
 
 #[test]
 fn prove_yanking_produces_witness_for_arity_1() {
-    let w: CheckedRewrite<usize, YankLeft, YankRight, ByYanking> =
-        prove_yanking::<YankLeft, YankRight>(1);
+    let w: ByYanking<YankLeft, YankRight> = prove_yanking::<YankLeft, YankRight>(1);
     // the evidence is the arity whose yanking equations were checked
-    assert_eq!(*w.evidence(), 1);
+    assert_eq!(w.evidence(), 1);
 }
 
 #[test]
 fn prove_yanking_produces_witness_for_arity_2() {
-    let w: CheckedRewrite<usize, YankLeft, YankRight, ByYanking> =
-        prove_yanking::<YankLeft, YankRight>(2);
-    assert_eq!(*w.evidence(), 2);
+    let w: ByYanking<YankLeft, YankRight> = prove_yanking::<YankLeft, YankRight>(2);
+    assert_eq!(w.evidence(), 2);
 }
 
 #[test]
@@ -95,71 +92,184 @@ fn yanking_diagrams_normalize_to_identity() {
     assert!(right.equivalent_to(&Diagram::identity(1)));
 }
 
-/// The Round 2 hole, as a compile-fail: a blanket `Justifies<A, B>` for the
-/// runtime rules let `Rewrite::witness()` mint a "normalization proof" for
-/// any two types with no diagram checked. The sealed rules must make both of
-/// these fail to compile — asserted against a throwaway crate under
-/// `target/`, so the deliberately-broken source is never a cargo target.
+// ---------------------------------------------------------------------------
+// Soundness of the runtime proofs
+// ---------------------------------------------------------------------------
+
+/// Shared by every consumer below, so that a negative case differs from its
+/// positive controls by exactly one expression.
+const PREAMBLE: &str = "use karpal_diagram::Diagram;\n\
+use karpal_diagram::{ByNormalization, ByYanking, PentagonIdentity, equivalent_proved, prove_yanking};\n\
+use karpal_proof::rewrite::{Justifies, Rewrite};\n\
+struct L;\nstruct R;\n";
+
+/// (name, item appended to the preamble, diagnostics the rejection must name,
+/// whether it must compile). Each negative case is its own crate with ONE
+/// forbidden expression: Round 3 R3-2 showed that bundling several errors in
+/// one source lets the guard pass on the wrong one.
+const CONSUMERS: &[(&str, &str, &[&str], bool)] = &[
+    (
+        "norm_witness",
+        "fn f() { let _: Rewrite<L, R, ByNormalization<L, R>> = Rewrite::witness(); }",
+        &["E0277", "Justifies<L, R>", "ByNormalization<L, R>"],
+        false,
+    ),
+    (
+        "yank_witness",
+        "fn f() { let _: Rewrite<L, R, ByYanking<L, R>> = Rewrite::witness(); }",
+        &["E0277", "Justifies<L, R>", "ByYanking<L, R>"],
+        false,
+    ),
+    (
+        "norm_field",
+        "fn f() { let _ = ByNormalization::<L, R> { normalized: Diagram::identity(0), \
+         _markers: core::marker::PhantomData }; }",
+        &["private", "ByNormalization"],
+        false,
+    ),
+    (
+        "yank_field",
+        "fn f() { let _ = ByYanking::<L, R> { arity: 1, _markers: core::marker::PhantomData }; }",
+        &["private", "ByYanking"],
+        false,
+    ),
+    (
+        "norm_default",
+        "fn f() { let _: ByNormalization<L, R> = Default::default(); }",
+        &["ByNormalization<L, R>", "Default"],
+        false,
+    ),
+    (
+        "yank_default",
+        "fn f() { let _: ByYanking<L, R> = Default::default(); }",
+        &["ByYanking<L, R>", "Default"],
+        false,
+    ),
+    (
+        // Round 3 R3-1: a public safe `new` in another crate cannot be
+        // restricted to the checking function. Pin that none exists.
+        "norm_new",
+        "fn f() { let _: ByNormalization<L, R> = ByNormalization::new(Diagram::identity(0)); }",
+        &["ByNormalization", "new"],
+        false,
+    ),
+    (
+        "yank_new",
+        "fn f() { let _: ByYanking<L, R> = ByYanking::new(1); }",
+        &["ByYanking", "new"],
+        false,
+    ),
+    (
+        "positive_norm",
+        "fn f() -> ByNormalization<L, R> { equivalent_proved::<L, R>(&Diagram::identity(1), \
+         &Diagram::identity(1)).unwrap() }",
+        &[],
+        true,
+    ),
+    (
+        "positive_yank",
+        "fn f() -> ByYanking<L, R> { prove_yanking::<L, R>(1) }",
+        &[],
+        true,
+    ),
+    (
+        // The harness can compile a `witness()` when a rule DOES justify the
+        // endpoints: the E0277 above is the missing impl, not a broken fixture.
+        "positive_law",
+        "fn f() { let _: Rewrite<(((L, R), L), R), (L, (R, (L, R))), PentagonIdentity> = \
+         Rewrite::witness(); }",
+        &[],
+        true,
+    ),
+];
+
+/// Errors that mean the *fixture* is broken (a typo, a missing import), never
+/// that the forbidden expression was rejected for the pinned reason.
+const UNRELATED: &[&str] = &[
+    "cannot find",
+    "unresolved",
+    "E0412",
+    "E0425",
+    "E0426",
+    "E0432",
+    "E0433",
+    "E0463",
+];
+
 #[test]
-fn the_runtime_rules_cannot_be_minted_without_the_check() {
+fn the_runtime_proofs_cannot_be_minted_without_the_check() {
     let crate_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .canonicalize()
         .unwrap();
-    let target = std::env::var_os("CARGO_TARGET_DIR")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| crate_dir.join("..").join("target"));
-    let dir = target
+    let scratch = crate_dir
+        .join("..")
+        .join("target")
         .join("karpal-diagram-compile-fail")
-        .join("unchecked_coherence");
-    std::fs::create_dir_all(dir.join("src")).unwrap();
-    std::fs::write(
-        dir.join("Cargo.toml"),
-        format!(
-            "[package]\nname = \"karpal-diagram-cf\"\nedition = \"2024\"\n\n[workspace]\n\n\
-             [dependencies]\nkarpal-diagram = {{ path = {:?} }}\nkarpal-proof = {{ path = {:?} }}\n",
-            crate_dir,
-            crate_dir.join("..").join("karpal-proof"),
-        ),
-    )
-    .unwrap();
-    std::fs::write(
-        dir.join("src/lib.rs"),
-        r#"
-use karpal_diagram::coherence::{ByNormalization, ByYanking};
-use karpal_proof::rewrite::{Justifies, Rewrite};
+        .join("soundness");
+    let _ = std::fs::remove_dir_all(&scratch);
+    let shared_target = scratch.join("target");
+    let mut verdicts = Vec::new();
 
-struct Private;
+    for (name, item, expected, must_compile) in CONSUMERS {
+        let dir = scratch.join("consumers").join(name);
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(
+            dir.join("Cargo.toml"),
+            format!(
+                "[package]\nname = \"karpal-diagram-{name}\"\nedition = \"2024\"\n\n[workspace]\n\n\
+                 [dependencies]\nkarpal-diagram = {{ path = {:?} }}\nkarpal-proof = {{ path = {:?} }}\n",
+                crate_dir,
+                crate_dir.join("..").join("karpal-proof"),
+            ),
+        )
+        .unwrap();
+        std::fs::write(dir.join("src/lib.rs"), format!("{PREAMBLE}{item}\n")).unwrap();
+        let out = std::process::Command::new(env!("CARGO"))
+            .current_dir(&dir)
+            .env("CARGO_TARGET_DIR", &shared_target)
+            .args(["build", "--offline"])
+            .output()
+            .unwrap_or_else(|e| panic!("spawn cargo build: {e}"));
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let compiled = out.status.success();
+        let problem = if *must_compile {
+            (!compiled).then(|| format!("positive control did not compile:\n{text}"))
+        } else if compiled {
+            Some("FORGED: the forbidden expression compiled".to_string())
+        } else {
+            let missing: Vec<_> = expected
+                .iter()
+                .filter(|frag| !text.contains(**frag))
+                .collect();
+            let unrelated: Vec<_> = UNRELATED
+                .iter()
+                .filter(|code| text.contains(**code))
+                .collect();
+            if !missing.is_empty() {
+                Some(format!("rejected, but not naming {missing:?}:\n{text}"))
+            } else if !unrelated.is_empty() {
+                Some(format!(
+                    "rejected only for an unrelated reason {unrelated:?} (broken fixture):\n{text}"
+                ))
+            } else {
+                None
+            }
+        };
+        verdicts.push((name.to_string(), problem));
+    }
 
-// SAFETY: (never compiles) the sealed rules must not implement Justifies.
-unsafe impl Justifies<u8, String> for ByNormalization {}
-pub fn norm() -> Rewrite<u8, String, ByNormalization> { Rewrite::witness() }
-pub fn yank() -> Rewrite<u8, String, ByYanking> { Rewrite::witness() }
-// nor may the rule tokens themselves be constructed
-pub fn mint() -> (ByNormalization, ByYanking) { (ByNormalization(Private), ByYanking(Private)) }
-"#,
-    )
-    .unwrap();
-    let out = std::process::Command::new(env!("CARGO"))
-        .current_dir(&dir)
-        .args(["build", "--offline"])
-        .output()
-        .expect("spawn cargo build");
-    let text = format!(
-        "{}{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
+    let failed: Vec<_> = verdicts.iter().filter(|(_, v)| v.is_some()).collect();
     assert!(
-        !out.status.success(),
-        "a blanket Justifies for the runtime rules must not compile:\n{text}"
-    );
-    // E0200: a trait impl for a foreign type; E0451: private field.
-    assert!(
-        text.contains("E0200") || text.contains("E0117"),
-        "Justifies impl must be rejected:\n{text}"
-    );
-    assert!(
-        text.contains("E0451") || text.contains("private"),
-        "the token constructor must be rejected:\n{text}"
+        failed.is_empty(),
+        "runtime-proof consumers:\n{}",
+        failed
+            .iter()
+            .map(|(n, v)| format!("--- {n}\n{}", v.as_deref().unwrap_or("")))
+            .collect::<Vec<_>>()
+            .join("\n")
     );
 }

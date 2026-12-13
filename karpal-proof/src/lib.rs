@@ -41,7 +41,7 @@ pub mod __private {
 
 pub use property::*;
 pub use proven::Proven;
-pub use rewrite::{CheckedRewrite, Justifies, Rewrite};
+pub use rewrite::{Justifies, Rewrite};
 
 #[cfg(any(feature = "std", feature = "alloc"))]
 pub use refinement::{NonEmpty, Positive};
