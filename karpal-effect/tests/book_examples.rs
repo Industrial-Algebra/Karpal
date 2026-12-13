@@ -327,15 +327,22 @@ fn host_triple() -> &'static str {
     })
 }
 
-/// Rustdoc's info-string tokens, handling both plain comma/space-separated
-/// tokens and pandoc-style `{...}` attribute blocks (e.g. `{.rust}`,
-/// `{.rust .no_run}`, `{class=foo .rust}`). Key-value attributes (`k=v`)
-/// inside braces are skipped as non-lang tokens; leading `.` on a class token
-/// inside braces is stripped so `.rust` yields `"rust"`.
-fn rustdoc_tokens(info: &str) -> Vec<&str> {
+/// Rustdoc's info-string tokens, following `rustdoc::html::markdown::TagIterator`:
+///
+/// - Plain tokens outside `{...}` are `LangToken`s.
+/// - At most one `{...}` attribute block is permitted; inside it, only
+///   `.class` (alphanumeric / `_` / `-`) and `key=val` attributes are valid.
+///   They are `ClassAttribute` / `KeyValueAttribute` — they are NOT
+///   `LangToken`s and therefore never act as `ignore`, `compile_fail`, or
+///   `custom` directives.
+/// - Any other item inside `{...}` (bare words like `rust` or `no_run`, `#id`,
+///   punctuation like `;`), a second `{...}` block, or an unclosed `{` sets
+///   `is_error`, causing rustdoc to treat the fence as non-Rust (`None`).
+fn rustdoc_tokens(info: &str) -> Option<Vec<&str>> {
     let mut out = Vec::new();
     let bytes = info.as_bytes();
     let mut i = 0;
+    let mut seen_brace = false;
     while i < bytes.len() {
         while i < bytes.len() && matches!(bytes[i], b' ' | b'\t' | b',') {
             i += 1;
@@ -344,20 +351,36 @@ fn rustdoc_tokens(info: &str) -> Vec<&str> {
             break;
         }
         if bytes[i] == b'{' {
+            if seen_brace {
+                return None;
+            }
+            seen_brace = true;
             i += 1;
             let start = i;
             while i < bytes.len() && bytes[i] != b'}' {
                 i += 1;
             }
-            let inner = &info[start..i];
-            if i < bytes.len() && bytes[i] == b'}' {
-                i += 1;
+            if i >= bytes.len() {
+                return None;
             }
+            let inner = &info[start..i];
+            i += 1;
             for part in inner.split([',', ' ', '\t']).filter(|s| !s.is_empty()) {
-                if part.contains('=') {
-                    continue;
+                if let Some(class) = part.strip_prefix('.') {
+                    if class.is_empty()
+                        || !class
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+                    {
+                        return None;
+                    }
+                } else if let Some((k, v)) = part.split_once('=') {
+                    if k.is_empty() || v.is_empty() {
+                        return None;
+                    }
+                } else {
+                    return None;
                 }
-                out.push(part.strip_prefix('.').unwrap_or(part));
             }
         } else {
             let start = i;
@@ -367,7 +390,7 @@ fn rustdoc_tokens(info: &str) -> Vec<&str> {
             out.push(&info[start..i]);
         }
     }
-    out
+    Some(out)
 }
 
 /// Whether rustdoc would compile a fence with this info string, following
@@ -386,10 +409,12 @@ fn rustdoc_tokens(info: &str) -> Vec<&str> {
 ///   conditional `ignore-<cfg>` is only ignored when `<cfg>` is a substring of
 ///   the compiler's actual host target triple (`rustc -vV`).
 fn rustdoc_compiles(info: &str) -> bool {
-    let ts = rustdoc_tokens(info);
-    if ts.is_empty() {
+    if info.trim().is_empty() {
         return false;
     }
+    let Some(ts) = rustdoc_tokens(info) else {
+        return false;
+    };
     let mut seen_rust_tags = false;
     let mut seen_other_tags = false;
     let mut seen_custom_tag = false;
@@ -738,10 +763,15 @@ const ATTRIBUTES: &[(&str, bool, bool, Decision)] = &[
     ("edition2024,foo", false, false, Decision::NotAnExample),
     // F34: conditional ignore matches the compiler's actual host triple
     ("ignore-unix", false, false, Decision::Compile),
-    // F35: rustdoc's pandoc-style `{.rust}` brace/dot syntax
+    // F35/F36: rustdoc's `{...}` brace/dot syntax — `.class` tokens are
+    // `ClassAttribute`s, not directives, so `{.rust .ignore}` compiles too
     ("{.rust}", false, false, Decision::Compile),
     ("{.rust .no_run}", false, false, Decision::Compile),
-    ("{.rust .ignore}", false, false, Decision::NotAnExample),
+    ("{.rust .ignore}", false, false, Decision::Compile),
+    ("{.rust .compile_fail}", false, false, Decision::Compile),
+    ("{.rust .custom}", false, false, Decision::Compile),
+    ("{.rust no_run}", false, false, Decision::NotAnExample),
+    ("{rust}", false, false, Decision::NotAnExample),
 ];
 
 /// What this guard does with a fence.
