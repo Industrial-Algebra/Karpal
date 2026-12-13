@@ -73,74 +73,125 @@ fn check_scratch(name: &str, source: &str) -> (bool, String) {
     )
 }
 
-/// Every nullary algebraic constructor that `Proven<P, T>` implemented at
-/// 0.9.1, as a source line that mints a `Proven<False, _>` with no input
-/// witness. (These are exactly the reviewer's Round 1 `arbitrary_witnesses`.)
-const FORGERIES: &[(&str, &str)] = &[
+/// Shared by every consumer below, negative and positive alike, so that a
+/// negative case differs from the control by exactly its one expression.
+const PREAMBLE: &str = "struct False;\nuse karpal_proof::Proven;\n";
+
+/// Every constructor that would mint a `Proven<False, _>` with no input
+/// witness: the nullary ones `Proven<P, T>` forwarded at 0.9.1 (the reviewer's
+/// Round 1 `arbitrary_witnesses`), the unary ones reached from an *axiom*, and
+/// the two Round 3 reviewer mutations (`Default`, `From`), which are not
+/// implemented and must never be. Each entry is (name, expression, fragments
+/// the rejection must name: the diagnostic, the receiver, the trait).
+const FORGERIES: &[(&str, &str, &[&str])] = &[
     (
         "monoid_empty",
         "let _: Proven<False, i32> = karpal_core::Monoid::empty();",
+        &["E0277", "Proven<False, i32>", "Monoid"],
     ),
     (
         "semiring_zero",
         "let _: Proven<False, i32> = karpal_algebra::Semiring::zero();",
+        &["E0277", "Proven<False, i32>", "Semiring"],
     ),
     (
         "semiring_one",
         "let _: Proven<False, i32> = karpal_algebra::Semiring::one();",
+        &["E0277", "Proven<False, i32>", "Semiring"],
     ),
     (
         "bounded_top",
         "let _: Proven<False, bool> = karpal_algebra::BoundedLattice::top();",
+        &["E0277", "Proven<False, bool>", "BoundedLattice"],
     ),
     (
         "bounded_bottom",
         "let _: Proven<False, bool> = karpal_algebra::BoundedLattice::bottom();",
+        &["E0277", "Proven<False, bool>", "BoundedLattice"],
     ),
     (
-        "group",
-        "let _: Proven<False, i32> = karpal_core::Monoid::empty(); let _ = |p: Proven<False, i32>| <Proven<False, i32> as karpal_algebra::Group>::invert(p);",
+        "group_invert",
+        "let p: Proven<False, i32> = unsafe { Proven::axiom(1) };\nlet _ = <Proven<False, i32> as karpal_algebra::Group>::invert(p);",
+        &["E0277", "Proven<False, i32>", "Group"],
     ),
     (
-        "ring",
-        "let _: Proven<False, i32> = karpal_core::Monoid::empty(); let _ = |p: Proven<False, i32>| <Proven<False, i32> as karpal_algebra::Ring>::negate(p);",
+        "ring_negate",
+        "let p: Proven<False, i32> = unsafe { Proven::axiom(1) };\nlet _ = <Proven<False, i32> as karpal_algebra::Ring>::negate(p);",
+        &["E0277", "Proven<False, i32>", "Ring"],
     ),
     (
-        "field",
-        "let _: Proven<False, f64> = karpal_core::Monoid::empty(); let _ = |p: Proven<False, f64>| <Proven<False, f64> as karpal_algebra::Field>::reciprocal(p);",
+        "field_reciprocal",
+        "let p: Proven<False, f64> = unsafe { Proven::axiom(1.0) };\nlet _ = <Proven<False, f64> as karpal_algebra::Field>::reciprocal(p);",
+        &["E0277", "Proven<False, f64>", "Field"],
     ),
+    (
+        "default",
+        "let _: Proven<False, i32> = core::default::Default::default();",
+        &["E0277", "Proven<False, i32>", "Default"],
+    ),
+    (
+        "from",
+        "let _: Proven<False, i32> = core::convert::From::from(0i32);",
+        &["E0277", "Proven<False, i32>", "From<i32>"],
+    ),
+];
+
+/// Errors that mean the *fixture* is broken — a typo, a missing import, an
+/// undeclared dependency — never that the expression was rejected for the
+/// pinned reason (Round 3 R3-5: `cannot find` was accepted as a rejection).
+const UNRELATED: &[&str] = &[
+    "cannot find",
+    "unresolved",
+    "failed to resolve",
+    "E0412",
+    "E0425",
+    "E0426",
+    "E0432",
+    "E0433",
+    "E0463",
 ];
 
 #[test]
 fn no_nullary_constructor_mints_a_witness() {
-    // Round 1 F1, as a compile-fail: each line below was accepted at 0.9.1.
-    // A `Proven<False, T>` must only ever come from an input witness.
-    for (name, line) in FORGERIES {
-        let (ok, out) = check_scratch(
-            name,
-            &format!("struct False;\nuse karpal_proof::Proven;\nfn forge() {{\n{line}\n}}\n"),
-        );
-        assert!(
-            !ok,
-            "{name}: a nullary constructor minted Proven<False, _>:\n{out}"
-        );
-        assert!(
-            out.contains("E0277") || out.contains("E0599") || out.contains("cannot find"),
-            "{name}: the rejection must be the missing trait impl / method:\n{out}"
-        );
+    // Round 1 F1, as a compile-fail: each expression below was accepted at
+    // 0.9.1. A `Proven<False, T>` must only ever come from an input witness.
+    let mut problems = Vec::new();
+    for (name, expr, expected) in FORGERIES {
+        let (ok, out) = check_scratch(name, &format!("{PREAMBLE}fn forge() {{\n{expr}\n}}\n"));
+        if ok {
+            problems.push(format!(
+                "{name}: FORGED — a constructor minted Proven<False, _>"
+            ));
+            continue;
+        }
+        let missing: Vec<_> = expected.iter().filter(|f| !out.contains(**f)).collect();
+        let unrelated: Vec<_> = UNRELATED.iter().filter(|c| out.contains(**c)).collect();
+        if !missing.is_empty() {
+            problems.push(format!(
+                "{name}: rejected, but not naming {missing:?} (is the fixture intact?):\n{out}"
+            ));
+        } else if !unrelated.is_empty() {
+            problems.push(format!(
+                "{name}: rejected only for an unrelated reason {unrelated:?}:\n{out}"
+            ));
+        }
     }
-    // Positive control: the SAME lines with a genuine witness for `P` do
-    // compile — the binary `Semigroup` impl is what preserves it.
+    // Positive control, from the SAME preamble: the binary `Semigroup` impl is
+    // what preserves an existing witness, and still compiles.
     let (ok, out) = check_scratch(
         "positive_control",
-        r#"
-use karpal_proof::{IsAssociative, Proven};
-pub fn f(a: Proven<IsAssociative, i32>, b: Proven<IsAssociative, i32>) -> Proven<IsAssociative, i32> {
-    <Proven<IsAssociative, i32> as karpal_core::Semigroup>::combine(a, b)
-}
-"#,
+        &format!(
+            "{PREAMBLE}pub fn keep(a: Proven<False, i32>, b: Proven<False, i32>) -> Proven<False, i32> {{\n    <Proven<False, i32> as karpal_core::Semigroup>::combine(a, b)\n}}\n"
+        ),
     );
-    assert!(ok, "binary Semigroup on Proven must still compile:\n{out}");
+    if !ok {
+        problems.push(format!("positive_control did not compile:\n{out}"));
+    }
+    assert!(
+        problems.is_empty(),
+        "nullary / unary / added constructors:\n{}",
+        problems.join("\n")
+    );
 }
 
 #[test]

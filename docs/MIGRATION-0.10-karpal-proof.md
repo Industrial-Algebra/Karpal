@@ -98,9 +98,14 @@ let r: Positive<f64> = p.reciprocal().expect("reciprocal is representable");
 * `alloc`-only and no-default test suites compile and pass (derive tests are
   gated on `derive`; `law_check` tests on `std`/`alloc`).
 * README and book examples compile against the current API.
-* A test compiles every Rust fence of the two `proof-verification` chapters
-  (EN and JA) as a real binary against the current API, so a book example
-  cannot outlive the constructor it calls.
-* `tests/soundness.rs` asserts each removed nullary constructor is a
-  compile error for `Proven<False, _>`, against a scratch crate, and a
-  positive control that the binary `Semigroup` impl still exists.
+* A test compiles every code block `mdbook test` would compile in the two
+  `proof-verification` chapters (EN and JA) — fenced `rust`, unlabelled and
+  indented blocks, wherever CommonMark puts them — as a real binary against
+  the current API, so a book example cannot outlive the constructor it calls.
+  Blocks are found by the Markdown parser mdBook embeds, in both deployed and
+  current versions; a spelling the guard has not verified stops it by name.
+* `tests/soundness.rs` asserts, each in its own scratch crate, that the
+  removed nullary and unary constructors — and `Default`, `From` — are
+  compile errors for `Proven<False, _>`, naming the missing bound, the
+  receiver and the trait; an unresolved-name error is reported as a broken
+  fixture, never accepted as a rejection.

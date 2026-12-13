@@ -673,6 +673,8 @@ dependencies = [
  "karpal-core",
  "karpal-proof-derive",
  "proptest",
+ "pulldown-cmark 0.10.3",
+ "pulldown-cmark 0.13.6",
  "serde_json",
 ]
 
