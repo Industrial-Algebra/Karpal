@@ -13,8 +13,11 @@
 //! writer_t_pass` (all over a lawful `M`, `W: Monoid`):
 //!
 //! * `listen(tell(w)) == fmap(|()| ((), w))(tell(w))`
-//! * `pass(fmap(|()| ((), |w| w))(tell(w))) == pure(())` — identity `pass`
+//! * `pass(fmap(|a| (a, |w| w))(m)) == m` — identity `pass` changes nothing
 //! * `chain(tell(w), |_| tell(w')) == tell(w <> w')`
+//!
+//! (`pass` acts on the log and keeps the value, so the identity transform
+//! returns `m` itself — with `m = tell(w)` that is `tell(w)`, not `pure(())`.)
 
 use core::marker::PhantomData;
 

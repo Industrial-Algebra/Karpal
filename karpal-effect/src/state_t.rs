@@ -12,7 +12,9 @@
 //! Written for `get = state_t_get`, `put = state_t_put`, `modify =
 //! state_t_modify` (all over a lawful `M`):
 //!
-//! * `chain(put(s), |_| get) == pure(s)` and the final state is `s`
+//! * `chain(put(s), |_| get) == chain(put(s), |_| pure(s))` — after `put s`,
+//!   `get` returns `s` (both sides end in state `s`; `pure(s)` alone would
+//!   keep the *incoming* state, so it is not the right-hand side)
 //! * `chain(get, |s| put(s)) == pure(())` — `get` does not modify
 //! * `chain(put(s), |_| put(s')) == put(s')`
 //! * `modify(f) == chain(get, |s| put(f(s)))`
