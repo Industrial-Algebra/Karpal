@@ -134,6 +134,13 @@ const FORGERIES: &[(&str, &str, &[&str])] = &[
         "let _: Proven<False, i32> = core::convert::From::from(0i32);",
         &["E0277", "Proven<False, i32>", "From<i32>"],
     ),
+    (
+        // An inherent safe constructor would be the most natural way to
+        // reintroduce the hole (Round 4 named it as an unpinned future case).
+        "inherent_new",
+        "let _: Proven<False, i32> = Proven::<False, i32>::new(1);",
+        &["E0599", "Proven<False, i32>", "`new`"],
+    ),
 ];
 
 /// Errors that mean the *fixture* is broken — a typo, a missing import, an
