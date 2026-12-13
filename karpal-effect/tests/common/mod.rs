@@ -26,7 +26,8 @@
 //!   the Karpal repository URL (*declared*); its members carry the signature
 //!   ([`SIGNATURE`]: this crate together with the two proc-macro crates —
 //!   *compositional*); or its root holds one of the repository's own files that
-//!   neither guard reads ([`MARKERS`] — *physical*).
+//!   neither guard reads — one of its two mdBook configurations, titled Karpal,
+//!   or its design note ([`BOOKS`], [`DESIGN_NOTE`] — *physical*).
 //!
 //! Each kind has failed on its own in an earlier round: a fork edits the URL
 //! (round 3); writes its members as a glob or with `./` (round 4 — which is why
@@ -56,16 +57,14 @@ const SIGNATURE: &[&str] = &[
     "karpal-verify-derive",
 ];
 
-/// Root-relative files of the Karpal repository that neither guard reads. A
-/// file is a marker if it exists and contains the given text. Generic names are
-/// avoided or content-checked: other Rust repositories have a `book.toml` too,
-/// and a downstream that vendors two Karpal crates into its own mdBook project
-/// must not be mistaken for this repository.
-const MARKERS: &[(&str, &str)] = &[
-    ("book.toml", "title = \"Karpal\""),
-    ("book-ja/book.toml", "title = \"Karpal\""),
-    ("docs/design/structured-emptiness.md", ""),
-];
+/// The mdBook configurations, root-relative, of the repository's two books.
+const BOOKS: &[&str] = &["book.toml", "book-ja/book.toml"];
+
+/// What the two books are titled ([book].title in their configurations).
+const BOOK_TITLE: &str = "Karpal";
+
+/// A design note of the repository, specific by name alone.
+const DESIGN_NOTE: &str = "docs/design/structured-emptiness.md";
 
 /// Whether this crate sits inside the Karpal source checkout.
 #[derive(Debug, PartialEq)]
@@ -97,7 +96,7 @@ impl Checkout {
 /// The decision, from what Cargo reports: `root` is the workspace root, `here`
 /// this crate's directory, `members` the member package names, `repository`
 /// what the root manifest declares (if anything), and `marker` whether the root
-/// holds one of the repository's own files ([`MARKERS`]).
+/// holds one of the repository's own files (see [`has_repository_marker`]).
 pub fn is_karpal(
     root: &Path,
     here: &Path,
@@ -115,15 +114,32 @@ pub fn is_karpal(
     has_signature || declares_karpal || marker
 }
 
-/// Whether `root` holds one of the repository's marker files.
+/// Whether `root` holds one of the repository's marker files: one of its two
+/// books, or its design note.
 ///
 /// A marker is positive evidence only: a file that cannot be read contributes
 /// nothing, and is not an error (no guard reads these files).
 fn has_repository_marker(root: &Path) -> bool {
-    MARKERS.iter().any(|(rel, needle)| {
-        std::fs::read_to_string(root.join(rel))
-            .is_ok_and(|text| needle.is_empty() || text.contains(needle))
-    })
+    BOOKS.iter().any(|book| titles_karpal(root, book)) || root.join(DESIGN_NOTE).is_file()
+}
+
+/// Whether the mdBook configuration at `root/book` has `[book].title` equal to
+/// [`BOOK_TITLE`].
+///
+/// The configuration is read as TOML, never searched as text: a comment quoting
+/// the upstream title does not title the book, and the spelling of the quotes or
+/// of the whitespace around `=` does not matter.
+fn titles_karpal(root: &Path, book: &str) -> bool {
+    std::fs::read_to_string(root.join(book))
+        .ok()
+        .and_then(|text| toml::from_str::<toml::Value>(&text).ok())
+        .is_some_and(|config| {
+            config
+                .get("book")
+                .and_then(|b| b.get("title"))
+                .and_then(toml::Value::as_str)
+                == Some(BOOK_TITLE)
+        })
 }
 
 /// Ask Cargo, then decide with [`is_karpal`].
@@ -326,41 +342,73 @@ mod tests {
     }
 
     /// The markers are files of this repository, not names any Rust project
-    /// might have: the content check is what keeps a downstream's own
-    /// `book.toml` from counting.
+    /// might have — and a title is a value in a configuration, not a line of
+    /// text. A downstream adapting Karpal's mdBook configuration keeps its own
+    /// title; a retained comment quoting the upstream one is not a declaration.
     #[test]
-    fn markers_need_the_repository_s_own_content() {
+    fn a_book_is_karpal_s_when_its_title_is_and_only_then() {
         let tmp =
             std::env::temp_dir().join(format!("karpal-effect-markers-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
         std::fs::create_dir_all(tmp.join("docs/design")).unwrap();
+        let book = tmp.join("book.toml");
         assert!(!has_repository_marker(&tmp), "an empty root has no marker");
 
-        std::fs::write(
-            tmp.join("book.toml"),
+        let not_karpal = [
             "[book]\ntitle = \"Someone Else's Book\"\n",
+            "[book]\ntitle = \"Consumer Manual\"\n\n# Adapted from upstream: title = \"Karpal\"\n",
+            "# title = \"Karpal\"\n[book]\ntitle = \"Consumer Manual\"\n",
+            "[book]\nauthors = [\"title = \\\"Karpal\\\"\"]\n",
+            "[other]\ntitle = \"Karpal\"\n",
+            "[book]\ntitle = 42\n",
+            "[book]\ntitle = \"Karpal\"\ntrailing garbage =\n",
+            "",
+        ];
+        for text in not_karpal {
+            std::fs::write(&book, text).unwrap();
+            assert!(!has_repository_marker(&tmp), "not evidence: {text:?}");
+        }
+
+        let karpal = [
+            "[book]\ntitle = \"Karpal\"\n",
+            "[book]\ntitle = 'Karpal'\n",
+            "[book]\r\ntitle=\"Karpal\"\r\n",
+            "[book]\nauthors = []\nlanguage = \"en\"\ntitle   =   \"Karpal\"   # the title\n",
+            "[output.html]\ndefault-theme = \"light\"\n\n[book]\ntitle = \"Karpal\"\n",
+        ];
+        for text in karpal {
+            std::fs::write(&book, text).unwrap();
+            assert!(
+                has_repository_marker(&tmp),
+                "the book is titled Karpal: {text:?}"
+            );
+        }
+        std::fs::remove_file(&book).unwrap();
+        assert!(!has_repository_marker(&tmp));
+
+        std::fs::create_dir_all(tmp.join("book-ja")).unwrap();
+        std::fs::write(
+            tmp.join("book-ja/book.toml"),
+            "[book]\ntitle = \"Karpal\"\n",
         )
         .unwrap();
         assert!(
-            !has_repository_marker(&tmp),
-            "a generic mdBook config with another title is not evidence"
+            has_repository_marker(&tmp),
+            "the Japanese book alone is evidence"
         );
+        std::fs::remove_dir_all(tmp.join("book-ja")).unwrap();
 
-        std::fs::write(tmp.join("book.toml"), "[book]\ntitle = \"Karpal\"\n").unwrap();
-        assert!(has_repository_marker(&tmp));
-        std::fs::write(
-            tmp.join("book.toml"),
-            "[book]\ntitle = \"Someone Else's Book\"\n",
-        )
-        .unwrap();
-        assert!(!has_repository_marker(&tmp));
-
-        std::fs::write(
-            tmp.join("docs/design/structured-emptiness.md"),
-            "# Structured emptiness\n",
-        )
-        .unwrap();
-        assert!(has_repository_marker(&tmp));
+        std::fs::write(tmp.join(DESIGN_NOTE), "# Structured emptiness\n").unwrap();
+        assert!(
+            has_repository_marker(&tmp),
+            "the design note alone is evidence"
+        );
+        std::fs::remove_file(tmp.join(DESIGN_NOTE)).unwrap();
+        std::fs::create_dir(tmp.join(DESIGN_NOTE)).unwrap();
+        assert!(
+            !has_repository_marker(&tmp),
+            "a directory of that name is not the note"
+        );
         std::fs::remove_dir_all(&tmp).unwrap();
     }
 
