@@ -122,9 +122,11 @@ macro_rules! impl_positive_float {
                     self.value
                 }
 
-                /// Safe reciprocal: always valid for positive values.
-                pub fn reciprocal(self) -> Self {
-                    Positive { value: 1.0 / self.value }
+                /// Fallible reciprocal: returns `None` if `1.0 / self.value`
+                /// overflows to infinity or is not strictly positive (e.g. for
+                /// subnormal floats like `f64::from_bits(1)`).
+                pub fn reciprocal(self) -> Option<Self> {
+                    Self::try_new(1.0 / self.value)
                 }
             }
         )*
@@ -181,6 +183,8 @@ impl_positive_unsigned!(u8, u16, u32, u64, u128);
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(all(not(feature = "std"), feature = "alloc"))]
+    use alloc::vec;
 
     #[test]
     fn non_empty_try_new() {
@@ -250,14 +254,22 @@ mod tests {
         let p = Positive::<f64>::try_new(4.0).unwrap();
         assert_eq!(p.get(), 4.0);
 
-        let r = p.reciprocal();
+        let r = p.reciprocal().unwrap();
         assert!((r.get() - 0.25).abs() < 1e-10);
     }
 
     #[test]
     fn positive_f32() {
         let p = Positive::<f32>::try_new(2.0).unwrap();
-        assert!((p.reciprocal().get() - 0.5).abs() < 1e-6);
+        assert!((p.reciprocal().unwrap().get() - 0.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn positive_subnormal_reciprocal_returns_none() {
+        let tiny_f64 = Positive::<f64>::try_new(f64::from_bits(1)).unwrap();
+        assert!(tiny_f64.reciprocal().is_none());
+        let tiny_f32 = Positive::<f32>::try_new(f32::from_bits(1)).unwrap();
+        assert!(tiny_f32.reciprocal().is_none());
     }
 
     #[test]
