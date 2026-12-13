@@ -9,12 +9,20 @@
 //! (`IdentityF`, `OptionF`, `ResultF<i32>`, `VecF`), every transformer, and
 //! stacks two and three deep.
 //!
-//! The design: a [`MonadSpec`] says how to build, in some monad `M`, an
-//! *effectful computation* from a seed and an *effectful continuation* from a
-//! seed. [`check_monad_laws`] then runs the functor and monad laws through the
-//! `St` traits on both sides independently and compares. Each transformer is
-//! itself an `M` in this framework, so one body covers base monads, single
+//! The design: a [`Spec`] says how to build, in some monad `M`, an *effectful
+//! computation* from a seed and an *effectful continuation* from a seed.
+//! [`check_monad_laws`] then runs the functor and monad laws through the `St`
+//! traits on both sides independently and compares. Each transformer is itself
+//! an `M` in this framework, so one body covers base monads, single
 //! transformers, and stacks.
+//!
+//! `ReaderTF` and `StateTF` have no `ApplicativeSt` (so no trait `pure`); a
+//! [`Spec`] therefore carries its own `pure`. For them the laws are run per
+//! environment / per initial state, with that point generated *independently*
+//! of the law's value: ReaderT pointwise (its `chain` is pointwise in the
+//! environment, so observing at a fixed environment commutes with the laws),
+//! StateT at the transformer level (its `chain` threads the output state, so
+//! it does not — see [`check_state_laws_at`]).
 
 use std::fmt::Debug;
 use std::rc::Rc;
@@ -25,7 +33,7 @@ use karpal_effect::{
     except_t_catch, except_t_chain, except_t_pure, except_t_throw, reader_t_ask, reader_t_chain,
     reader_t_fmap, reader_t_local, reader_t_pure, reader_t_reader, state_t_chain, state_t_fmap,
     state_t_get, state_t_modify, state_t_pure, state_t_put, state_t_run, writer_t_chain,
-    writer_t_fmap, writer_t_listen, writer_t_pass, writer_t_tell,
+    writer_t_fmap, writer_t_listen, writer_t_pass, writer_t_pure, writer_t_tell,
 };
 use proptest::prelude::*;
 
@@ -60,35 +68,59 @@ fn fmap_g(k: i16) -> impl Fn(i32) -> i32 + Clone + 'static {
 /// Both fields are seed-indexed so that the two sides of every law are built
 /// from independent values; `cont` returns an `Rc` so each closure can own
 /// its own copy.
-struct Spec<M: ChainSt + ApplicativeSt + 'static> {
+struct Spec<A: 'static, M: ChainSt + 'static> {
     name: &'static str,
+    /// `pure` for this monad. `ReaderTF`/`StateTF` have no `ApplicativeSt`
+    /// (a reusable `pure` needs `A: Clone`), so `pure` is supplied as a
+    /// function rather than taken from a trait.
+    pure: PureFn<A, M>,
     /// A computation that depends on the seed and may fail / branch.
-    mk: Box<dyn Fn(i16) -> M::Of<i32>>,
+    mk: MkFn<A, M>,
     /// A continuation family; `cont(seed)(v)` may fail / branch on `v`.
-    cont: ContFamily<M>,
+    cont: ContFamily<A, M>,
+    /// Two endomaps of `A`, keyed by seed, for the functor-composition law.
+    /// Both must act non-trivially on every component of `A`.
+    endo_a: EndoFamily<A>,
+    endo_b: EndoFamily<A>,
 }
 
-/// A seed-indexed family of effectful continuations `i32 -> M::Of<i32>`.
-type ContFamily<M> = Box<dyn Fn(i16) -> Rc<dyn Fn(i32) -> <M as HKT>::Of<i32>>>;
+type PureFn<A, M> = Rc<dyn Fn(A) -> <M as HKT>::Of<A>>;
+type MkFn<A, M> = Rc<dyn Fn(i16) -> <M as HKT>::Of<A>>;
+type ContFamily<A, M> = Rc<dyn Fn(i16) -> Rc<dyn Fn(A) -> <M as HKT>::Of<A>>>;
+/// A seed-indexed family of endomaps of `A`.
+type EndoFamily<A> = Rc<dyn Fn(i16) -> Rc<dyn Fn(A) -> A>>;
+
+/// `Spec` over the plain integer element type.
+type IntSpec<M> = Spec<i32, M>;
+
+/// `endo_a`/`endo_b` for integer specs: the data-dependent maps above.
+fn int_endos() -> (EndoFamily<i32>, EndoFamily<i32>) {
+    (
+        Rc::new(|s| Rc::new(fmap_f(s))),
+        Rc::new(|s| Rc::new(fmap_g(s))),
+    )
+}
 
 /// Functor identity & composition; monad left identity, right identity,
 /// associativity — all over `mk`/`cont`.
-fn check_monad_laws<M>(sp: &Spec<M>, x: i32, s1: i16, s2: i16, s3: i16)
+fn check_monad_laws<A, M>(sp: &Spec<A, M>, x: A, s1: i16, s2: i16, s3: i16)
 where
-    M: ChainSt + ApplicativeSt + 'static,
-    M::Of<i32>: PartialEq + Debug,
+    A: Clone + 'static,
+    M: ChainSt + 'static,
+    M::Of<A>: PartialEq + Debug,
 {
+    let pure = sp.pure.clone();
     // `m` is rebuilt from its seed on each use: M::Of<i32> is not Clone in
     // general, and rebuilding keeps the two sides of each equation independent.
     let m = || (sp.mk)(s1);
-    let f: Rc<dyn Fn(i32) -> M::Of<i32>> = (sp.cont)(s2);
-    let g: Rc<dyn Fn(i32) -> M::Of<i32>> = (sp.cont)(s3);
+    let f: Rc<dyn Fn(A) -> M::Of<A>> = (sp.cont)(s2);
+    let g: Rc<dyn Fn(A) -> M::Of<A>> = (sp.cont)(s3);
 
     // Functor identity: fmap(id, m) == m
     assert_eq!(M::fmap_st(m(), |a| a), m(), "{}: functor identity", sp.name);
 
     // Functor composition: fmap(g . f, m) == fmap(g, fmap(f, m))
-    let (ff, gg) = (Rc::new(fmap_f(s1)), Rc::new(fmap_g(s2)));
+    let (ff, gg) = ((sp.endo_a)(s1), (sp.endo_b)(s2));
     let (ff1, gg1) = (ff.clone(), gg.clone());
     assert_eq!(
         M::fmap_st(m(), move |a| gg1(ff1(a))),
@@ -100,7 +132,7 @@ where
     // Left identity: chain(pure(x), f) == f(x)
     let f1 = f.clone();
     assert_eq!(
-        M::chain_st(M::pure_st(x), move |a| f1(a)),
+        M::chain_st(pure(x.clone()), move |a| f1(a)),
         f(x),
         "{}: left identity",
         sp.name
@@ -108,7 +140,7 @@ where
 
     // Right identity: chain(m, pure) == m  (eta-expanded: the law names `pure` as a function)
     #[allow(clippy::redundant_closure)]
-    let right = M::chain_st(m(), |a| M::pure_st(a));
+    let right = M::chain_st(m(), move |a| pure(a));
     assert_eq!(right, m(), "{}: right identity", sp.name);
 
     // Associativity: chain(chain(m, f), g) == chain(m, |a| chain(f(a), g))
@@ -125,17 +157,21 @@ where
 // Specs for the base monads (through the St blanket bridge)
 // ---------------------------------------------------------------------------
 
-fn option_spec() -> Spec<OptionF> {
-    Spec {
+fn option_spec() -> IntSpec<OptionF> {
+    let (endo_a, endo_b) = int_endos();
+    IntSpec {
         name: "OptionF",
-        mk: Box::new(|s| {
+        endo_a,
+        endo_b,
+        pure: Rc::new(OptionF::pure_st),
+        mk: Rc::new(|s| {
             if s.rem_euclid(3) == 0 {
                 None
             } else {
                 Some(seed(s))
             }
         }),
-        cont: Box::new(|s| {
+        cont: Rc::new(|s| {
             Rc::new(move |v| {
                 if v.rem_euclid(5) == 0 {
                     None
@@ -147,17 +183,21 @@ fn option_spec() -> Spec<OptionF> {
     }
 }
 
-fn result_spec() -> Spec<ResultF<i32>> {
-    Spec {
+fn result_spec() -> IntSpec<ResultF<i32>> {
+    let (endo_a, endo_b) = int_endos();
+    IntSpec {
         name: "ResultF<i32>",
-        mk: Box::new(|s| {
+        endo_a,
+        endo_b,
+        pure: Rc::new(ResultF::pure_st),
+        mk: Rc::new(|s| {
             if s.rem_euclid(3) == 0 {
                 Err(seed(s))
             } else {
                 Ok(seed(s))
             }
         }),
-        cont: Box::new(|s| {
+        cont: Rc::new(|s| {
             Rc::new(move |v| {
                 if v.rem_euclid(5) == 0 {
                     Err(v)
@@ -169,15 +209,19 @@ fn result_spec() -> Spec<ResultF<i32>> {
     }
 }
 
-fn vec_spec() -> Spec<VecF> {
-    Spec {
+fn vec_spec() -> IntSpec<VecF> {
+    let (endo_a, endo_b) = int_endos();
+    IntSpec {
         name: "VecF",
-        mk: Box::new(|s| match s.rem_euclid(3) {
+        endo_a,
+        endo_b,
+        pure: Rc::new(VecF::pure_st),
+        mk: Rc::new(|s| match s.rem_euclid(3) {
             0 => vec![],
             1 => vec![seed(s)],
             _ => vec![seed(s), -seed(s)],
         }),
-        cont: Box::new(|s| {
+        cont: Rc::new(|s| {
             Rc::new(move |v| match v.rem_euclid(4) {
                 0 => vec![],
                 1 => vec![fmap_f(s)(v)],
@@ -187,11 +231,15 @@ fn vec_spec() -> Spec<VecF> {
     }
 }
 
-fn identity_spec() -> Spec<IdentityF> {
-    Spec {
+fn identity_spec() -> IntSpec<IdentityF> {
+    let (endo_a, endo_b) = int_endos();
+    IntSpec {
         name: "IdentityF",
-        mk: Box::new(seed),
-        cont: Box::new(|s| Rc::new(fmap_f(s))),
+        pure: Rc::new(|a| a),
+        mk: Rc::new(seed),
+        endo_a,
+        endo_b,
+        cont: Rc::new(|s| Rc::new(fmap_f(s))),
     }
 }
 
@@ -200,9 +248,15 @@ fn identity_spec() -> Spec<IdentityF> {
 // ---------------------------------------------------------------------------
 
 /// ExceptT over `M`: the inner monad supplies its own effects (via `inner`),
-/// lifted through [`MonadTrans`]; ExceptT adds a `throw` for 1/3 of seeds and
-/// for 1/5 of continuation inputs — so failure can originate in either layer.
-fn except_spec<E: 'static + Clone, M>(inner: Spec<M>, err: E) -> Spec<ExceptTF<E, M>>
+/// lifted through [`MonadTrans`]; ExceptT adds a `throw` of its own.
+///
+/// The outer throw predicates are deliberately **disjoint** from the inner
+/// specs' failure predicates (`s % 3 == 0`, `v % 5 == 0`): ExceptT throws on
+/// `s % 3 == 1` / `v % 5 == 2`. Otherwise an inner failure could never be
+/// observed — the outer layer would always throw first — and the stack laws
+/// would be checked only on the success path. `except_reaches_every_class`
+/// pins this.
+fn except_spec<E: 'static + Clone, M>(inner: IntSpec<M>, err: E) -> IntSpec<ExceptTF<E, M>>
 where
     M: ChainSt + ApplicativeSt + 'static,
     M::Of<i32>: Clone + PartialEq + Debug,
@@ -212,21 +266,25 @@ where
     let inner_c = inner.clone();
     let err = Rc::new(err);
     let err_c = err.clone();
-    Spec {
+    let (endo_a, endo_b) = int_endos();
+    IntSpec {
         name: "ExceptTF",
-        mk: Box::new(move |s| {
-            if s.rem_euclid(3) == 0 {
+        pure: Rc::new(|a| except_t_pure::<E, M, i32>(a)),
+        endo_a,
+        endo_b,
+        mk: Rc::new(move |s| {
+            if s.rem_euclid(3) == 1 {
                 except_t_throw::<E, M, i32>((*err).clone())
             } else {
                 // lift the inner computation: ExceptT's own effects sit on top of M's
                 <ExceptTF<E, M> as MonadTrans<M>>::lift((inner.mk)(s))
             }
         }),
-        cont: Box::new(move |s| {
+        cont: Rc::new(move |s| {
             let inner = inner_c.clone();
             let err = err_c.clone();
             Rc::new(move |v| {
-                if v.rem_euclid(5) == 0 {
+                if v.rem_euclid(5) == 2 {
                     except_t_throw::<E, M, i32>((*err).clone())
                 } else {
                     let c = (inner.cont)(s)(v);
@@ -239,22 +297,28 @@ where
 }
 
 /// WriterT over `M` with `String` logs (non-commutative monoid).
-fn writer_spec<M: ChainSt + ApplicativeSt + 'static>(inner: Spec<M>) -> Spec<WriterTF<String, M>>
+fn writer_spec<M: ChainSt + ApplicativeSt + 'static>(
+    inner: IntSpec<M>,
+) -> IntSpec<WriterTF<String, M>>
 where
     M::Of<(i32, String)>: PartialEq + Debug,
     M::Of<i32>: PartialEq + Debug,
 {
     let inner = Rc::new(inner);
     let inner_c = inner.clone();
-    Spec {
+    let (endo_a, endo_b) = int_endos();
+    IntSpec {
         name: "WriterTF<String>",
-        mk: Box::new(move |s| {
+        pure: Rc::new(|a| writer_t_pure::<String, M, i32>(a)),
+        endo_a,
+        endo_b,
+        mk: Rc::new(move |s| {
             // an effectful inner computation, re-tagged with a log
             let tag = if s.rem_euclid(2) == 0 { "L" } else { "R" }.to_string();
             let m = (inner.mk)(s);
             M::fmap_st(m, move |v| (v, tag.clone()))
         }),
-        cont: Box::new(move |s| {
+        cont: Rc::new(move |s| {
             let inner = inner_c.clone();
             Rc::new(move |v| {
                 let tag = if v.rem_euclid(2) == 0 { "a" } else { "b" }.to_string();
@@ -496,12 +560,21 @@ proptest! {
 
     #[test]
     fn writer_pass_identity(v in -50i32..50, w in "[a-c]{1,5}") {
-        // pass (fmap (\a -> (a, id)) m) == m   — identity transformation
+        // PUBLISHED: pass (fmap (\a -> (a, id)) m) == m   — identity transformation
         let m: Option<(i32, String)> = Some((v, w.clone()));
         let tagged = writer_t_fmap::<String, OptionF, _, _>(m.clone(), |a| {
             (a, Box::new(|x: String| x) as Box<dyn Fn(String) -> String>)
         });
         assert_eq!(writer_t_pass::<String, OptionF, i32>(tagged), m);
+        // …which for m = tell(w) is tell(w) — NOT pure(()) (whose log is empty).
+        // (The module law was briefly mis-stated that way; this pins the fix.)
+        prop_assert!(!w.is_empty());
+        let told: ((), String) = writer_t_tell::<String, IdentityF>(w);
+        let tagged_told = writer_t_fmap::<String, IdentityF, _, _>(told.clone(), |a| {
+            (a, Box::new(|x: String| x) as Box<dyn Fn(String) -> String>)
+        });
+        assert_eq!(writer_t_pass::<String, IdentityF, ()>(tagged_told), told);
+        assert_ne!(told, ((), String::new()));
     }
 
     #[test]
@@ -722,9 +795,19 @@ proptest! {
         // get >>= (\s -> put s) == pure ()   — and the state is unchanged
         let re_put = state_t_chain::<i32, IdentityF, _, _>(state_t_get::<i32, IdentityF>(), |s| state_t_put::<i32, IdentityF>(s));
         assert_eq!(re_put(s0), (s0, ()));
-        // put s >> get == get-returns-s   — the final state is s and the value is s
-        let put_get = state_t_chain::<i32, IdentityF, (), i32>(state_t_put::<i32, IdentityF>(s1), |_| state_t_get::<i32, IdentityF>());
-        assert_eq!(put_get(s0), (s1, s1));
+        // PUBLISHED: put s >> get == put s >> pure s  (both sides end in state s).
+        // `pure s` alone keeps the *incoming* state — the earlier, wrong form of
+        // this law — so the test pins the correct RHS and refutes the wrong one.
+        // the incoming state is derived to differ from the replacement
+        let incoming = if s0 == s1 { s1.wrapping_add(1) } else { s0 };
+        let lhs = state_t_chain::<i32, IdentityF, (), i32>(state_t_put::<i32, IdentityF>(s1), |_| state_t_get::<i32, IdentityF>());
+        let rhs = state_t_chain::<i32, IdentityF, (), i32>(state_t_put::<i32, IdentityF>(s1), move |_| state_t_pure::<i32, IdentityF, _>(s1));
+        assert_eq!(lhs(incoming), (s1, s1));
+        assert_eq!(rhs(incoming), (s1, s1));
+        // the wrong RHS is observably different
+        let wrong = state_t_pure::<i32, IdentityF, _>(s1);
+        assert_eq!(wrong(incoming), (incoming, s1));
+        assert_ne!(lhs(incoming), wrong(incoming));
         // put s >> put s' == put s'
         let put_put = state_t_chain::<i32, IdentityF, (), ()>(state_t_put::<i32, IdentityF>(s1), move |_| state_t_put::<i32, IdentityF>(s2));
         assert_eq!(put_put(s0), (s2, ()));
@@ -752,5 +835,328 @@ proptest! {
         });
         assert_eq!(prog(s0), None);
         assert_eq!(calls.get(), 0);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Reachability: the effect classes a Spec claims to exercise are really produced
+// ---------------------------------------------------------------------------
+
+/// Over the full seed range, count what each `Spec::mk` produces. Returns
+/// (inner_failure, outer_error, success). A stack whose outer layer always
+/// fails before the inner one can would show `inner_failure == 0` — that is
+/// exactly the masking F16 describes, and this test refuses it.
+#[test]
+fn except_reaches_every_class() {
+    // ExceptT over OptionF: the outer error is `Some(Err(_))`; an inner `None`
+    // stays `None` (ExceptT's `lift` only maps `Ok` over inner values).
+    let sp = except_spec::<i32, OptionF>(option_spec(), 7);
+    let (mut inner_fail, mut outer_err, mut ok) = (0usize, 0usize, 0usize);
+    for s in -60i16..60 {
+        match (sp.mk)(s) {
+            None => inner_fail += 1,
+            Some(Err(_)) => outer_err += 1,
+            Some(Ok(_)) => ok += 1,
+        }
+    }
+    assert!(
+        inner_fail > 0,
+        "inner None never reached under ExceptT (F16 regression)"
+    );
+    assert!(outer_err > 0, "outer throw never reached");
+    assert!(ok > 0, "success never reached");
+
+    // ExceptT over ResultF<i32>: Of<A> = Result<Result<A, i32>, i32>. The INNER
+    // Result's error sits outside (Err(_)); ExceptT's throw is Ok(Err(7)).
+    let sp = except_spec::<i32, ResultF<i32>>(result_spec(), 7);
+    let (mut inner_fail, mut outer_err, mut ok) = (0usize, 0usize, 0usize);
+    for s in -60i16..60 {
+        match (sp.mk)(s) {
+            Err(_) => inner_fail += 1,
+            Ok(Err(_)) => outer_err += 1,
+            Ok(Ok(_)) => ok += 1,
+        }
+    }
+    assert!(
+        inner_fail > 0,
+        "inner Err never reached under ExceptT over Result (F16 regression)"
+    );
+    assert!(outer_err > 0, "outer throw never reached (Result)");
+    assert!(ok > 0, "success never reached (Result)");
+
+    // The two stacks must also see inner None and outer Err.
+    let sp = except_spec::<i32, WriterTF<String, OptionF>>(writer_spec(option_spec()), 7);
+    let (mut inner_fail, mut outer_err, mut ok) = (0usize, 0usize, 0usize);
+    for s in -60i16..60 {
+        // WriterT::lift tags each Except value with its log: Option<(Result, String)>
+        match (sp.mk)(s) {
+            None => inner_fail += 1,
+            Some((Err(_), _)) => outer_err += 1,
+            Some((Ok(_), _)) => ok += 1,
+        }
+    }
+    assert!(
+        inner_fail > 0 && outer_err > 0 && ok > 0,
+        "ExceptT-over-WriterT: {inner_fail}/{outer_err}/{ok}"
+    );
+    let sp = writer_spec(except_spec::<i32, OptionF>(option_spec(), 7));
+    let (mut inner_fail, mut outer_err, mut ok) = (0usize, 0usize, 0usize);
+    for s in -60i16..60 {
+        // here Except is the INNER monad, so its Result wraps Writer's (A, W)
+        match (sp.mk)(s) {
+            None => inner_fail += 1,
+            Some(Err(_)) => outer_err += 1,
+            Some(Ok(_)) => ok += 1,
+        }
+    }
+    assert!(
+        inner_fail > 0 && outer_err > 0 && ok > 0,
+        "WriterT-over-ExceptT: {inner_fail}/{outer_err}/{ok}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// ReaderT / StateT through the generic runner: every inner monad, all five laws.
+// They have no `ApplicativeSt`, so their `Spec` supplies the standalone `pure`.
+// The observation environment / initial state is a *separate* generated value
+// from the law's `x`, so left identity is checked off the diagonal too.
+// ---------------------------------------------------------------------------
+
+/// ReaderT over `M`: computations read the environment (they depend on it), and
+/// the inner monad supplies its own effects through `inner`, lifted.
+fn reader_spec<M>(inner: IntSpec<M>) -> IntSpec<ReaderTF<i32, M>>
+where
+    M: ChainSt + ApplicativeSt + 'static,
+    M::Of<i32>: Clone + PartialEq + Debug,
+{
+    let inner = Rc::new(inner);
+    let inner_c = inner.clone();
+    let (endo_a, endo_b) = int_endos();
+    IntSpec {
+        name: "ReaderTF<i32>",
+        pure: Rc::new(|a| reader_t_pure::<i32, M, _>(a)),
+        endo_a,
+        endo_b,
+        mk: Rc::new(move |s| {
+            let inner = inner.clone();
+            // the value depends on BOTH the seed and the environment
+            Rc::new(move |e: i32| {
+                let base = (inner.mk)(s);
+                let f = fmap_f(s);
+                M::fmap_st(base, move |v| f(v).wrapping_add(e))
+            })
+        }),
+        cont: Rc::new(move |s| {
+            let inner = inner_c.clone();
+            Rc::new(move |v: i32| {
+                let inner = inner.clone();
+                Rc::new(move |e: i32| {
+                    let c = (inner.cont)(s)(v);
+                    M::fmap_st(c, move |w| w.wrapping_sub(e))
+                }) as ReaderT<i32, M, i32>
+            })
+        }),
+    }
+}
+
+/// StateT over `M`: computations read AND write the state, and the inner monad
+/// supplies its own effects through `inner`, lifted. The element is the *value*
+/// `A`; observing at an initial state yields `M::Of<(state, A)>`, so every law
+/// compares final states as well as values.
+fn state_spec<M>(inner: IntSpec<M>) -> IntSpec<StateTF<i32, M>>
+where
+    M: ChainSt + ApplicativeSt + 'static,
+    M::Of<(i32, i32)>: PartialEq + Debug,
+    M::Of<i32>: Clone + PartialEq + Debug,
+{
+    let inner = Rc::new(inner);
+    let inner_c = inner.clone();
+    let (endo_a, endo_b) = int_endos();
+    IntSpec {
+        name: "StateTF<i32>",
+        pure: Rc::new(|a| state_t_pure::<i32, M, _>(a)),
+        endo_a,
+        endo_b,
+        mk: Rc::new(move |s| {
+            let inner = inner.clone();
+            Rc::new(move |st: i32| {
+                let base = (inner.mk)(s);
+                M::fmap_st(base, move |v| {
+                    (st.wrapping_add(seed(s)), v.wrapping_sub(st))
+                })
+            })
+        }),
+        cont: Rc::new(move |s| {
+            let inner = inner_c.clone();
+            Rc::new(move |v: i32| {
+                let inner = inner.clone();
+                Rc::new(move |st: i32| {
+                    let c = (inner.cont)(s)(v);
+                    M::fmap_st(c, move |w| (st.wrapping_mul(seed(s).wrapping_add(2)), w))
+                }) as StateT<i32, M, i32>
+            })
+        }),
+    }
+}
+
+/// Observe a ReaderT spec at environment `at`: every computation becomes an
+/// `M` computation, and the five laws run on `M`.
+///
+/// This observation is sound for ReaderT specifically: its `chain` is pointwise
+/// in the environment — `chain(f, g)(e) = chain(f(e), |a| g(a)(e))` — so running
+/// the law on `M` at a fixed `at` is the same computation as running it on the
+/// transformer and observing afterwards. (StateT's `chain` threads state
+/// instead, which is why [`check_state_laws_at`] does not use this route.)
+/// `at` is generated independently of the law's `x`.
+fn check_reader_laws_at<M>(
+    sp: &IntSpec<ReaderTF<i32, M>>,
+    x: i32,
+    at: i32,
+    s1: i16,
+    s2: i16,
+    s3: i16,
+) where
+    M: ChainSt + 'static,
+    M::Of<i32>: PartialEq + Debug,
+{
+    let observed = IntSpec::<M> {
+        name: sp.name,
+        pure: {
+            let pure = sp.pure.clone();
+            Rc::new(move |a| pure(a)(at))
+        },
+        endo_a: sp.endo_a.clone(),
+        endo_b: sp.endo_b.clone(),
+        mk: Rc::new({
+            let mk = sp.mk.clone();
+            move |s| mk(s)(at)
+        }),
+        cont: Rc::new({
+            let cont = sp.cont.clone();
+            move |s| {
+                let c = cont(s);
+                Rc::new(move |v| c(v)(at))
+            }
+        }),
+    };
+    check_monad_laws(&observed, x, s1, s2, s3);
+}
+
+/// Run the five laws on a StateT spec **at the transformer level**.
+///
+/// This cannot go through [`check_monad_laws`] on an observed `M`-spec: StateT's
+/// `chain` threads the first action's *output state* into the continuation, and
+/// an observation at a fixed `at` followed by `M::chain_st` would re-run every
+/// continuation at `at` instead — a different operation (it fails right
+/// identity on the state component, by exactly that argument). So each law is
+/// built with `state_t_chain`/`state_t_fmap` and the standalone `pure`, then
+/// run at `at`. `at` is generated independently of the law's `x`.
+fn check_state_laws_at<M>(sp: &IntSpec<StateTF<i32, M>>, x: i32, at: i32, s1: i16, s2: i16, s3: i16)
+where
+    M: ChainSt + 'static,
+    M::Of<(i32, i32)>: PartialEq + Debug,
+{
+    let pure = sp.pure.clone();
+    let m = || (sp.mk)(s1);
+    let f: Rc<dyn Fn(i32) -> StateT<i32, M, i32>> = (sp.cont)(s2);
+    let g: Rc<dyn Fn(i32) -> StateT<i32, M, i32>> = (sp.cont)(s3);
+
+    // Functor identity & composition (fmap carries the state through unchanged)
+    assert_eq!(
+        state_t_fmap::<i32, M, _, _>(m(), |a| a)(at),
+        m()(at),
+        "{}: functor identity",
+        sp.name
+    );
+    let (ff, gg) = ((sp.endo_a)(s1), (sp.endo_b)(s2));
+    let (ff1, gg1) = (ff.clone(), gg.clone());
+    assert_eq!(
+        state_t_fmap::<i32, M, _, _>(m(), move |a| gg1(ff1(a)))(at),
+        state_t_fmap::<i32, M, _, _>(
+            state_t_fmap::<i32, M, _, _>(m(), move |a| ff(a)),
+            move |a| gg(a)
+        )(at),
+        "{}: functor composition",
+        sp.name
+    );
+    // Left identity: chain(pure(x), f) == f(x)   — at incoming state `at`
+    let f1 = f.clone();
+    assert_eq!(
+        state_t_chain::<i32, M, _, _>(pure(x), move |a| f1(a))(at),
+        f(x)(at),
+        "{}: left identity",
+        sp.name
+    );
+    // Right identity: chain(m, pure) == m
+    #[allow(clippy::redundant_closure)]
+    let right = state_t_chain::<i32, M, _, _>(m(), {
+        let pure = pure.clone();
+        move |a| pure(a)
+    });
+    assert_eq!(right(at), m()(at), "{}: right identity", sp.name);
+    // Associativity — state threading must agree under both parenthesizations
+    let (f2, f3, g2) = (f.clone(), f.clone(), g.clone());
+    let lhs = state_t_chain::<i32, M, _, _>(
+        state_t_chain::<i32, M, _, _>(m(), move |a| f2(a)),
+        move |b| g2(b),
+    );
+    let rhs = state_t_chain::<i32, M, _, _>(m(), move |a| {
+        let g3 = g.clone();
+        state_t_chain::<i32, M, _, _>(f3(a), move |b| g3(b))
+    });
+    assert_eq!(lhs(at), rhs(at), "{}: associativity", sp.name);
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(256))]
+
+    #[test]
+    fn reader_over_option(x in -100i32..100, at in -100i32..100, s1 in -20i16..20, s2 in -20i16..20, s3 in -20i16..20) {
+        let sp = reader_spec(option_spec());
+        check_reader_laws_at(&sp, x, at, s1, s2, s3);
+    }
+    #[test]
+    fn reader_over_result(x in -100i32..100, at in -100i32..100, s1 in -20i16..20, s2 in -20i16..20, s3 in -20i16..20) {
+        let sp = reader_spec(result_spec());
+        check_reader_laws_at(&sp, x, at, s1, s2, s3);
+    }
+    #[test]
+    fn reader_over_vec(x in -50i32..50, at in -50i32..50, s1 in -8i16..8, s2 in -8i16..8, s3 in -8i16..8) {
+        let sp = reader_spec(vec_spec());
+        check_reader_laws_at(&sp, x, at, s1, s2, s3);
+    }
+    #[test]
+    fn reader_over_identity(x in -100i32..100, at in -100i32..100, s1 in -20i16..20, s2 in -20i16..20, s3 in -20i16..20) {
+        let sp = reader_spec(identity_spec());
+        check_reader_laws_at(&sp, x, at, s1, s2, s3);
+    }
+    /// three layers: Reader over Except over Option
+    #[test]
+    fn reader_over_except(x in -50i32..50, at in -50i32..50, s1 in -8i16..8, s2 in -8i16..8, s3 in -8i16..8) {
+        let sp = reader_spec(except_spec::<i32, OptionF>(option_spec(), 7));
+        check_reader_laws_at(&sp, x, at, s1, s2, s3);
+    }
+
+    #[test]
+    fn state_over_option(x in -50i32..50, at in -50i32..50, s1 in -8i16..8, s2 in -8i16..8, s3 in -8i16..8) {
+        let sp = state_spec(option_spec());
+        check_state_laws_at(&sp, x, at, s1, s2, s3);
+    }
+    #[test]
+    fn state_over_result(x in -50i32..50, at in -50i32..50, s1 in -8i16..8, s2 in -8i16..8, s3 in -8i16..8) {
+        let sp = state_spec(result_spec());
+        check_state_laws_at(&sp, x, at, s1, s2, s3);
+    }
+    /// all five laws over branching Vec (the earlier property checked only associativity)
+    #[test]
+    fn state_over_vec(x in -30i32..30, at in -30i32..30, s1 in -8i16..8, s2 in -8i16..8, s3 in -8i16..8) {
+        let sp = state_spec(vec_spec());
+        check_state_laws_at(&sp, x, at, s1, s2, s3);
+    }
+    /// three layers: State over Writer over Option
+    #[test]
+    fn state_over_writer(x in -30i32..30, at in -30i32..30, s1 in -8i16..8, s2 in -8i16..8, s3 in -8i16..8) {
+        let sp = state_spec(writer_spec(option_spec()));
+        check_state_laws_at(&sp, x, at, s1, s2, s3);
     }
 }
