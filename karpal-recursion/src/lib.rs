@@ -3,13 +3,16 @@
 
 //! Recursion schemes for the Industrial Algebra ecosystem.
 //!
-//! Provides fixed-point types ([`Fix`], [`Mu`], [`Nu`]) and the standard
-//! family of recursion schemes: [`cata`], [`ana`], [`hylo`], [`para`],
-//! [`apo`], [`histo`], [`futu`], [`zygo`], and [`chrono`].
+//! Provides fixed-point types (`Fix`, `Mu`, `Nu`) and the standard
+//! family of recursion schemes: `cata`, `ana`, `hylo`, `para`,
+//! `apo`, `histo`, `futu`, `zygo`, and `chrono` (available when the
+//! `std` or `alloc` feature is enabled).
 //!
 //! # Example
 //!
 //! ```
+//! # #[cfg(any(feature = "std", feature = "alloc"))]
+//! # {
 //! use karpal_core::hkt::OptionF;
 //! use karpal_recursion::{ana, cata};
 //!
@@ -20,6 +23,7 @@
 //!     Some(n) => n + 1,
 //! }, five);
 //! assert_eq!(count, 5);
+//! # }
 //! ```
 
 #![cfg_attr(not(feature = "std"), no_std)]

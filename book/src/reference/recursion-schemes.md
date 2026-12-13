@@ -132,6 +132,8 @@ pub fn cata<F: HKT + Functor, A>(
     alg: impl Fn(F::Of<A>) -> A,
     fix: Fix<F>,
 ) -> A
+where
+    F::Of<Fix<F>>: Clone,
 ```
 
 #### Example: Sum Natural Numbers
@@ -213,11 +215,24 @@ pub fn para<F: HKT + Functor, A>(
     alg: impl Fn(F::Of<(Fix<F>, A)>) -> A,
     fix: Fix<F>,
 ) -> A
+where
+    F::Of<Fix<F>>: Clone,
 ```
 
 #### Example: Factorial
 
 ``` rust
+fn nat(n: u32) -> Fix<OptionF> {
+    ana(|s: u32| if s == 0 { None } else { Some(s - 1) }, n)
+}
+
+fn count(f: &Fix<OptionF>) -> u32 {
+    match f.unfix_ref() {
+        None => 0,
+        Some(pred) => 1 + count(pred),
+    }
+}
+
 let factorial = para::<OptionF, u64>(
     |layer| match layer {
         None => 1,           // 0! = 1
@@ -267,11 +282,17 @@ pub fn histo<F: HKT + Functor, A>(
     alg: impl Fn(&F::Of<Cofree<F, A>>) -> A,
     fix: Fix<F>,
 ) -> A
+where
+    F::Of<Fix<F>>: Clone,
 ```
 
 #### Example: Fibonacci
 
 ``` rust
+fn nat(n: u32) -> Fix<OptionF> {
+    ana(|s: u32| if s == 0 { None } else { Some(s - 1) }, n)
+}
+
 let fib = histo::<OptionF, u64>(
     |layer| match layer {
         None => 0,                      // fib(0) = 0
@@ -325,7 +346,9 @@ pub fn zygo<F: HKT + Functor, A, B>(
     alg: impl Fn(F::Of<(B, A)>) -> A,
     fix: Fix<F>,
 ) -> A
-where F::Of<(B, A)>: Clone
+where
+    F::Of<Fix<F>>: Clone,
+    F::Of<(B, A)>: Clone,
 ```
 
 #### Key Idea

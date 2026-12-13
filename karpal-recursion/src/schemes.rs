@@ -292,7 +292,7 @@ fn free_to_cofree<F: HKT + Functor, A, B>(
 mod tests {
     use super::*;
     #[cfg(all(not(feature = "std"), feature = "alloc"))]
-    use alloc::{boxed::Box, format, string::String, string::ToString, vec, vec::Vec};
+    use alloc::{boxed::Box, format, string::String, string::ToString};
     use karpal_core::hkt::OptionF;
 
     // === Test helpers: Natural numbers as Fix<OptionF> ===
