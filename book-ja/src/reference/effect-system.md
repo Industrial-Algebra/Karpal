@@ -1,6 +1,6 @@
 # エフェクトシステムとモナド変換子
 
-`karpal-effect` クレートはモナド変換子 — 任意の内側のモナドの上にエフェクト (エラー、状態、環境、ログ) を積み重ねるための合成可能な構成要素 — を提供します。また、Rust の `Box<dyn Fn>` が必要とする `'static` 境界を持つ関手階層のバリアントである `FunctorSt`、`ApplicativeSt`、`ChainSt` を導入します。
+`karpal-effect` クレートはモナド変換子 — 任意の内側のモナドの上にエフェクト (エラー、状態、環境、ログ) を積み重ねるための合成可能な構成要素 — を提供します。また、`Rc<dyn Fn …>` というクロージャ表現が必要とする `'static` 境界を持つ関手階層のバリアントである `FunctorSt`、`ApplicativeSt`、`ChainSt` を導入します。
 
 ## 概要
 
@@ -8,14 +8,14 @@
 |------------------|-----------------------------------|-----------------------------------------------------------|
 | `ExceptTF<E, M>` | `M::Of<Result<A, E>>`             | エラー処理 — `Err` で短 circuits                  |
 | `WriterTF<W, M>` | `M::Of<(A, W)>`                   | ログ蓄積 — `W` は `Monoid` でなければならない                 |
-| `ReaderTF<E, M>` | `Box<dyn Fn(E) -> M::Of<A>>`      | 共有環境 — すべての計算が同じ `E` を読む |
-| `StateTF<S, M>`  | `Box<dyn Fn(S) -> M::Of<(S, A)>>` | 可変状態 — 状態は計算を通じて受け渡される    |
+| `ReaderTF<E, M>` | `ReaderT<E, M, A>` = `Rc<dyn Fn(E) -> M::Of<A>>` | 共有環境 — すべての計算が同じ `E` を読む |
+| `StateTF<S, M>`  | `StateT<S, M, A>` = `Rc<dyn Fn(S) -> M::Of<(S, A)>>` | 可変状態 — 状態は計算を通じて受け渡される |
 
 四つの変換子すべてが `HKT`、`FunctorSt`、`ChainSt`、`MonadTrans` を実装します。`ExceptTF` と `WriterTF` は加えて `ApplicativeSt` を実装します。
 
 ## 静的型クラス
 
-`karpal-core` の標準 `Functor` / `Applicative` / `Chain` トレイトは型パラメータに `'static` 境界を持ちません。内部で `Box<dyn Fn>` を使うモナド変換子はこれらの境界を必要とするため、`karpal-effect` は `St` 接尾辞を持つ並行トレイトを導入します。
+`karpal-core` の標準 `Functor` / `Applicative` / `Chain` トレイトは型パラメータに `'static` 境界を持ちません。値が `Rc<dyn Fn …>` であるモナド変換子はこれらの境界を必要とするため（トレイトオブジェクトの既定のライフタイム境界は `'static` です）、`karpal-effect` は `St` 接尾辞を持つ並行トレイトを導入します。
 
 
 ### FunctorSt / ApplicativeSt / ChainSt
@@ -54,7 +54,7 @@ pub trait ChainSt: FunctorSt {
 | `IdentityF`  | あり         | あり             | あり       |
 | `VecF`       | あり         | あり             | あり       |
 
-これらの実装は自明です — `OptionF` の場合、`fmap_st` は単なる `fa.map(f)` です。`'static` 境界は `Box<dyn Fn>` が必要とするものに一致するため、boxed クロージャで動作する基本型は自動的にそれを満たします。
+これらの実装は自明です — `OptionF` の場合、`fmap_st` は単なる `fa.map(f)` です。`'static` 境界は `dyn Fn` トレイトオブジェクトが必要とするものに一致するため、クロージャ表現で動作する基本型は自動的にそれを満たします。
 
 
 ### MonadTrans
@@ -121,11 +121,11 @@ assert_eq!(lifted(99), Some((99, 42)));
 
 ### ReaderTF\<E, M\>
 
-共有環境を追加します。表現は `Box<dyn Fn(E) -> M::Of<A>>` で、環境 `E` を受け取り計算を生成する関数です。`ask` で環境を取得し、`local` で環境を局所的に変更します。すべての計算が同じ `E` を読みます。
+共有環境を追加します。表現は `ReaderT<E, M, A>`（`Rc<dyn Fn(E) -> M::Of<A>>`）で、環境 `E` を受け取り計算を生成する関数です。`ask` で環境を取得し、`local` で環境を局所的に変更します。すべての計算が同じ `E` を読みます。
 
 ### StateTF\<S, M\>
 
-可変状態を追加します。表現は `Box<dyn Fn(S) -> M::Of<(S, A)>>` で、状態 `S` を受け取り新しい状態と値を生成します。`get`/`put`/`modify` で状態を操作します。状態は計算の連鎖を通じて明示的に受け渡されます。
+可変状態を追加します。表現は `StateT<S, M, A>`（`Rc<dyn Fn(S) -> M::Of<(S, A)>>`）で、状態 `S` を受け取り新しい状態と値を生成します。`get`/`put`/`modify` で状態を操作します。状態は計算の連鎖を通じて明示的に受け渡されます。
 
 
 Karpal は Apache-2.0 + CLA でライセンスされています。[GitHub で見る](https://github.com/Industrial-Algebra/Karpal)。

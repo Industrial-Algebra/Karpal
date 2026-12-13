@@ -1,6 +1,8 @@
 // Copyright (C) 2026 Industrial Algebra
 // SPDX-License-Identifier: Apache-2.0
 
+//! The [`MonadTrans`] class.
+
 use karpal_core::hkt::HKT;
 
 /// Monad transformer: lifts an inner monadic computation into the transformer stack.

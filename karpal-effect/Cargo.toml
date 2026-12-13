@@ -20,3 +20,11 @@ alloc = ["karpal-core/alloc"]
 
 [dev-dependencies]
 proptest.workspace = true
+toml.workspace = true
+serde_json = "1"
+# The book guard parses Markdown with the parser mdBook embeds: 0.13 is what the
+# mdBook 0.5.3 *library* renders with, and `pulldown_cmark_0_10` is what mdBook
+# v0.4.40 -- the release `netlify.toml` actually deploys -- embeds. The guard
+# selects with the deployed one and asserts both select the same fences.
+pulldown-cmark.workspace = true
+pulldown_cmark_0_10 = { package = "pulldown-cmark", version = "0.10" }
