@@ -12,17 +12,15 @@
 //! The design: a [`Spec`] says how to build, in some monad `M`, an *effectful
 //! computation* from a seed and an *effectful continuation* from a seed.
 //! [`check_monad_laws`] then runs the functor and monad laws through the `St`
-//! traits on both sides independently and compares. Each transformer is itself
-//! an `M` in this framework, so one body covers base monads, single
-//! transformers, and stacks.
+//! traits on both sides independently and compares. Every transformer is
+//! described the same way, so one body covers base monads, `ExceptT`/`WriterT`
+//! and stacks over them.
 //!
 //! `ReaderTF` and `StateTF` have no `ApplicativeSt` (so no trait `pure`); a
-//! [`Spec`] therefore carries its own `pure`. For them the laws are run per
-//! environment / per initial state, with that point generated *independently*
-//! of the law's value: ReaderT pointwise (its `chain` is pointwise in the
-//! environment, so observing at a fixed environment commutes with the laws),
-//! StateT at the transformer level (its `chain` threads the output state, so
-//! it does not — see [`check_state_laws_at`]).
+//! [`Spec`] therefore carries its own `pure`. For them the five laws are built
+//! with the transformer's own operations — free functions and `St` trait methods
+//! alike — and only then run at an environment / initial state generated
+//! *independently* of the law's value (see [`check_transformer_laws`]).
 
 use std::fmt::Debug;
 use std::rc::Rc;
@@ -999,15 +997,141 @@ where
     }
 }
 
-/// Observe a ReaderT spec at environment `at`: every computation becomes an
-/// `M` computation, and the five laws run on `M`.
+/// The two operations a transformer-level law check is built from.
 ///
-/// This observation is sound for ReaderT specifically: its `chain` is pointwise
-/// in the environment — `chain(f, g)(e) = chain(f(e), |a| g(a)(e))` — so running
-/// the law on `M` at a fixed `at` is the same computation as running it on the
-/// transformer and observing afterwards. (StateT's `chain` threads state
-/// instead, which is why [`check_state_laws_at`] does not use this route.)
-/// `at` is generated independently of the law's `x`.
+/// The continuations are `Rc<dyn Fn …>` (the carrier of ReaderT/StateT); `Rc`
+/// does not implement `Fn`, so each adapter below wraps one in a closure
+/// before handing it to an `impl Fn` parameter — the wrapping is required,
+/// not a stylistic choice.
+///
+/// A transformer exposes each operation twice — as a free function
+/// (`reader_t_chain`) and as its `St` trait method (`ReaderTF::chain_st`), the
+/// latter delegating to the former. Both are public, and the trait methods are
+/// what generic code (stacks, the blanket bridge) calls, so the laws are run
+/// through each path separately rather than through one on the assumption that
+/// the other agrees.
+struct Ops<T: HKT> {
+    fmap: FmapOp<T>,
+    chain: ChainOp<T>,
+}
+
+/// `fmap` at the element type `i32`, taking its map as a shared closure.
+type FmapOp<T> = fn(<T as HKT>::Of<i32>, Rc<dyn Fn(i32) -> i32>) -> <T as HKT>::Of<i32>;
+/// `chain` at the element type `i32`, taking its continuation as a shared
+/// closure (the transformers' carrier).
+type ChainOp<T> =
+    fn(<T as HKT>::Of<i32>, Rc<dyn Fn(i32) -> <T as HKT>::Of<i32>>) -> <T as HKT>::Of<i32>;
+
+/// The `St` trait methods of `T` itself.
+fn trait_ops<T: ChainSt + 'static>() -> Ops<T> {
+    Ops {
+        fmap: |fa, f| T::fmap_st::<i32, i32>(fa, move |a| f(a)),
+        chain: |fa, k| T::chain_st::<i32, i32>(fa, move |a| k(a)),
+    }
+}
+
+/// The ReaderT free functions.
+fn reader_free_ops<M: ChainSt + 'static>() -> Ops<ReaderTF<i32, M>> {
+    Ops {
+        fmap: |fa, f| reader_t_fmap::<i32, M, i32, i32>(fa, move |a| f(a)),
+        chain: |fa, k| reader_t_chain::<i32, M, i32, i32>(fa, move |a| k(a)),
+    }
+}
+
+/// The StateT free functions.
+fn state_free_ops<M: ChainSt + 'static>() -> Ops<StateTF<i32, M>> {
+    Ops {
+        fmap: |fa, f| state_t_fmap::<i32, M, i32, i32>(fa, move |a| f(a)),
+        chain: |fa, k| state_t_chain::<i32, M, i32, i32>(fa, move |a| k(a)),
+    }
+}
+
+/// Run the five laws on a transformer spec **at the transformer level**, then
+/// observe.
+///
+/// Every equation is built with `ops` — the transformer's own `fmap` and
+/// `chain`, and the spec's standalone `pure` — and only the two *complete*
+/// computations are passed to `observe`. Nothing is observed first and
+/// chained afterwards on the inner monad. An earlier draft of the Reader
+/// matrix did the latter, on the argument that Reader's `chain` is pointwise
+/// in the environment (true) — but it then never called `reader_t_chain` or
+/// `reader_t_fmap`, and all five properties stayed green with both replaced
+/// by `panic!`. A law check has to invoke the implementation under test.
+///
+/// For StateT the point is not merely methodological: its `chain` threads the
+/// first action's *output state* into the continuation, so observing at a
+/// fixed initial state and then chaining on the inner monad is a different
+/// operation (it fails right identity on the state component, by exactly
+/// that argument).
+///
+/// `pure(x)`, `m` and the continuations are rebuilt from their seeds on each
+/// side, so the two sides never share a value.
+fn check_transformer_laws<T, O>(
+    sp: &IntSpec<T>,
+    ops: &Ops<T>,
+    x: i32,
+    s1: i16,
+    s2: i16,
+    s3: i16,
+    observe: impl Fn(&T::Of<i32>) -> O,
+) where
+    T: ChainSt + 'static,
+    O: PartialEq + Debug,
+{
+    let (fmap, chain) = (ops.fmap, ops.chain);
+    let pure = sp.pure.clone();
+    let m = || (sp.mk)(s1);
+    let f: Rc<dyn Fn(i32) -> T::Of<i32>> = (sp.cont)(s2);
+    let g: Rc<dyn Fn(i32) -> T::Of<i32>> = (sp.cont)(s3);
+
+    // Functor identity: fmap(id, m) == m
+    assert_eq!(
+        observe(&fmap(m(), Rc::new(|a| a))),
+        observe(&m()),
+        "{}: functor identity",
+        sp.name
+    );
+
+    // Functor composition: fmap(g . f, m) == fmap(g, fmap(f, m))
+    let (ff, gg) = ((sp.endo_a)(s1), (sp.endo_b)(s2));
+    let (ff1, gg1) = (ff.clone(), gg.clone());
+    let composed: Rc<dyn Fn(i32) -> i32> = Rc::new(move |a| gg1(ff1(a)));
+    assert_eq!(
+        observe(&fmap(m(), composed)),
+        observe(&fmap(fmap(m(), ff), gg)),
+        "{}: functor composition",
+        sp.name
+    );
+
+    // Left identity: chain(pure(x), f) == f(x)
+    assert_eq!(
+        observe(&chain(pure(x), f.clone())),
+        observe(&f(x)),
+        "{}: left identity",
+        sp.name
+    );
+
+    // Right identity: chain(m, pure) == m
+    assert_eq!(
+        observe(&chain(m(), pure.clone())),
+        observe(&m()),
+        "{}: right identity",
+        sp.name
+    );
+
+    // Associativity: chain(chain(m, f), g) == chain(m, |a| chain(f(a), g))
+    let lhs = chain(chain(m(), f.clone()), g.clone());
+    let (f3, g2) = (f.clone(), g.clone());
+    let rhs = chain(m(), Rc::new(move |a| chain(f3.clone()(a), g2.clone())));
+    assert_eq!(observe(&lhs), observe(&rhs), "{}: associativity", sp.name);
+}
+
+/// The five laws on a ReaderT spec, built with ReaderT's own operations (free
+/// functions, then `St` trait methods) and run at environment `at`.
+///
+/// `at` is generated independently of the law's value `x`: the laws must hold
+/// at every environment, and sharing the two would let a `pure`-like
+/// computation that ignores its environment pass unnoticed.
 fn check_reader_laws_at<M>(
     sp: &IntSpec<ReaderTF<i32, M>>,
     x: i32,
@@ -1019,92 +1143,24 @@ fn check_reader_laws_at<M>(
     M: ChainSt + 'static,
     M::Of<i32>: PartialEq + Debug,
 {
-    let observed = IntSpec::<M> {
-        name: sp.name,
-        pure: {
-            let pure = sp.pure.clone();
-            Rc::new(move |a| pure(a)(at))
-        },
-        endo_a: sp.endo_a.clone(),
-        endo_b: sp.endo_b.clone(),
-        mk: Rc::new({
-            let mk = sp.mk.clone();
-            move |s| mk(s)(at)
-        }),
-        cont: Rc::new({
-            let cont = sp.cont.clone();
-            move |s| {
-                let c = cont(s);
-                Rc::new(move |v| c(v)(at))
-            }
-        }),
-    };
-    check_monad_laws(&observed, x, s1, s2, s3);
+    let observe = |c: &ReaderT<i32, M, i32>| c(at);
+    check_transformer_laws(sp, &reader_free_ops::<M>(), x, s1, s2, s3, observe);
+    check_transformer_laws(sp, &trait_ops::<ReaderTF<i32, M>>(), x, s1, s2, s3, observe);
 }
 
-/// Run the five laws on a StateT spec **at the transformer level**.
-///
-/// This cannot go through [`check_monad_laws`] on an observed `M`-spec: StateT's
-/// `chain` threads the first action's *output state* into the continuation, and
-/// an observation at a fixed `at` followed by `M::chain_st` would re-run every
-/// continuation at `at` instead — a different operation (it fails right
-/// identity on the state component, by exactly that argument). So each law is
-/// built with `state_t_chain`/`state_t_fmap` and the standalone `pure`, then
-/// run at `at`. `at` is generated independently of the law's `x`.
+/// The five laws on a StateT spec, built with StateT's own operations (free
+/// functions, then `St` trait methods) and run at initial state `at`. The
+/// observation is the complete inner result `M::Of<(state, value)>`, so every
+/// assertion compares final states as well as values. `at` is generated
+/// independently of the law's value `x`.
 fn check_state_laws_at<M>(sp: &IntSpec<StateTF<i32, M>>, x: i32, at: i32, s1: i16, s2: i16, s3: i16)
 where
     M: ChainSt + 'static,
     M::Of<(i32, i32)>: PartialEq + Debug,
 {
-    let pure = sp.pure.clone();
-    let m = || (sp.mk)(s1);
-    let f: Rc<dyn Fn(i32) -> StateT<i32, M, i32>> = (sp.cont)(s2);
-    let g: Rc<dyn Fn(i32) -> StateT<i32, M, i32>> = (sp.cont)(s3);
-
-    // Functor identity & composition (fmap carries the state through unchanged)
-    assert_eq!(
-        state_t_fmap::<i32, M, _, _>(m(), |a| a)(at),
-        m()(at),
-        "{}: functor identity",
-        sp.name
-    );
-    let (ff, gg) = ((sp.endo_a)(s1), (sp.endo_b)(s2));
-    let (ff1, gg1) = (ff.clone(), gg.clone());
-    assert_eq!(
-        state_t_fmap::<i32, M, _, _>(m(), move |a| gg1(ff1(a)))(at),
-        state_t_fmap::<i32, M, _, _>(
-            state_t_fmap::<i32, M, _, _>(m(), move |a| ff(a)),
-            move |a| gg(a)
-        )(at),
-        "{}: functor composition",
-        sp.name
-    );
-    // Left identity: chain(pure(x), f) == f(x)   — at incoming state `at`
-    let f1 = f.clone();
-    assert_eq!(
-        state_t_chain::<i32, M, _, _>(pure(x), move |a| f1(a))(at),
-        f(x)(at),
-        "{}: left identity",
-        sp.name
-    );
-    // Right identity: chain(m, pure) == m
-    #[allow(clippy::redundant_closure)]
-    let right = state_t_chain::<i32, M, _, _>(m(), {
-        let pure = pure.clone();
-        move |a| pure(a)
-    });
-    assert_eq!(right(at), m()(at), "{}: right identity", sp.name);
-    // Associativity — state threading must agree under both parenthesizations
-    let (f2, f3, g2) = (f.clone(), f.clone(), g.clone());
-    let lhs = state_t_chain::<i32, M, _, _>(
-        state_t_chain::<i32, M, _, _>(m(), move |a| f2(a)),
-        move |b| g2(b),
-    );
-    let rhs = state_t_chain::<i32, M, _, _>(m(), move |a| {
-        let g3 = g.clone();
-        state_t_chain::<i32, M, _, _>(f3(a), move |b| g3(b))
-    });
-    assert_eq!(lhs(at), rhs(at), "{}: associativity", sp.name);
+    let observe = |c: &StateT<i32, M, i32>| c(at);
+    check_transformer_laws(sp, &state_free_ops::<M>(), x, s1, s2, s3, observe);
+    check_transformer_laws(sp, &trait_ops::<StateTF<i32, M>>(), x, s1, s2, s3, observe);
 }
 
 proptest! {
