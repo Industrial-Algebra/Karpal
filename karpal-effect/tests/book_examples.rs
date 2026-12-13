@@ -307,11 +307,39 @@ fn tokens(info: &str) -> impl Iterator<Item = &str> {
     info.split([',', ' ', '\t']).filter(|t| !t.is_empty())
 }
 
-/// Whether rustdoc would compile a fence with this info string: its first
-/// token is `rust`, and no token is exactly `ignore` or `compile_fail`.
+/// Rustdoc attributes that mark an info string as a Rust doctest even when
+/// `rust` is not named explicitly (e.g. ```` ```no_run ```` or ```` ```should_panic ````).
+const RUSTDOC_ATTRS: &[&str] = &[
+    "no_run",
+    "should_panic",
+    "allow_fail",
+    "ignore",
+    "compile_fail",
+    "edition2015",
+    "edition2018",
+    "edition2021",
+    "edition2024",
+    "test_harness",
+    "standalone_crate",
+];
+
+/// Whether rustdoc would compile a fence with this info string: non-empty
+/// (unlabelled fences are Rust for rustdoc, but not examples here), either
+/// naming `rust` or consisting solely of recognized rustdoc attributes, and
+/// not opted out by `ignore`, `ignore-*` (other than `ignore-should_panic`),
+/// or `compile_fail`.
 fn rustdoc_compiles(info: &str) -> bool {
-    let mut t = tokens(info);
-    t.next() == Some("rust") && !t.any(|x| x == "ignore" || x == "compile_fail")
+    let ts: Vec<&str> = tokens(info).collect();
+    if ts.is_empty() {
+        return false;
+    }
+    let is_rust = ts.contains(&"rust") || ts.iter().all(|t| RUSTDOC_ATTRS.contains(t));
+    let opted_out = ts.iter().any(|&t| {
+        t == "ignore"
+            || t == "compile_fail"
+            || (t.starts_with("ignore-") && t != "ignore-should_panic")
+    });
+    is_rust && !opted_out
 }
 
 /// Whether mdBook **v0.4.40** would offer a fence as a playground. It builds
@@ -334,16 +362,21 @@ fn playground_deployed(info: &str, runnable: bool) -> bool {
             || classes.contains("mdbook-runnable"))
 }
 
-/// Whether mdBook **0.5.3** would offer a fence as a playground: the same
-/// conditions on a set of classes, so each is an exact token.
+/// Whether mdBook **0.5.3** would offer a fence as a playground: the first
+/// token becomes `language-<first>` and the remaining tokens are classes
+/// as-is; it tests membership of `language-rust` in that set, so a later
+/// `language-rust` token (e.g. `text,language-rust,ignored`) also matches.
 fn playground_current(info: &str, runnable: bool) -> bool {
-    let classes: Vec<&str> = tokens(info).collect();
-    classes.first() == Some(&"rust")
-        && ((!classes.contains(&"ignore")
-            && !classes.contains(&"noplayground")
-            && !classes.contains(&"noplaypen")
-            && runnable)
-            || classes.contains(&"mdbook-runnable"))
+    let mut ts = tokens(info);
+    let Some(first) = ts.next() else {
+        return false;
+    };
+    let first_class = format!("language-{first}");
+    let rest: Vec<&str> = ts.collect();
+    let has = |class: &str| first_class == class || rest.contains(&class);
+    has("language-rust")
+        && ((!has("ignore") && !has("noplayground") && !has("noplaypen") && runnable)
+            || has("mdbook-runnable"))
 }
 
 /// Attributes that change how a body is compiled, and that this guard
@@ -460,22 +493,25 @@ fn fence_look_alikes(md: &str, lines: &[usize]) -> Vec<usize> {
 // Compiling a body as mdBook does
 // ---------------------------------------------------------------------------------------
 
-/// The lines rustdoc hides, restored. A `#` alone on a line, or a `#` followed
-/// by one space, after any leading whitespace, is a hidden line: the marker
-/// goes, the line stays. `##` loses one `#`. `#[…]` and `#` followed by a tab
-/// are not markers. Line-based, as rustdoc's rule is — inside a string literal
-/// too.
+/// The lines rustdoc hides, restored. A `#` alone on a line (after any leading
+/// whitespace) becomes an empty line `""`; `# ` (after any leading whitespace)
+/// strips both the leading whitespace and `# `. `##` loses one `#` while
+/// keeping its leading whitespace. `#[…]` and `#` followed by a tab are not
+/// markers. Line-based, as rustdoc's rule is — inside a string literal too.
 fn unhide(body: &str) -> String {
     let kept: Vec<String> = body
         .split('\n')
-        .filter_map(|line| {
+        .map(|line| {
             let indent = line.len() - line.trim_start().len();
             let t = &line[indent..];
-            match () {
-                _ if t == "#" => None,
-                _ if t.starts_with("# ") => Some([&line[..indent], &t[2..]].concat()),
-                _ if t.starts_with("##") => Some([&line[..indent], &t[1..]].concat()),
-                _ => Some(line.to_owned()),
+            if t == "#" {
+                String::new()
+            } else if let Some(rest) = t.strip_prefix("# ") {
+                rest.to_owned()
+            } else if let Some(rest) = t.strip_prefix("##") {
+                [&line[..indent], "#", rest].concat()
+            } else {
+                line.to_owned()
             }
         })
         .collect();
@@ -577,6 +613,16 @@ const ATTRIBUTES: &[(&str, bool, bool, Decision)] = &[
         Decision::Compile,
     ),
     ("rs", false, false, Decision::NotAnExample),
+    // F29: mdBook 0.5.3 tests membership of `language-rust` in the class set;
+    // v0.4.40 disables playground on substring `ignore`
+    ("text,language-rust,ignored", false, true, Decision::Compile),
+    ("text,language-rust", true, true, Decision::Compile),
+    // F30: rustdoc compiles attribute-only Rust fences and `text,rust`
+    ("no_run", false, false, Decision::Compile),
+    ("should_panic", false, false, Decision::Compile),
+    ("edition2024", false, false, Decision::Compile),
+    ("no_run,rust", false, false, Decision::Compile),
+    ("text,rust", false, false, Decision::Compile),
 ];
 
 /// What this guard does with a fence.
@@ -816,19 +862,31 @@ fn hidden_lines_are_restored_as_rustdoc_does() {
         (
             "`# ` after spaces",
             "fn main() {\n    # let x: u32 = 1;\n    x;\n}",
-            "fn main() {\n    let x: u32 = 1;\n    x;\n}",
+            "fn main() {\nlet x: u32 = 1;\n    x;\n}",
             true,
         ),
         (
             "`# ` after a tab",
             "fn main() {\n\t# let x: u32 = 1;\n    x;\n}",
-            "fn main() {\n\tlet x: u32 = 1;\n    x;\n}",
+            "fn main() {\nlet x: u32 = 1;\n    x;\n}",
             true,
         ),
         (
             "a bare `#` line",
             "fn main() {\n#\n    let y = 2;\n}",
-            "fn main() {\n    let y = 2;\n}",
+            "fn main() {\n\n    let y = 2;\n}",
+            true,
+        ),
+        (
+            "F31: bare `#` inside a multiline string keeps its newline",
+            "const _: [(); 2] = [(); \"\n#\n\".len()];",
+            "const _: [(); 2] = [(); \"\n\n\".len()];",
+            true,
+        ),
+        (
+            "F31: indented `# ` inside a multiline string strips its indent",
+            "const _: [(); 8] = [(); \"\n  # hidden\n\".len()];",
+            "const _: [(); 8] = [(); \"\nhidden\n\".len()];",
             true,
         ),
         (
@@ -888,7 +946,7 @@ fn hidden_lines_are_restored_as_rustdoc_does() {
         (
             "a hidden line in the middle",
             "fn main() {\n    let a = 1;\n    # let c = a;\n    let d = c;\n}",
-            "fn main() {\n    let a = 1;\n    let c = a;\n    let d = c;\n}",
+            "fn main() {\n    let a = 1;\nlet c = a;\n    let d = c;\n}",
             true,
         ),
         (
@@ -906,7 +964,7 @@ fn hidden_lines_are_restored_as_rustdoc_does() {
         (
             "a hidden line that is not a statement",
             "fn main() {\n    let a = 1;\n    # a comment();\n    let b = a;\n}",
-            "fn main() {\n    let a = 1;\n    a comment();\n    let b = a;\n}",
+            "fn main() {\n    let a = 1;\na comment();\n    let b = a;\n}",
             false,
         ),
         ("a bare `#` that is the whole body", "#", "", true),
