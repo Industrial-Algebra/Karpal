@@ -76,8 +76,16 @@ This is asserted by `lift_over_reader_and_state` in `tests/transformer_laws.rs`.
 ## 2. Five unused `Clone` bounds removed
 
 These bounds were never used by the bodies (each moves its `S`/`E` exactly once); they only
-rejected non-`Clone` state/environment types. Verified by the reviewer by deleting them and
-running the full suite, and now pinned by `tests/transformer_laws.rs`.
+rejected non-`Clone` state/environment types.
+
+**They are pinned by `tests/non_clone_witness.rs`, which compiles only because the bounds are
+gone.** Each witness there instantiates one of the five items at a state/environment type that
+deliberately implements neither `Clone` nor `Copy`. Restoring all five bounds makes that file
+fail to compile with seven errors — one per witness plus the `ChainSt`-impl witness's second
+derivation — and the source is otherwise unchanged. (`tests/transformer_laws.rs` does **not**
+pin these bounds: every law suite uses `i32` state and environment, so an earlier claim that
+restoring the bounds would break the suite was wrong. At the reviewed commit `7197b6e`, restoring
+all five bounds left 118/118 tests passing.)
 
 | Item | Before | After |
 |---|---|---|
@@ -96,12 +104,15 @@ state). `reader_t_chain` keeps `E: Clone` (the environment is reused by every co
 
 ## 3. Helper functions are re-exported at the crate root
 
-**Before:** only the five marker types and three `St` traits were at the root; the twenty
-`*_t_*` functions lived only in their modules (`karpal_effect::reader_t::reader_t_ask`).
+**Before:** the crate root exported four marker types (`ExceptTF`, `ReaderTF`, `StateTF`,
+`WriterTF`), the three `St` traits, and `MonadTrans`; the 27 `*_t_*` functions (6 for `ExceptT`,
+7 each for `ReaderT`, `StateT`, `WriterT`) lived only in their modules
+(`karpal_effect::reader_t::reader_t_ask`).
 
 **After:** every public helper is at the root — `except_t_{pure,fmap,chain,throw,catch,run}`,
 `reader_t_{pure,fmap,chain,ask,local,reader,run}`, `state_t_{pure,fmap,chain,get,put,modify,run}`,
-`writer_t_{pure,fmap,chain,tell,listen,pass,run}` — plus the two aliases `ReaderT`, `StateT`.
+`writer_t_{pure,fmap,chain,tell,listen,pass,run}` — plus the two aliases `ReaderT`, `StateT`
+(that is, the same 27 functions: the `…_run` entry of each list is counted in the 27).
 
 **Effect:** additive. `karpal_effect::reader_t::reader_t_ask` still works.
 
@@ -142,8 +153,8 @@ clippy and rustdoc gates on this crate (`.github/workflows/ci.yml`).
 
 ## Downstream checklist
 
-- [ ] `karpal-std` re-exports only the marker types and `MonadTrans`; it is unchanged and its
-      tests pass.
+- [ ] `karpal-std` re-exports the four marker types, the three `St` traits, and `MonadTrans`;
+      none of those paths changed, so it is unchanged and its tests pass.
 - [ ] Any IA consumer that **constructs** a `ReaderTF`/`StateTF` value with `Box::new` must
       switch to `Rc::new` (§1).
 - [ ] Any consumer that **annotates** the carrier as `Box<dyn Fn …>` should use `ReaderT` /
