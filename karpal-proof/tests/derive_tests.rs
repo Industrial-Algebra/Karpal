@@ -1,6 +1,8 @@
 // Copyright (C) 2026 Industrial Algebra
 // SPDX-License-Identifier: Apache-2.0
 
+#![cfg(feature = "derive")]
+
 //! Integration tests for karpal-proof-derive macros.
 
 use karpal_core::{Monoid, Semigroup};
