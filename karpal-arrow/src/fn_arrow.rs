@@ -1,6 +1,11 @@
 // Copyright (C) 2026 Industrial Algebra
 // SPDX-License-Identifier: Apache-2.0
 
+#[cfg(all(not(feature = "std"), feature = "alloc"))]
+use alloc::rc::Rc;
+#[cfg(feature = "std")]
+use std::rc::Rc;
+
 use karpal_core::hkt::HKT2;
 
 use crate::arrow::Arrow;
@@ -10,65 +15,65 @@ use crate::arrow_loop::ArrowLoop;
 use crate::category::Category;
 use crate::semigroupoid::Semigroupoid;
 
-/// Marker type whose `P<A, B>` is `Box<dyn Fn(A) -> B>`.
+/// Marker type whose `P<A, B>` is `Rc<dyn Fn(A) -> B>`.
 ///
 /// This is the canonical Arrow instance: the function arrow.
 /// Equivalent to `FnP` in karpal-profunctor but independent (no cross-crate dep).
 pub struct FnA;
 
 impl HKT2 for FnA {
-    type P<A, B> = Box<dyn Fn(A) -> B>;
+    type P<A, B> = Rc<dyn Fn(A) -> B>;
 }
 
 impl Semigroupoid for FnA {
     fn compose<A: Clone + 'static, B: Clone + 'static, C: Clone + 'static>(
-        f: Box<dyn Fn(B) -> C>,
-        g: Box<dyn Fn(A) -> B>,
-    ) -> Box<dyn Fn(A) -> C> {
-        Box::new(move |a| f(g(a)))
+        f: Rc<dyn Fn(B) -> C>,
+        g: Rc<dyn Fn(A) -> B>,
+    ) -> Rc<dyn Fn(A) -> C> {
+        Rc::new(move |a| f(g(a)))
     }
 }
 
 impl Category for FnA {
-    fn id<A: Clone + 'static>() -> Box<dyn Fn(A) -> A> {
-        Box::new(|a| a)
+    fn id<A: Clone + 'static>() -> Rc<dyn Fn(A) -> A> {
+        Rc::new(|a| a)
     }
 }
 
 impl Arrow for FnA {
     fn arr<A: Clone + 'static, B: Clone + 'static>(
         f: impl Fn(A) -> B + 'static,
-    ) -> Box<dyn Fn(A) -> B> {
-        Box::new(f)
+    ) -> Rc<dyn Fn(A) -> B> {
+        Rc::new(f)
     }
 
     fn first<A: Clone + 'static, B: Clone + 'static, C: Clone + 'static>(
-        pab: Box<dyn Fn(A) -> B>,
-    ) -> Box<dyn Fn((A, C)) -> (B, C)> {
-        Box::new(move |(a, c)| (pab(a), c))
+        pab: Rc<dyn Fn(A) -> B>,
+    ) -> Rc<dyn Fn((A, C)) -> (B, C)> {
+        Rc::new(move |(a, c)| (pab(a), c))
     }
 
     fn second<A: Clone + 'static, B: Clone + 'static, C: Clone + 'static>(
-        pab: Box<dyn Fn(A) -> B>,
-    ) -> Box<dyn Fn((C, A)) -> (C, B)> {
-        Box::new(move |(c, a)| (c, pab(a)))
+        pab: Rc<dyn Fn(A) -> B>,
+    ) -> Rc<dyn Fn((C, A)) -> (C, B)> {
+        Rc::new(move |(c, a)| (c, pab(a)))
     }
 }
 
 impl ArrowChoice for FnA {
     fn left<A: Clone + 'static, B: Clone + 'static, C: Clone + 'static>(
-        pab: Box<dyn Fn(A) -> B>,
-    ) -> Box<dyn Fn(Result<A, C>) -> Result<B, C>> {
-        Box::new(move |r| match r {
+        pab: Rc<dyn Fn(A) -> B>,
+    ) -> Rc<dyn Fn(Result<A, C>) -> Result<B, C>> {
+        Rc::new(move |r| match r {
             Ok(a) => Ok(pab(a)),
             Err(c) => Err(c),
         })
     }
 
     fn right<A: Clone + 'static, B: Clone + 'static, C: Clone + 'static>(
-        pab: Box<dyn Fn(A) -> B>,
-    ) -> Box<dyn Fn(Result<C, A>) -> Result<C, B>> {
-        Box::new(move |r| match r {
+        pab: Rc<dyn Fn(A) -> B>,
+    ) -> Rc<dyn Fn(Result<C, A>) -> Result<C, B>> {
+        Rc::new(move |r| match r {
             Ok(c) => Ok(c),
             Err(a) => Err(pab(a)),
         })
@@ -76,19 +81,19 @@ impl ArrowChoice for FnA {
 }
 
 impl ArrowApply for FnA {
-    fn app<A: Clone + 'static, B: Clone + 'static>() -> Box<dyn Fn((Box<dyn Fn(A) -> B>, A)) -> B> {
-        Box::new(|(f, a)| f(a))
+    fn app<A: Clone + 'static, B: Clone + 'static>() -> Rc<dyn Fn((Rc<dyn Fn(A) -> B>, A)) -> B> {
+        Rc::new(|(f, a)| f(a))
     }
 }
 
 impl ArrowLoop for FnA {
-    fn loop_arrow<A: Clone + 'static, B: Clone + 'static, D: Default + Clone + 'static>(
-        f: Box<dyn Fn((A, D)) -> (B, D)>,
-    ) -> Box<dyn Fn(A) -> B> {
+    fn loop_seeded<A: Clone + 'static, B: Clone + 'static, D: Default + Clone + 'static>(
+        f: Rc<dyn Fn((A, D)) -> (B, D)>,
+    ) -> Rc<dyn Fn(A) -> B> {
         // Single-pass: run f once with D::default() as the seed.
         // The output feedback D is discarded — this is the strict-evaluation
         // limitation documented on ArrowLoop.
-        Box::new(move |a| {
+        Rc::new(move |a| {
             let (b, _feedback) = f((a, D::default()));
             b
         })
@@ -97,7 +102,7 @@ impl ArrowLoop for FnA {
 
 /// Iterative fixpoint loop for `FnA`.
 ///
-/// Unlike [`FnA::loop_arrow`] (single-pass), this function iterates the
+/// Unlike [`FnA::loop_seeded`] (single-pass), this function iterates the
 /// feedback value `D` until it converges (stops changing). This is the
 /// closest strict-evaluation analog to Haskell's lazy `loop`.
 ///
@@ -114,11 +119,12 @@ impl ArrowLoop for FnA {
 /// # Example
 ///
 /// ```
+/// use std::rc::Rc;
 /// use karpal_arrow::{FnA, loop_fixpoint};
 ///
 /// // Counter: output the accumulated feedback, clamped at 10
-/// let f: Box<dyn Fn((i32, i32)) -> (i32, i32)> =
-///     Box::new(|(a, acc)| (acc, (acc + a).min(10)));
+/// let f: Rc<dyn Fn((i32, i32)) -> (i32, i32)> =
+///     Rc::new(|(a, acc)| (acc, (acc + a).min(10)));
 /// let looper = loop_fixpoint(f, 100);
 /// assert_eq!(looper(3), Some(10)); // converges when feedback stabilizes at 10
 /// ```
@@ -128,10 +134,10 @@ pub fn loop_fixpoint<
     B: Clone + 'static,
     D: Default + Clone + PartialEq + 'static,
 >(
-    f: Box<dyn Fn((A, D)) -> (B, D)>,
+    f: Rc<dyn Fn((A, D)) -> (B, D)>,
     max_iterations: usize,
-) -> Box<dyn Fn(A) -> Option<B>> {
-    Box::new(move |a| {
+) -> Rc<dyn Fn(A) -> Option<B>> {
+    Rc::new(move |a| {
         let mut d = D::default();
         for _ in 0..max_iterations {
             let (b, new_d) = f((a.clone(), d.clone()));
@@ -151,8 +157,8 @@ mod tests {
 
     #[test]
     fn fna_compose() {
-        let f: Box<dyn Fn(i32) -> i32> = Box::new(|x| x + 1);
-        let g: Box<dyn Fn(i32) -> i32> = Box::new(|x| x * 2);
+        let f: Rc<dyn Fn(i32) -> i32> = Rc::new(|x| x + 1);
+        let g: Rc<dyn Fn(i32) -> i32> = Rc::new(|x| x * 2);
         let fg = FnA::compose(f, g);
         assert_eq!(fg(3), 7); // (3 * 2) + 1
     }
@@ -171,37 +177,37 @@ mod tests {
 
     #[test]
     fn fna_first() {
-        let double: Box<dyn Fn(i32) -> i32> = Box::new(|x| x * 2);
+        let double: Rc<dyn Fn(i32) -> i32> = Rc::new(|x| x * 2);
         let f = FnA::first::<i32, i32, &str>(double);
         assert_eq!(f((5, "hi")), (10, "hi"));
     }
 
     #[test]
     fn fna_second() {
-        let double: Box<dyn Fn(i32) -> i32> = Box::new(|x| x * 2);
+        let double: Rc<dyn Fn(i32) -> i32> = Rc::new(|x| x * 2);
         let f = FnA::second::<i32, i32, &str>(double);
         assert_eq!(f(("hi", 5)), ("hi", 10));
     }
 
     #[test]
     fn fna_split() {
-        let double: Box<dyn Fn(i32) -> i32> = Box::new(|x| x * 2);
-        let negate: Box<dyn Fn(i32) -> i32> = Box::new(|x| -x);
+        let double: Rc<dyn Fn(i32) -> i32> = Rc::new(|x| x * 2);
+        let negate: Rc<dyn Fn(i32) -> i32> = Rc::new(|x| -x);
         let f = FnA::split(double, negate);
         assert_eq!(f((3, 4)), (6, -4));
     }
 
     #[test]
     fn fna_fanout() {
-        let double: Box<dyn Fn(i32) -> i32> = Box::new(|x| x * 2);
-        let negate: Box<dyn Fn(i32) -> i32> = Box::new(|x| -x);
+        let double: Rc<dyn Fn(i32) -> i32> = Rc::new(|x| x * 2);
+        let negate: Rc<dyn Fn(i32) -> i32> = Rc::new(|x| -x);
         let f = FnA::fanout(double, negate);
         assert_eq!(f(5), (10, -5));
     }
 
     #[test]
     fn fna_left() {
-        let double: Box<dyn Fn(i32) -> i32> = Box::new(|x| x * 2);
+        let double: Rc<dyn Fn(i32) -> i32> = Rc::new(|x| x * 2);
         let f = FnA::left::<i32, i32, &str>(double);
         assert_eq!(f(Ok(5)), Ok(10));
         assert_eq!(f(Err("nope")), Err("nope"));
@@ -209,7 +215,7 @@ mod tests {
 
     #[test]
     fn fna_right() {
-        let double: Box<dyn Fn(i32) -> i32> = Box::new(|x| x * 2);
+        let double: Rc<dyn Fn(i32) -> i32> = Rc::new(|x| x * 2);
         let f = FnA::right::<i32, i32, &str>(double);
         assert_eq!(f(Err(5)), Err(10));
         assert_eq!(f(Ok("yep")), Ok("yep"));
@@ -217,8 +223,8 @@ mod tests {
 
     #[test]
     fn fna_splat() {
-        let double: Box<dyn Fn(i32) -> i32> = Box::new(|x| x * 2);
-        let len: Box<dyn Fn(String) -> usize> = Box::new(|s| s.len());
+        let double: Rc<dyn Fn(i32) -> i32> = Rc::new(|x| x * 2);
+        let len: Rc<dyn Fn(String) -> usize> = Rc::new(|s| s.len());
         let f = FnA::splat(double, len);
         assert_eq!(f(Ok(5)), Ok(10));
         assert_eq!(f(Err("hello".to_string())), Err(5));
@@ -226,8 +232,8 @@ mod tests {
 
     #[test]
     fn fna_fanin() {
-        let double: Box<dyn Fn(i32) -> String> = Box::new(|x| format!("int:{}", x));
-        let show: Box<dyn Fn(bool) -> String> = Box::new(|b| format!("bool:{}", b));
+        let double: Rc<dyn Fn(i32) -> String> = Rc::new(|x| format!("int:{}", x));
+        let show: Rc<dyn Fn(bool) -> String> = Rc::new(|b| format!("bool:{}", b));
         let f = FnA::fanin(double, show);
         assert_eq!(f(Ok(42)), "int:42");
         assert_eq!(f(Err(true)), "bool:true");
@@ -236,16 +242,25 @@ mod tests {
     #[test]
     fn fna_app() {
         let app = FnA::app::<i32, i32>();
-        let double: Box<dyn Fn(i32) -> i32> = Box::new(|x| x * 2);
+        let double: Rc<dyn Fn(i32) -> i32> = Rc::new(|x| x * 2);
         assert_eq!(app((double, 5)), 10);
     }
 
+    type FeedbackFn<A, B, D> = Rc<dyn Fn((A, D)) -> (B, D)>;
+
     #[test]
-    fn fna_loop_arrow_single_pass() {
-        // loop_arrow runs ONE pass with D::default() as the seed.
-        // The feedback output is discarded (strict evaluation limitation).
-        let f = FnA::loop_arrow::<i32, i32, i32>(Box::new(|(a, d)| (a + d, d)));
+    fn fna_loop_seeded_single_pass() {
+        // loop_seeded runs ONE pass with D::default() as the seed.
+        // The feedback output is discarded (does not satisfy Paterson yanking).
+        let f = FnA::loop_seeded::<i32, i32, i32>(Rc::new(|(a, d)| (a + d, d)));
         assert_eq!(f(5), 5); // 5 + 0 (i32::default() == 0)
+    }
+
+    #[test]
+    fn fna_app_composes_inside_arrow_algebra() {
+        let pair = FnA::arr(|a: i32| (FnA::arr(|b: i32| b + 1), a));
+        let applied = FnA::compose(FnA::app::<i32, i32>(), pair);
+        assert_eq!(applied(3), 4);
     }
 
     #[test]
@@ -253,8 +268,7 @@ mod tests {
         // Counter that outputs the accumulated feedback, clamped at 10.
         // f(a, acc) = (acc, min(acc + a, 10))
         // With a=3: d goes 0→3→6→9→10→10 (converged)
-        let f: Box<dyn Fn((i32, i32)) -> (i32, i32)> =
-            Box::new(|(a, acc)| (acc, (acc + a).min(10)));
+        let f: FeedbackFn<i32, i32, i32> = Rc::new(|(a, acc)| (acc, (acc + a).min(10)));
         let looper = loop_fixpoint(f, 100);
         assert_eq!(looper(3), Some(10));
     }
@@ -262,7 +276,7 @@ mod tests {
     #[test]
     fn loop_fixpoint_identity_feedback() {
         // When feedback doesn't change, converges immediately
-        let f: Box<dyn Fn((i32, i32)) -> (i32, i32)> = Box::new(|(a, d)| (a * 2, d));
+        let f: FeedbackFn<i32, i32, i32> = Rc::new(|(a, d)| (a * 2, d));
         let looper = loop_fixpoint(f, 100);
         assert_eq!(looper(21), Some(42));
     }
@@ -270,9 +284,28 @@ mod tests {
     #[test]
     fn loop_fixpoint_non_convergent() {
         // Oscillating feedback that never stabilizes
-        let f: Box<dyn Fn((i32, i32)) -> (i32, i32)> = Box::new(|(a, d)| (a, d + 1)); // feedback always increases
+        let f: FeedbackFn<i32, i32, i32> = Rc::new(|(a, d)| (a, d + 1)); // feedback always increases
         let looper = loop_fixpoint(f, 100);
         assert_eq!(looper(5), None); // does not converge
+    }
+
+    #[test]
+    fn loop_fixpoint_edge_cases() {
+        // Yanking on swap: d = a converges in 2 iterations
+        let swap: FeedbackFn<i32, i32, i32> = Rc::new(|(a, d)| (d, a));
+        assert_eq!(loop_fixpoint(swap.clone(), 0)(7), None); // zero budget
+        assert_eq!(loop_fixpoint(swap.clone(), 1)(7), None); // 1 step insufficient for a != 0
+        assert_eq!(loop_fixpoint(swap.clone(), 2)(7), Some(7)); // exact budget boundary
+        // Per-call seed reset: calling with different inputs does not leak prior d
+        let y = loop_fixpoint(swap, 2);
+        assert_eq!(y(7), Some(7));
+        assert_eq!(y(99), Some(99));
+        // Boolean 2-cycle never stabilizes
+        let flip: FeedbackFn<(), bool, bool> = Rc::new(|((), d)| (d, !d));
+        assert_eq!(loop_fixpoint(flip, 10)(()), None);
+        // NaN != NaN never stabilizes
+        let nan_fb: FeedbackFn<(), f64, f64> = Rc::new(|((), _)| (1.0, f64::NAN));
+        assert_eq!(loop_fixpoint(nan_fb, 10)(()), None);
     }
 }
 
@@ -285,9 +318,9 @@ mod law_tests {
         // Semigroupoid associativity: compose(f, compose(g, h)) == compose(compose(f, g), h)
         #[test]
         fn associativity(x in any::<i16>()) {
-            let f = || -> Box<dyn Fn(i16) -> i16> { Box::new(|a| a.wrapping_add(1)) };
-            let g = || -> Box<dyn Fn(i16) -> i16> { Box::new(|a| a.wrapping_mul(2)) };
-            let h = || -> Box<dyn Fn(i16) -> i16> { Box::new(|a| a.wrapping_sub(3)) };
+            let f = || -> Rc<dyn Fn(i16) -> i16> { Rc::new(|a| a.wrapping_add(1)) };
+            let g = || -> Rc<dyn Fn(i16) -> i16> { Rc::new(|a| a.wrapping_mul(2)) };
+            let h = || -> Rc<dyn Fn(i16) -> i16> { Rc::new(|a| a.wrapping_sub(3)) };
 
             let left = FnA::compose(f(), FnA::compose(g(), h()));
             let right = FnA::compose(FnA::compose(f(), g()), h());
@@ -297,7 +330,7 @@ mod law_tests {
         // Category left identity: compose(id(), f) == f
         #[test]
         fn left_identity(x in any::<i16>()) {
-            let f = || -> Box<dyn Fn(i16) -> i16> { Box::new(|a| a.wrapping_mul(2)) };
+            let f = || -> Rc<dyn Fn(i16) -> i16> { Rc::new(|a| a.wrapping_mul(2)) };
             let left = FnA::compose(FnA::id(), f());
             let right = f();
             prop_assert_eq!(left(x), right(x));
@@ -306,7 +339,7 @@ mod law_tests {
         // Category right identity: compose(f, id()) == f
         #[test]
         fn right_identity(x in any::<i16>()) {
-            let f = || -> Box<dyn Fn(i16) -> i16> { Box::new(|a| a.wrapping_mul(2)) };
+            let f = || -> Rc<dyn Fn(i16) -> i16> { Rc::new(|a| a.wrapping_mul(2)) };
             let left = FnA::compose(f(), FnA::id());
             let right = f();
             prop_assert_eq!(left(x), right(x));
@@ -343,8 +376,8 @@ mod law_tests {
         // Arrow: first(compose(f, g)) == compose(first(f), first(g))
         #[test]
         fn first_compose(x in any::<i16>(), c in any::<i16>()) {
-            let f = || -> Box<dyn Fn(i16) -> i16> { Box::new(|a| a.wrapping_add(1)) };
-            let g = || -> Box<dyn Fn(i16) -> i16> { Box::new(|a| a.wrapping_mul(2)) };
+            let f = || -> Rc<dyn Fn(i16) -> i16> { Rc::new(|a| a.wrapping_add(1)) };
+            let g = || -> Rc<dyn Fn(i16) -> i16> { Rc::new(|a| a.wrapping_mul(2)) };
 
             let left = FnA::first::<i16, i16, i16>(FnA::compose(f(), g()));
             let right = FnA::compose(

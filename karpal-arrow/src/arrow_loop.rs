@@ -3,39 +3,34 @@
 
 use crate::arrow::Arrow;
 
-/// ArrowLoop: an Arrow with a loop/fixpoint combinator.
+/// ArrowLoop: an Arrow with a **single-pass seeded** feedback operation.
 ///
 /// Takes an arrow from `(A, D)` to `(B, D)` and produces an arrow from `A` to `B`,
-/// where `D` is the "feedback" type threaded through the loop.
+/// where `D: Default` supplies the initial feedback seed.
 ///
-/// # Strict evaluation semantics
+/// # Strict evaluation semantics (NOT Paterson's trace/fixpoint `ArrowLoop`)
 ///
-/// In Haskell, `loop` relies on laziness to tie the knot: the output `D` is
-/// fed back as the input `D` through a recursive `let` binding. Rust is
-/// strict, so [`loop_arrow`](ArrowLoop::loop_arrow) uses **single-pass
-/// evaluation**: `D: Default` provides the initial feedback seed, the arrow
-/// runs once, and the output `D` is discarded.
+/// In Haskell, `ArrowLoop::loop` relies on laziness to tie a recursive knot and
+/// satisfies Paterson's trace laws — in particular **yanking**
+/// (`loop(arr(swap)) == id`). Rust is strict, so [`loop_seeded`](ArrowLoop::loop_seeded)
+/// performs **single-pass seeded projection**: it evaluates `f((a, D::default()))`
+/// once and discards the returned feedback `D`.
 ///
-/// This is correct for use cases where:
-/// - The feedback does not affect the output (e.g., tracing, logging)
-/// - `D::default()` is the correct initial state
-/// - Only one iteration is needed
+/// Consequently, `loop_seeded` does **not** satisfy yanking:
+/// `FnA::loop_seeded(FnA::arr(|(a, d): (i32, i32)| (d, a)))(7) == 0`, not `7`.
 ///
-/// For **iterative convergence** (true fixpoint computation), use
-/// [`loop_fixpoint`], which requires `D: PartialEq` and iterates until the
-/// feedback stabilizes.
+/// For **iterative convergence** on feedback equations with a finite fixpoint
+/// (where yanking `loop_fixpoint(swap, 2)(7) == Some(7)` holds within the
+/// iteration budget), use [`loop_fixpoint`].
 ///
-/// # Law (single-pass)
+/// # Law (single-pass seeded projection)
 ///
-/// `loop_arrow(f)(a) == f((a, D::default())).0`
-///
-/// This is NOT the same as Haskell's `loop` law, which requires laziness.
-/// The categorical `loop` law holds only under the fixpoint interpretation
-/// (see [`loop_fixpoint`]).
+/// - `loop_seeded(f)(a) == f((a, D::default())).0`
 ///
 /// [`loop_fixpoint`]: crate::fn_arrow::loop_fixpoint
 pub trait ArrowLoop: Arrow {
-    fn loop_arrow<A: Clone + 'static, B: Clone + 'static, D: Default + Clone + 'static>(
+    /// Run `f` once with `D::default()` as the feedback seed and return the `B` output.
+    fn loop_seeded<A: Clone + 'static, B: Clone + 'static, D: Default + Clone + 'static>(
         f: Self::P<(A, D), (B, D)>,
     ) -> Self::P<A, B>;
 }

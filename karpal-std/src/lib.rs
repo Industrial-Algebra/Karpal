@@ -72,9 +72,6 @@ pub mod prelude {
         KleisliF, Semigroupoid,
     };
 
-    // Arrow macros
-    pub use karpal_arrow::{impl_cokleisli, impl_cokleisli_env};
-
     // Free constructions
     pub use karpal_free::{
         Codensity, CodensityF, Cofree, CofreeF, Coyoneda, CoyonedaF, Day, DayF, Density, DensityF,

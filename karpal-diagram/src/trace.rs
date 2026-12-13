@@ -23,6 +23,6 @@ impl Trace for FnA {
     fn trace<A: Clone + 'static, B: Clone + 'static, D: Default + Clone + 'static>(
         morphism: Self::P<(A, D), (B, D)>,
     ) -> Self::P<A, B> {
-        Self::loop_arrow(morphism)
+        Self::loop_seeded(morphism)
     }
 }

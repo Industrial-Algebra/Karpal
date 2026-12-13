@@ -106,13 +106,16 @@ assert_eq!(app((double, 5)), 10);
 
 ### ArrowLoop
 
-Fixed-point combinator with `D: Default` as the initial feedback seed:
+Single-pass seeded feedback with `D: Default` as the initial feedback seed
+(note: this is single-pass projection, **not** Paterson's lazy fixpoint/yanking
+`ArrowLoop`; for convergent iterative fixpoints use `loop_fixpoint`):
 
 ```rust
+use std::rc::Rc;
 use karpal_arrow::{ArrowLoop, FnA};
 
-let f = FnA::loop_arrow::<i32, i32, i32>(
-    Box::new(|(a, d)| (a + d, d)),
+let f = FnA::loop_seeded::<i32, i32, i32>(
+    Rc::new(|(a, d)| (a + d, d)),
 );
 assert_eq!(f(5), 5); // 5 + 0 (i32::default())
 ```
@@ -121,37 +124,39 @@ assert_eq!(f(5), 5); // 5 + 0 (i32::default())
 
 | Type | Representation | Traits |
 |------|---------------|--------|
-| **FnA** | `Box<dyn Fn(A) -> B>` | Semigroupoid through ArrowLoop (all except Zero/Plus) |
-| **KleisliF\<M\>** | `Box<dyn Fn(A) -> M::Of<B>>` | Full hierarchy; ArrowZero/ArrowPlus when `M: Plus` |
-| **CokleisliF\<W\>** | `Box<dyn Fn(W::Of<A>) -> B>` | Semigroupoid + Category (via `impl_cokleisli!` macro) |
+| **FnA** | `Rc<dyn Fn(A) -> B>` | `Semigroupoid`, `Category`, `Arrow`, `ArrowChoice`, `ArrowApply`, `ArrowLoop` (single-pass seeded) |
+| **KleisliF\<M\>** | `Rc<dyn Fn(A) -> M::Of<B>>` | `Semigroupoid`, `Category`, `Arrow`, `ArrowChoice`, `ArrowApply`; `ArrowZero` + `ArrowPlus` when `M: Plus` (no `ArrowLoop`) |
+| **CokleisliF\<W\>** | `Rc<dyn Fn(W::Of<A>) -> B>` | `Semigroupoid`, `Category` (for `IdentityF`, `NonEmptyVecF`, and all `EnvF<E>`) |
 
 ### KleisliF — arrows for monadic effects
 
 ```rust
+use std::rc::Rc;
 use karpal_arrow::{Arrow, ArrowPlus, ArrowZero, Semigroupoid, KleisliF};
 use karpal_core::hkt::OptionF;
 
 type KOpt = KleisliF<OptionF>;
 
 // Compose monadic functions with automatic short-circuiting
-let safe_recip: Box<dyn Fn(f64) -> Option<f64>> =
-    Box::new(|x| if x != 0.0 { Some(1.0 / x) } else { None });
-let double: Box<dyn Fn(f64) -> Option<f64>> = Box::new(|x| Some(x * 2.0));
+let safe_recip: Rc<dyn Fn(f64) -> Option<f64>> =
+    Rc::new(|x| if x != 0.0 { Some(1.0 / x) } else { None });
+let double: Rc<dyn Fn(f64) -> Option<f64>> = Rc::new(|x| Some(x * 2.0));
 
 let pipeline = KOpt::compose(double, safe_recip);
 assert_eq!(pipeline(4.0), Some(0.5));  // 1/4 * 2
 assert_eq!(pipeline(0.0), None);        // short-circuits
 
-// ArrowPlus: try first, fall back to second
-let primary: Box<dyn Fn(i32) -> Option<i32>> = Box::new(|_| None);
-let fallback: Box<dyn Fn(i32) -> Option<i32>> = Box::new(|x| Some(x * 10));
-let with_fallback = KOpt::plus(primary, fallback);
-assert_eq!(with_fallback(5), Some(50));
+// ArrowPlus: eager pointwise Alt combination (for OptionF, left-biased result selection)
+let primary: Rc<dyn Fn(i32) -> Option<i32>> = Rc::new(|_| None);
+let fallback: Rc<dyn Fn(i32) -> Option<i32>> = Rc::new(|x| Some(x * 10));
+let combined = KOpt::plus(primary, fallback);
+assert_eq!(combined(5), Some(50));
 ```
 
 ### CokleisliF — arrows from comonadic contexts
 
 ```rust
+use std::rc::Rc;
 use karpal_arrow::{Semigroupoid, Category, CokleisliF};
 use karpal_core::hkt::{NonEmptyVec, NonEmptyVecF};
 
@@ -163,27 +168,30 @@ let nev = NonEmptyVec::new(42, vec![1, 2]);
 assert_eq!(id(nev), 42);
 
 // Compose context-aware functions
-let sum: Box<dyn Fn(NonEmptyVec<i32>) -> i32> =
-    Box::new(|nev| nev.iter().sum());
-let show: Box<dyn Fn(NonEmptyVec<i32>) -> String> =
-    Box::new(|nev| format!("head={}", nev.head));
+let sum: Rc<dyn Fn(NonEmptyVec<i32>) -> i32> =
+    Rc::new(|nev| nev.iter().sum());
+let show: Rc<dyn Fn(NonEmptyVec<i32>) -> String> =
+    Rc::new(|nev| format!("head={}", nev.head));
 let pipeline = CoNev::compose(show, sum);
 // extend applies sum to each suffix, then show reads the head
 ```
 
-CokleisliF requires the `impl_cokleisli!` macro because `W::Of<A>: Clone`
-cannot be expressed generically with GATs. Pre-generated instances:
-`IdentityF`, `OptionF`, `NonEmptyVecF`. Use `impl_cokleisli_env!` for `EnvF<E>`.
+Built-in `CokleisliF` instances are provided for `IdentityF`, `NonEmptyVecF`,
+and generically for all `EnvF<E>` where `E: Clone + 'static` (including
+downstream user-defined environment types). `OptionF` is intentionally omitted
+because it is not a lawful `Comonad` (`extract` would be partial).
 
 ## Design notes
 
 - **`Clone + 'static` bounds**: All type parameters require `Clone + 'static`.
-  `'static` for `Box<dyn Fn>` representations; `Clone` for KleisliF's `first`
-  (the passthrough value must be cloned inside the monadic bind closure).
+  `'static` for `Rc<dyn Fn>` representations; `Clone` so arrows themselves
+  (`Rc<dyn Fn>`) are objects in the category (enabling compositional `ArrowApply`)
+  and for KleisliF's `first`.
 
 - **ArrowLoop and strict evaluation**: Haskell's `loop` relies on laziness to
-  tie the knot. Rust is strict, so `loop_arrow` requires `D: Default` and uses
-  single-pass evaluation with `D::default()` as the initial feedback seed.
+  tie the knot. Rust is strict, so `loop_seeded` requires `D: Default` and uses
+  single-pass seeded projection with `D::default()` (not a fixpoint). Use
+  `loop_fixpoint` for bounded iterative convergence.
 
 - **Operator naming**: Haskell's symbolic operators are mapped to descriptive names:
   `***` → `split`, `&&&` → `fanout`, `+++` → `splat`, `|||` → `fanin`.

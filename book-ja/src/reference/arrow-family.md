@@ -13,7 +13,7 @@ HKT2
          +-> Arrow           arr(f)、first、second、split、fanout
               |-> ArrowChoice    left、right、splat、fanin
               |-> ArrowApply     app  (~ Monad)
-              |-> ArrowLoop      loop_arrow  (D: Default)
+              |-> ArrowLoop      loop_seeded (D: Default)
               +-> ArrowZero      zero_arrow
                    +-> ArrowPlus  plus(f, g)
 ```
@@ -159,7 +159,7 @@ pub trait Arrow: Category {
 
 ### ArrowLoop
 
-フィードバック/フィックスポイントコンビネータ `loop_arrow` を提供します。Haskell の遅延 `loop` と異なり、Rust の正格評価ではフィードバック型 `D: Default` が必要で、`loop_arrow` は単一パス評価を使います (これは設計上の制限であり、完全な反復収束のためには `loop_fixpoint` を使います)。
+単一パスシード付きフィードバック `loop_seeded` を提供します。Haskell の遅延 `loop` と異なり、Rust の正格評価ではフィードバック型 `D: Default` が必要で、`loop_seeded` は単一パス射影 (`f((a, D::default())).0`) を使います（Paterson の yanking 法則は満たしません。反復収束のためには `loop_fixpoint` を使います）。
 
 ### ArrowZero と ArrowPlus
 
@@ -171,7 +171,7 @@ pub trait Arrow: Category {
 
 ### FnA — 関数アロー
 
-`FnA` は標準的な具象アローで、`P<A, B> = Box<dyn Fn(A) -> B + 'static>` です。すべてのアロートレイト (Category、Arrow、ArrowChoice、ArrowLoop、ArrowZero、ArrowPlus) を実装します。ほとんどのアローパイプラインは `FnA` で構築されます。
+`FnA` は標準的な具象アローで、`P<A, B> = Rc<dyn Fn(A) -> B>` です。`Semigroupoid`、`Category`、`Arrow`、`ArrowChoice`、`ArrowApply`、`ArrowLoop`（単一パスシード付き）を実装します（`ArrowZero` / `ArrowPlus` は実装しません）。ほとんどのアローパイプラインは `FnA` で構築されます。
 
 
 ### KleisliF と CokleisliF

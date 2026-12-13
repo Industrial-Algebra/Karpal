@@ -5,11 +5,15 @@ use crate::category::Category;
 
 /// Arrow: a Category that can lift pure functions and operate on products.
 ///
-/// Laws:
-/// - arr(id) == id()
-/// - arr(|a| g(f(a))) == compose(arr(g), arr(f))
-/// - first(arr(f)) == arr(|(a, c)| (f(a), c))
-/// - first(compose(f, g)) == compose(first(f), first(g))
+/// Laws (Hughes / Paterson):
+/// - Identity: `arr(id) == id()`
+/// - Composition: `arr(|a| g(f(a))) == compose(arr(g), arr(f))`
+/// - Extension: `first(arr(f)) == arr(|(a, c)| (f(a), c))`
+/// - Functoriality: `first(compose(f, g)) == compose(first(f), first(g))`
+/// - Projection: `compose(arr(|(b, _)| b), first(f)) == compose(f, arr(|(a, _)| a))`
+/// - Naturality: `compose(arr(|(b, c)| (b, g(c))), first(f)) == compose(first(f), arr(|(a, c)| (a, g(c))))`
+/// - Associativity: `compose(arr(assoc), first(first(f))) == compose(first(f), arr(assoc))`
+///   where `assoc(((a, b), c)) = (a, (b, c))`
 pub trait Arrow: Category {
     /// Lift a pure function into an arrow.
     fn arr<A: Clone + 'static, B: Clone + 'static>(f: impl Fn(A) -> B + 'static) -> Self::P<A, B>;

@@ -7,10 +7,13 @@ use crate::arrow::Arrow;
 ///
 /// Uses `Result<L, R>` as the sum type, consistent with karpal-profunctor's Choice.
 ///
-/// Laws:
-/// - left(arr(f)) == arr(|r| r.map(f))
-/// - left(compose(f, g)) == compose(left(f), left(g))
-/// - compose(arr(Ok), f) == compose(left(f), arr(Ok))
+/// Laws (Hughes / Paterson):
+/// - Extension: `left(arr(f)) == arr(|r| r.map(f))`
+/// - Functoriality: `left(compose(f, g)) == compose(left(f), left(g))`
+/// - Injection: `compose(arr(Ok), f) == compose(left(f), arr(Ok))`
+/// - Naturality: `compose(arr(|r| r.map_err(g)), left(f)) == compose(left(f), arr(|r| r.map_err(g)))`
+/// - Associativity: `compose(arr(assocsum), left(left(f))) == compose(left(f), arr(assocsum))`
+///   where `assocsum(Ok(Ok(a))) = Ok(a)`, `assocsum(Ok(Err(b))) = Err(Ok(b))`, `assocsum(Err(c)) = Err(Err(c))`
 pub trait ArrowChoice: Arrow {
     /// Route the Ok branch through the arrow, passing Err through.
     fn left<A: Clone + 'static, B: Clone + 'static, C: Clone + 'static>(

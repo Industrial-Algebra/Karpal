@@ -9,5 +9,6 @@ use crate::semigroupoid::Semigroupoid;
 /// - Left identity:  compose(id(), f) == f
 /// - Right identity: compose(f, id()) == f
 pub trait Category: Semigroupoid {
+    /// The identity morphism on `A`.
     fn id<A: Clone + 'static>() -> Self::P<A, A>;
 }
