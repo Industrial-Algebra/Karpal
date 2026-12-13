@@ -21,3 +21,4 @@ alloc = ["karpal-core/alloc"]
 [dev-dependencies]
 proptest.workspace = true
 toml.workspace = true
+serde_json = "1"

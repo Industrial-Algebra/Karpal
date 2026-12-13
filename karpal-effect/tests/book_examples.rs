@@ -15,14 +15,17 @@
 //! notation, bodyless signatures) and are not compiled. The number of examples
 //! is asserted, so a new one cannot be added without passing through here.
 //!
-//! The check runs whenever the crate is inside the Karpal source checkout,
-//! which is detected from the workspace manifest directly above the crate (see
-//! [`classify`]); there, a missing chapter is a failure. Outside the checkout —
-//! a published crate, or one vendored into another workspace — the book is not
-//! alongside and the check skips, saying so.
+//! The check runs whenever the crate is inside the Karpal source checkout, as
+//! Cargo reports it (see [`common`]); there, a missing chapter is a failure.
+//! Outside the checkout — a published crate, or one vendored into another
+//! workspace — the book is not alongside and the check skips, saying so.
+
+mod common;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+
+use common::Where;
 
 /// (chapter label, path relative to the repository root)
 const CHAPTERS: &[(&str, &str)] = &[
@@ -33,56 +36,32 @@ const CHAPTERS: &[(&str, &str)] = &[
 /// Runnable examples per chapter, in file order.
 const EXPECTED: &[(&str, usize)] = &[("en", 5), ("ja", 1)];
 
-/// Everything this test reads, relative to the checkout root.
-const REQUIRED: &[&str] = &[
-    "book/src/reference/effect-system.md",
-    "book-ja/src/reference/effect-system.md",
-    "karpal-core/Cargo.toml",
-];
-
-/// The Karpal repository, as the root `Cargo.toml` declares it.
-const REPOSITORY: &str = "https://github.com/Industrial-Algebra/Karpal";
-
-/// Crates whose joint presence in a workspace's `members` identifies it as
-/// Karpal's, whatever the manifest declares as its repository: a fork may edit
-/// the URL, but it does not rename or drop these.
-const SIGNATURE: &[&str] = &[
-    "karpal-effect",
-    "karpal-proof-derive",
-    "karpal-verify-derive",
-];
-
 #[test]
 fn every_runnable_book_example_compiles() {
-    let root = match source_checkout() {
+    let co = match common::source_checkout() {
         Where::Published => {
             eprintln!("skipping: the crate is not inside the Karpal source checkout");
             return;
         }
-        Where::Source(root) => root,
+        Where::Source(co) => co,
     };
+    let root = &co.root;
     // Inside the checkout every input of this test is required; a missing one
-    // is a failure to report, never a reason to look published.
-    for rel in REQUIRED {
-        let path = root.join(rel);
-        assert!(
-            path.exists(),
-            "{} is missing from the Karpal checkout at {}",
-            path.display(),
+    // is a failure to report, never a reason to look published. The chapters
+    // are read through `common::require`; the dependency's directory is taken
+    // from Cargo's own list of members, so the layout is not assumed.
+    let core = co.package_dir("karpal-core").unwrap_or_else(|| {
+        panic!(
+            "the workspace at {} has no member package `karpal-core`, which the book examples need",
             root.display()
-        );
-    }
+        )
+    });
     let scratch = scratch_dir();
-    write_scratch_manifest(&root, &scratch);
+    write_scratch_manifest(Path::new(env!("CARGO_MANIFEST_DIR")), core, &scratch);
 
     let mut bins = Vec::new();
     for (label, rel) in CHAPTERS {
-        let text = std::fs::read_to_string(root.join(rel)).unwrap_or_else(|e| {
-            panic!(
-                "{}: {e} (required inside the checkout)",
-                root.join(rel).display()
-            )
-        });
+        let text = common::require(root, rel);
         let examples: Vec<&str> = rust_fences(&text)
             .filter(|b| b.contains("karpal_effect"))
             .collect();
@@ -163,9 +142,7 @@ fn scratch_dir() -> PathBuf {
     dir
 }
 
-fn write_scratch_manifest(root: &Path, scratch: &Path) {
-    let effect = root.join("karpal-effect");
-    let core = root.join("karpal-core");
+fn write_scratch_manifest(effect: &Path, core: &Path, scratch: &Path) {
     let manifest = format!(
         "[package]\nname = \"book-examples\"\nversion = \"0.0.0\"\nedition = \"2021\"\n\n\
          [dependencies]\n\
@@ -176,147 +153,6 @@ fn write_scratch_manifest(root: &Path, scratch: &Path) {
         core.display().to_string()
     );
     std::fs::write(scratch.join("Cargo.toml"), manifest).expect("write scratch manifest");
-}
-
-/// Whether this crate sits inside the Karpal source checkout.
-#[derive(Debug, PartialEq)]
-enum Where {
-    /// Not in the checkout — a published crate, or one vendored into another
-    /// workspace. The book is not alongside; there is nothing to compile.
-    Published,
-    /// In the checkout, rooted at the given path.
-    Source(PathBuf),
-}
-
-/// Decide from the workspace manifest directly above the crate, if there is
-/// one.
-///
-/// The checkout is identified by that manifest *itself*, in either of two
-/// independent ways: it declares the Karpal repository URL, or its member list
-/// carries Karpal's signature ([`SIGNATURE`]) — so a fork that edits the URL is
-/// still recognised, and so is a checkout whose derive crates are one day
-/// renamed. No other file is consulted. (An earlier version asked whether
-/// `karpal-discovery/data/concepts.toml` existed — an unrelated file, whose
-/// absence made an otherwise intact checkout look published, and the check
-/// skipped silently with a broken chapter in place.)
-///
-/// The error direction is deliberate: a manifest that looks like Karpal's but
-/// lacks a chapter is reported as a failure naming the chapter, never as a
-/// reason to look published.
-fn classify(manifest_above: Option<&str>) -> Where {
-    let Some(text) = manifest_above else {
-        return Where::Published;
-    };
-    // `str::parse` reads a bare TOML *value*; a document needs `from_str`
-    let Ok(doc) = toml::from_str::<toml::Value>(text) else {
-        return Where::Published;
-    };
-    let workspace = doc.get("workspace");
-    let members: Vec<&str> = workspace
-        .and_then(|w| w.get("members"))
-        .and_then(toml::Value::as_array)
-        .map(|ms| ms.iter().filter_map(|m| m.as_str()).collect())
-        .unwrap_or_default();
-    let has_signature = SIGNATURE.iter().all(|c| members.contains(c));
-    let declares_karpal = workspace
-        .and_then(|w| w.get("package"))
-        .and_then(|p| p.get("repository"))
-        .and_then(toml::Value::as_str)
-        .is_some_and(|r| r.trim_end_matches('/') == REPOSITORY);
-    if has_signature || declares_karpal {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .expect("the crate directory has a parent")
-            .to_path_buf();
-        Where::Source(root)
-    } else {
-        Where::Published
-    }
-}
-
-fn source_checkout() -> Where {
-    let manifest_above = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .map(|p| p.join("Cargo.toml"));
-    classify(
-        manifest_above
-            .and_then(|m| std::fs::read_to_string(m).ok())
-            .as_deref(),
-    )
-}
-
-#[test]
-fn checkout_detection_reads_the_workspace_manifest_itself() {
-    use Where::*;
-    let here = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .unwrap()
-        .to_path_buf();
-    let manifest = |members: &str, repository: &str| {
-        format!(
-            "[workspace]\nmembers = [{members}]\n[workspace.package]\nrepository = \"{repository}\"\n"
-        )
-    };
-    let signature = "\"karpal-effect\", \"karpal-proof-derive\", \"karpal-verify-derive\"";
-    let foreign = "https://example.com/other";
-
-    // no manifest above the crate, or one that is not TOML: nothing to go on
-    assert_eq!(classify(None), Published);
-    assert_eq!(classify(Some("not toml")), Published);
-
-    // a foreign workspace that merely vendors the crate (and even a few of its
-    // siblings, but not Karpal's signature) is not the checkout
-    assert_eq!(
-        classify(Some(&manifest("\"karpal-effect\"", foreign))),
-        Published
-    );
-    assert_eq!(
-        classify(Some(&manifest(
-            "\"karpal-core\", \"karpal-effect\"",
-            foreign
-        ))),
-        Published
-    );
-    assert_eq!(
-        classify(Some(&manifest(
-            "\"karpal-effect\", \"karpal-proof-derive\"",
-            foreign
-        ))),
-        Published,
-        "two of the three signature crates do not make the signature"
-    );
-
-    // Karpal's own manifest, abbreviated to the parts read
-    assert_eq!(
-        classify(Some(&format!(
-            "[workspace]\nmembers = [\"karpal-core\", {signature}]\n[workspace.package]\nversion = \"0.9.1\"\nrepository = \"{REPOSITORY}/\"\n"
-        ))),
-        Source(here.clone())
-    );
-
-    // a fork that edited the repository URL is still the checkout: the member
-    // list carries the signature
-    assert_eq!(
-        classify(Some(&manifest(signature, foreign))),
-        Source(here.clone())
-    );
-
-    // the loud direction, deliberately: a manifest that declares Karpal but
-    // lacks the member list is treated as the checkout, so a missing chapter
-    // is reported rather than skipped
-    assert_eq!(
-        classify(Some(&manifest("\"x\"", REPOSITORY))),
-        Source(here.clone()),
-        "the declared repository alone identifies the checkout"
-    );
-
-    // and read from disk rather than assumed — whichever way it goes, a
-    // detected checkout is rooted at this crate's parent directory. (This
-    // must also hold for a published or vendored crate, where the answer is
-    // `Published`; asserting `Source` here would fail there.)
-    if let Source(root) = source_checkout() {
-        assert_eq!(root, here);
-    }
 }
 
 #[test]
