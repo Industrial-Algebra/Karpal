@@ -5,10 +5,12 @@
 //! (audit Round 1, F6–F8).
 //!
 //! - The lawful `Sum` type's generated tests run here and must pass.
-//! - The unlawful `Subtract` / `Shadowed` types live in
-//!   `derive_soundness_must_fail.rs`; this binary spawns that one and asserts
-//!   its generated tests FAIL. If the derive tested `i32` (the strategy's
-//!   element type) or a same-named inherent method, they would pass instead.
+//! - The unlawful `Subtract` / `Shadowed` / `CloneShadow` / `EpsilonBad` types
+//!   live in `derive_soundness_must_fail.rs`; this binary spawns that one and
+//!   asserts EACH of its generated tests FAILS. If the derive tested `i32` (the
+//!   strategy's element type), a same-named inherent `combine`, duplicated
+//!   operands through an inherent `clone`, or skipped the epsilon comparison,
+//!   one of them would pass instead.
 //! - Strategy/annotated-type mismatches and generic inputs are compile-time
 //!   guarantees (see the bottom of this file).
 
@@ -99,10 +101,15 @@ fn generated_tests_fail_for_unlawful_types() {
         .collect();
     assert_eq!(
         ran.len(),
-        2,
-        "exactly the two broken types' generated tests must run:\n{stdout}\n{stderr}"
+        4,
+        "exactly the four broken types' generated tests must run:\n{stdout}\n{stderr}"
     );
-    for module in ["verify_semigroup_subtract", "verify_semigroup_shadowed"] {
+    for module in [
+        "verify_semigroup_subtract",
+        "verify_semigroup_shadowed",
+        "verify_semigroup_cloneshadow",
+        "verify_semigroup_epsilonbad",
+    ] {
         let line = stdout
             .lines()
             .find(|l| l.starts_with("test broken::") && l.contains(module))

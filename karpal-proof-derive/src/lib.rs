@@ -103,11 +103,19 @@ fn make_assert(
     right: proc_macro2::TokenStream,
 ) -> proc_macro2::TokenStream {
     if let Some(eps) = epsilon {
+        // `Sub` consumes the operands on non-`Copy` types: subtract clones and
+        // keep the originals for the diagnostic message.
         quote! {
+            #[allow(unused_variables)]
             let __left = #left;
+            #[allow(unused_variables)]
             let __right = #right;
+            let __diff = ::core::ops::Sub::sub(
+                ::core::clone::Clone::clone(&__left),
+                ::core::clone::Clone::clone(&__right),
+            );
             prop_assert!(
-                (__left - __right).abs() < #eps,
+                __diff.abs() < #eps,
                 "expected {:?} ≈ {:?} (epsilon {})", __left, __right, #eps
             );
         }
@@ -153,8 +161,8 @@ pub fn derive_verify_semigroup(input: TokenStream) -> TokenStream {
         &epsilon,
         quote! {
             <#name as __karpal_core::Semigroup>::combine(
-                <#name as __karpal_core::Semigroup>::combine(a.clone(), b.clone()),
-                c.clone(),
+                <#name as __karpal_core::Semigroup>::combine(<#name as ::core::clone::Clone>::clone(&a), <#name as ::core::clone::Clone>::clone(&b)),
+                <#name as ::core::clone::Clone>::clone(&c),
             )
         },
         quote! {
@@ -206,7 +214,7 @@ pub fn derive_verify_monoid(input: TokenStream) -> TokenStream {
         quote! {
             <#name as __karpal_core::Semigroup>::combine(
                 <#name as __karpal_core::Monoid>::empty(),
-                a.clone(),
+                <#name as ::core::clone::Clone>::clone(&a),
             )
         },
         quote! { a },
@@ -216,7 +224,7 @@ pub fn derive_verify_monoid(input: TokenStream) -> TokenStream {
         &epsilon,
         quote! {
             <#name as __karpal_core::Semigroup>::combine(
-                a.clone(),
+                <#name as ::core::clone::Clone>::clone(&a),
                 <#name as __karpal_core::Monoid>::empty(),
             )
         },
@@ -267,7 +275,7 @@ pub fn derive_verify_group(input: TokenStream) -> TokenStream {
         &epsilon,
         quote! {
             <#name as __karpal_core::Semigroup>::combine(
-                <#name as __karpal_algebra::Group>::invert(a.clone()),
+                <#name as __karpal_algebra::Group>::invert(<#name as ::core::clone::Clone>::clone(&a)),
                 a,
             )
         },
@@ -278,7 +286,7 @@ pub fn derive_verify_group(input: TokenStream) -> TokenStream {
         &epsilon,
         quote! {
             <#name as __karpal_core::Semigroup>::combine(
-                a.clone(),
+                <#name as ::core::clone::Clone>::clone(&a),
                 <#name as __karpal_algebra::Group>::invert(a),
             )
         },
@@ -328,7 +336,7 @@ pub fn derive_verify_commutative(input: TokenStream) -> TokenStream {
     let assert_comm = make_assert(
         &epsilon,
         quote! {
-            <#name as __karpal_core::Semigroup>::combine(a.clone(), b.clone())
+            <#name as __karpal_core::Semigroup>::combine(<#name as ::core::clone::Clone>::clone(&a), <#name as ::core::clone::Clone>::clone(&b))
         },
         quote! { <#name as __karpal_core::Semigroup>::combine(b, a) },
     );
@@ -372,8 +380,8 @@ pub fn derive_verify_semiring(input: TokenStream) -> TokenStream {
         &epsilon,
         quote! {
             <#name as __karpal_algebra::Semiring>::add(
-                <#name as __karpal_algebra::Semiring>::add(a.clone(), b.clone()),
-                c.clone(),
+                <#name as __karpal_algebra::Semiring>::add(<#name as ::core::clone::Clone>::clone(&a), <#name as ::core::clone::Clone>::clone(&b)),
+                <#name as ::core::clone::Clone>::clone(&c),
             )
         },
         quote! {
@@ -386,7 +394,7 @@ pub fn derive_verify_semiring(input: TokenStream) -> TokenStream {
     let assert_add_comm = make_assert(
         &epsilon,
         quote! {
-            <#name as __karpal_algebra::Semiring>::add(a.clone(), b.clone())
+            <#name as __karpal_algebra::Semiring>::add(<#name as ::core::clone::Clone>::clone(&a), <#name as ::core::clone::Clone>::clone(&b))
         },
         quote! { <#name as __karpal_algebra::Semiring>::add(b, a) },
     );
@@ -394,7 +402,7 @@ pub fn derive_verify_semiring(input: TokenStream) -> TokenStream {
         &epsilon,
         quote! {
             <#name as __karpal_algebra::Semiring>::add(
-                a.clone(),
+                <#name as ::core::clone::Clone>::clone(&a),
                 <#name as __karpal_algebra::Semiring>::zero(),
             )
         },
@@ -404,8 +412,8 @@ pub fn derive_verify_semiring(input: TokenStream) -> TokenStream {
         &epsilon,
         quote! {
             <#name as __karpal_algebra::Semiring>::mul(
-                <#name as __karpal_algebra::Semiring>::mul(a.clone(), b.clone()),
-                c.clone(),
+                <#name as __karpal_algebra::Semiring>::mul(<#name as ::core::clone::Clone>::clone(&a), <#name as ::core::clone::Clone>::clone(&b)),
+                <#name as ::core::clone::Clone>::clone(&c),
             )
         },
         quote! {
@@ -420,7 +428,7 @@ pub fn derive_verify_semiring(input: TokenStream) -> TokenStream {
         quote! {
             <#name as __karpal_algebra::Semiring>::mul(
                 <#name as __karpal_algebra::Semiring>::one(),
-                a.clone(),
+                <#name as ::core::clone::Clone>::clone(&a),
             )
         },
         quote! { a },
@@ -429,7 +437,7 @@ pub fn derive_verify_semiring(input: TokenStream) -> TokenStream {
         &epsilon,
         quote! {
             <#name as __karpal_algebra::Semiring>::mul(
-                a.clone(),
+                <#name as ::core::clone::Clone>::clone(&a),
                 <#name as __karpal_algebra::Semiring>::one(),
             )
         },
@@ -439,13 +447,13 @@ pub fn derive_verify_semiring(input: TokenStream) -> TokenStream {
         &epsilon,
         quote! {
             <#name as __karpal_algebra::Semiring>::mul(
-                a.clone(),
-                <#name as __karpal_algebra::Semiring>::add(b.clone(), c.clone()),
+                <#name as ::core::clone::Clone>::clone(&a),
+                <#name as __karpal_algebra::Semiring>::add(<#name as ::core::clone::Clone>::clone(&b), <#name as ::core::clone::Clone>::clone(&c)),
             )
         },
         quote! {
             <#name as __karpal_algebra::Semiring>::add(
-                <#name as __karpal_algebra::Semiring>::mul(a.clone(), b),
+                <#name as __karpal_algebra::Semiring>::mul(<#name as ::core::clone::Clone>::clone(&a), b),
                 <#name as __karpal_algebra::Semiring>::mul(a, c),
             )
         },
@@ -454,13 +462,13 @@ pub fn derive_verify_semiring(input: TokenStream) -> TokenStream {
         &epsilon,
         quote! {
             <#name as __karpal_algebra::Semiring>::mul(
-                <#name as __karpal_algebra::Semiring>::add(a.clone(), b.clone()),
-                c.clone(),
+                <#name as __karpal_algebra::Semiring>::add(<#name as ::core::clone::Clone>::clone(&a), <#name as ::core::clone::Clone>::clone(&b)),
+                <#name as ::core::clone::Clone>::clone(&c),
             )
         },
         quote! {
             <#name as __karpal_algebra::Semiring>::add(
-                <#name as __karpal_algebra::Semiring>::mul(a, c.clone()),
+                <#name as __karpal_algebra::Semiring>::mul(a, <#name as ::core::clone::Clone>::clone(&c)),
                 <#name as __karpal_algebra::Semiring>::mul(b, c),
             )
         },
@@ -587,7 +595,7 @@ pub fn derive_verify_ring(input: TokenStream) -> TokenStream {
         &epsilon,
         quote! {
             <#name as __karpal_algebra::Semiring>::add(
-                <#name as __karpal_algebra::Ring>::negate(a.clone()),
+                <#name as __karpal_algebra::Ring>::negate(<#name as ::core::clone::Clone>::clone(&a)),
                 a,
             )
         },
@@ -598,7 +606,7 @@ pub fn derive_verify_ring(input: TokenStream) -> TokenStream {
         &epsilon,
         quote! {
             <#name as __karpal_algebra::Semiring>::add(
-                a.clone(),
+                <#name as ::core::clone::Clone>::clone(&a),
                 <#name as __karpal_algebra::Ring>::negate(a),
             )
         },
@@ -658,7 +666,7 @@ pub fn derive_verify_lattice(input: TokenStream) -> TokenStream {
                     let a: #name = a;
                     let b: #name = b;
                     prop_assert_eq!(
-                        <#name as __karpal_algebra::Lattice>::meet(a.clone(), b.clone()),
+                        <#name as __karpal_algebra::Lattice>::meet(<#name as ::core::clone::Clone>::clone(&a), <#name as ::core::clone::Clone>::clone(&b)),
                         <#name as __karpal_algebra::Lattice>::meet(b, a),
                     );
                 }
@@ -668,7 +676,7 @@ pub fn derive_verify_lattice(input: TokenStream) -> TokenStream {
                     let a: #name = a;
                     let b: #name = b;
                     prop_assert_eq!(
-                        <#name as __karpal_algebra::Lattice>::join(a.clone(), b.clone()),
+                        <#name as __karpal_algebra::Lattice>::join(<#name as ::core::clone::Clone>::clone(&a), <#name as ::core::clone::Clone>::clone(&b)),
                         <#name as __karpal_algebra::Lattice>::join(b, a),
                     );
                 }
@@ -680,8 +688,8 @@ pub fn derive_verify_lattice(input: TokenStream) -> TokenStream {
                     let c: #name = c;
                     prop_assert_eq!(
                         <#name as __karpal_algebra::Lattice>::meet(
-                            <#name as __karpal_algebra::Lattice>::meet(a.clone(), b.clone()),
-                            c.clone(),
+                            <#name as __karpal_algebra::Lattice>::meet(<#name as ::core::clone::Clone>::clone(&a), <#name as ::core::clone::Clone>::clone(&b)),
+                            <#name as ::core::clone::Clone>::clone(&c),
                         ),
                         <#name as __karpal_algebra::Lattice>::meet(
                             a,
@@ -697,8 +705,8 @@ pub fn derive_verify_lattice(input: TokenStream) -> TokenStream {
                     let c: #name = c;
                     prop_assert_eq!(
                         <#name as __karpal_algebra::Lattice>::join(
-                            <#name as __karpal_algebra::Lattice>::join(a.clone(), b.clone()),
-                            c.clone(),
+                            <#name as __karpal_algebra::Lattice>::join(<#name as ::core::clone::Clone>::clone(&a), <#name as ::core::clone::Clone>::clone(&b)),
+                            <#name as ::core::clone::Clone>::clone(&c),
                         ),
                         <#name as __karpal_algebra::Lattice>::join(
                             a,
@@ -711,7 +719,7 @@ pub fn derive_verify_lattice(input: TokenStream) -> TokenStream {
                 fn meet_idempotence(a in #strategy) {
                     let a: #name = a;
                     prop_assert_eq!(
-                        <#name as __karpal_algebra::Lattice>::meet(a.clone(), a.clone()),
+                        <#name as __karpal_algebra::Lattice>::meet(<#name as ::core::clone::Clone>::clone(&a), <#name as ::core::clone::Clone>::clone(&a)),
                         a,
                     );
                 }
@@ -720,7 +728,7 @@ pub fn derive_verify_lattice(input: TokenStream) -> TokenStream {
                 fn join_idempotence(a in #strategy) {
                     let a: #name = a;
                     prop_assert_eq!(
-                        <#name as __karpal_algebra::Lattice>::join(a.clone(), a.clone()),
+                        <#name as __karpal_algebra::Lattice>::join(<#name as ::core::clone::Clone>::clone(&a), <#name as ::core::clone::Clone>::clone(&a)),
                         a,
                     );
                 }
@@ -731,8 +739,8 @@ pub fn derive_verify_lattice(input: TokenStream) -> TokenStream {
                     let b: #name = b;
                     prop_assert_eq!(
                         <#name as __karpal_algebra::Lattice>::meet(
-                            a.clone(),
-                            <#name as __karpal_algebra::Lattice>::join(a.clone(), b),
+                            <#name as ::core::clone::Clone>::clone(&a),
+                            <#name as __karpal_algebra::Lattice>::join(<#name as ::core::clone::Clone>::clone(&a), b),
                         ),
                         a,
                     );
@@ -744,8 +752,8 @@ pub fn derive_verify_lattice(input: TokenStream) -> TokenStream {
                     let b: #name = b;
                     prop_assert_eq!(
                         <#name as __karpal_algebra::Lattice>::join(
-                            a.clone(),
-                            <#name as __karpal_algebra::Lattice>::meet(a.clone(), b),
+                            <#name as ::core::clone::Clone>::clone(&a),
+                            <#name as __karpal_algebra::Lattice>::meet(<#name as ::core::clone::Clone>::clone(&a), b),
                         ),
                         a,
                     );

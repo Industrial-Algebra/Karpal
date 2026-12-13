@@ -49,4 +49,48 @@ mod broken {
             Shadowed(self.0 - other.0)
         }
     }
+
+    /// R2-1 (the reviewer's Round 2 fixture): a lawful `Clone` derive, but an
+    /// inherent `clone(&self)` that returns the NEGATED value. The generated
+    /// equation must duplicate operands through `Clone::clone`, not through
+    /// this method — otherwise the sampled triple is a counterexample that
+    /// the generated test nevertheless accepts.
+    #[derive(Clone, Debug, PartialEq, VerifySemigroup)]
+    #[verify(strategy = "proptest::prelude::Just(CloneShadow(1))")]
+    pub struct CloneShadow(i32);
+
+    impl CloneShadow {
+        pub fn clone(&self) -> Self {
+            CloneShadow(-self.0)
+        }
+    }
+
+    impl Semigroup for CloneShadow {
+        fn combine(self, other: Self) -> Self {
+            CloneShadow(self.0 - other.0)
+        }
+    }
+
+    /// R2-3 error path: a non-`Copy` carrier whose `combine` is not
+    /// associative beyond the tolerance, so the generated approximate
+    /// assertion must FAIL and its diagnostic must still be able to borrow the
+    /// operands the subtraction consumed.
+    #[derive(Clone, Debug, PartialEq, VerifySemigroup)]
+    #[verify(strategy = "(0f64..10.0).prop_map(EpsilonBad)", epsilon = "1e-10")]
+    pub struct EpsilonBad(f64);
+
+    impl Semigroup for EpsilonBad {
+        fn combine(self, other: Self) -> Self {
+            // `a + b + 0.1a`: the left- and right-nested sums differ by a
+            // term that does not cancel on positive samples.
+            EpsilonBad(self.0 + other.0 + 0.1 * self.0)
+        }
+    }
+
+    impl core::ops::Sub for EpsilonBad {
+        type Output = f64;
+        fn sub(self, other: Self) -> f64 {
+            self.0 - other.0
+        }
+    }
 }
