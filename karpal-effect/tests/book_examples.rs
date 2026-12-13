@@ -307,6 +307,69 @@ fn tokens(info: &str) -> impl Iterator<Item = &str> {
     info.split([',', ' ', '\t']).filter(|t| !t.is_empty())
 }
 
+/// The active compiler's host target triple, read from `rustc -vV` (`host: …`)
+/// and cached once per process — the exact target string rustdoc matches
+/// `ignore-<cfg>` against.
+fn host_triple() -> &'static str {
+    static HOST: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    HOST.get_or_init(|| {
+        let rustc = std::env::var("RUSTC").unwrap_or_else(|_| "rustc".to_owned());
+        let out = Command::new(&rustc)
+            .arg("-vV")
+            .output()
+            .unwrap_or_else(|e| panic!("spawn {rustc} -vV: {e}"));
+        assert!(out.status.success(), "{rustc} -vV failed");
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        stdout
+            .lines()
+            .find_map(|l| l.strip_prefix("host: ").map(|s| s.trim().to_owned()))
+            .unwrap_or_else(|| panic!("{rustc} -vV had no `host:` line:\n{stdout}"))
+    })
+}
+
+/// Rustdoc's info-string tokens, handling both plain comma/space-separated
+/// tokens and pandoc-style `{...}` attribute blocks (e.g. `{.rust}`,
+/// `{.rust .no_run}`, `{class=foo .rust}`). Key-value attributes (`k=v`)
+/// inside braces are skipped as non-lang tokens; leading `.` on a class token
+/// inside braces is stripped so `.rust` yields `"rust"`.
+fn rustdoc_tokens(info: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let bytes = info.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        while i < bytes.len() && matches!(bytes[i], b' ' | b'\t' | b',') {
+            i += 1;
+        }
+        if i >= bytes.len() {
+            break;
+        }
+        if bytes[i] == b'{' {
+            i += 1;
+            let start = i;
+            while i < bytes.len() && bytes[i] != b'}' {
+                i += 1;
+            }
+            let inner = &info[start..i];
+            if i < bytes.len() && bytes[i] == b'}' {
+                i += 1;
+            }
+            for part in inner.split([',', ' ', '\t']).filter(|s| !s.is_empty()) {
+                if part.contains('=') {
+                    continue;
+                }
+                out.push(part.strip_prefix('.').unwrap_or(part));
+            }
+        } else {
+            let start = i;
+            while i < bytes.len() && !matches!(bytes[i], b' ' | b'\t' | b',' | b'{') {
+                i += 1;
+            }
+            out.push(&info[start..i]);
+        }
+    }
+    out
+}
+
 /// Whether rustdoc would compile a fence with this info string, following
 /// `rustdoc::html::markdown::LangString::parse` (with unlabelled fences
 /// excluded as not-an-example here):
@@ -320,11 +383,10 @@ fn tokens(info: &str) -> impl Iterator<Item = &str> {
 /// - `custom` sets `seen_custom_tag = true`.
 /// - Any other token sets `seen_other_tags = true`.
 /// - `ignore-*` overrides `ignore` (`Ignore::Some` vs `Ignore::All`); a
-///   conditional `ignore-<cfg>` is only ignored when `<cfg>` matches the host
-///   target (`std::env::consts::ARCH` / `OS` / `FAMILY` — here `ignore-x`
-///   matches `x86_64`, while `ignore-should_panic` does not).
+///   conditional `ignore-<cfg>` is only ignored when `<cfg>` is a substring of
+///   the compiler's actual host target triple (`rustc -vV`).
 fn rustdoc_compiles(info: &str) -> bool {
-    let ts: Vec<&str> = tokens(info).collect();
+    let ts = rustdoc_tokens(info);
     if ts.is_empty() {
         return false;
     }
@@ -373,15 +435,7 @@ fn rustdoc_compiles(info: &str) -> bool {
         return false;
     }
     if !ignores.is_empty() {
-        // rustdoc's `Ignore::Some(ignores)` overrides `Ignore::All` and ignores
-        // the test if any entry matches the target triple substring (e.g. `x`
-        // in `x86_64`, `linux`, `unix`).
-        let host = format!(
-            "{}-{}-{}",
-            std::env::consts::ARCH,
-            std::env::consts::OS,
-            std::env::consts::FAMILY
-        );
+        let host = host_triple();
         return !ignores.iter().any(|s| host.contains(s));
     }
     !ignore_all
@@ -682,6 +736,12 @@ const ATTRIBUTES: &[(&str, bool, bool, Decision)] = &[
     ("allow_fail", false, false, Decision::NotAnExample),
     ("allow_fail,no_run", false, false, Decision::NotAnExample),
     ("edition2024,foo", false, false, Decision::NotAnExample),
+    // F34: conditional ignore matches the compiler's actual host triple
+    ("ignore-unix", false, false, Decision::Compile),
+    // F35: rustdoc's pandoc-style `{.rust}` brace/dot syntax
+    ("{.rust}", false, false, Decision::Compile),
+    ("{.rust .no_run}", false, false, Decision::Compile),
+    ("{.rust .ignore}", false, false, Decision::NotAnExample),
 ];
 
 /// What this guard does with a fence.
