@@ -9,45 +9,77 @@
 //! breaking change — which is what happened in 0.10 (the State example kept a
 //! `Box<dyn Fn>` continuation after the carrier became `Rc`).
 //!
+//! # What counts as an example
+//!
+//! Three tools read a fence's info string, and each has its own rule. The
+//! guard's rule is their union, so that nothing a reader can run, or
+//! `mdbook test` would compile, escapes it.
+//!
+//! * **rustdoc** (`mdbook test` hands each chapter to `rustdoc --test`): a
+//!   fence whose first token is `rust` is compiled, unless a token is exactly
+//!   `ignore` or `compile_fail`. An unlabelled fence is Rust for rustdoc; it is
+//!   not an example here, because no reader can run it — the chapters' schematic
+//!   fences are unlabelled.
+//! * **mdBook v0.4.40** — the release `netlify.toml` deploys — offers a
+//!   **playground** when the class string it builds from the info string
+//!   (whitespace becomes commas) *contains* `language-rust`, and either contains
+//!   none of `ignore`, `noplayground`, `noplaypen` (with the book's playground
+//!   runnable, the default), or contains `mdbook-runnable`. Being substring
+//!   tests, they also match `rusty`, `ignored` and `ignore-should_panic`.
+//! * **mdBook 0.5.3** does the same on a *set* of comma- and whitespace-split
+//!   classes, so for it `rusty` is not Rust, `ignored` and `ignore-should_panic`
+//!   are not `ignore`, and — in both — `mdbook-runnable` overrides `ignore`.
+//!
+//! A fence **must compile** when rustdoc would compile it or either renderer
+//! would offer it as a playground — with two exceptions, both the author's
+//! explicit declaration. `compile_fail` says the code must not compile.
+//! `ignore` opts out, as it does for mdBook, unless `mdbook-runnable` overrides
+//! it, as it does for mdBook. An attribute that changes *how* a body is compiled
+//! — `test_harness`, `standalone_crate`, an edition other than the crate's — is
+//! refused by name: this guard compiles a body one way, as mdBook does, inside a
+//! `fn main` in edition 2024.
+//!
+//! Every one of those rules was read off the tool, not off its documentation.
+//! [`ATTRIBUTES`] is a chapter of thirty spellings built with `mdbook build`
+//! under both mdBooks and with `mdbook test`; [`ORACLE`] is one of sixteen fence
+//! spellings given to `mdbook test`. Both are pinned below, with the tools'
+//! answers.
+//!
+//! # What counts as a fence
+//!
 //! **The Markdown is parsed by the parser mdBook itself renders with** — the
 //! same way the `karpal-optics` guard does
-//! (`karpal-optics/tests/book_examples_sync.rs`), and for the reason its
-//! rounds recorded. Two versions are used, because two mdBooks matter:
-//! [`OPTIONS_DEPLOYED`] is what mdBook **v0.4.40** embeds (`pulldown-cmark`
-//! 0.10) — the release `netlify.toml` installs to build the site — and that is
-//! the one that selects the examples; [`OPTIONS_CURRENT`] is what mdBook
-//! **0.5.3** embeds (`pulldown-cmark` 0.13), and the guard asserts that it
-//! selects the very same fences. A fence inside a block quote or a list item,
-//! a tilde fence, a wider fence, a space after the backticks, CRLF, a block
-//! left unclosed: each is whatever CommonMark makes it, read by the parser,
-//! not by a rule of this file's own.
+//! (`karpal-optics/tests/book_examples_sync.rs`) — in the two versions that
+//! matter: [`OPTIONS_DEPLOYED`] is what v0.4.40 embeds (`pulldown-cmark` 0.10)
+//! and [`OPTIONS_CURRENT`] what 0.5.3 embeds (`pulldown-cmark` 0.13), each
+//! configured as its mdBook configures it by default. A fence inside a block
+//! quote or a list item, a tilde fence, a wider fence, a space after the
+//! backticks, CRLF, a block left unclosed: each is whatever CommonMark makes
+//! it, read by the parser, not by a rule of this file's own.
 //!
-//! **Which fences are examples is mdBook's rule.** A fence is runnable when
-//! its info string's first token is `rust` and it carries no `ignore` token
-//! ([`runnable`]); tokens are split on commas and whitespace. The rule was
-//! read off the tool, not off its documentation: a chapter of sixteen
-//! spellings ([`ORACLE`]) was given to `mdbook test` under each installed
-//! mdBook, v0.4.40 and 0.5.3, and both agreed on every *fenced* block —
-//! compiling ` ```rust `, a tilde fence, a four-backtick fence, `rust,no_run`,
-//! `rust,noplaypen`, `rust,should_panic`, a fence inside `>`, a fence inside a
-//! list item, ` ``` rust `, and a fence left unclosed at the end; ignoring
-//! `rust,ignore`, `rust, ignore` and `ignore,rust`; and seeing neither `
-//! ```Rust ` nor ` ```rusty ` as Rust. (`mdbook test` hands each chapter to
-//! `rustdoc --test` rather than to the renderer's parser, so it follows
-//! rustdoc where the two differ: it also compiles an indented code block, as
-//! the literal text it is.) The corpus is pinned for both parsers.
+//! The two parsers must agree on the runnable fences of a chapter
+//! ([`disagreement`]). Where they differ, the syntax is one that only the newer
+//! mdBook reads — a fence in a definition list, for 0.5.3 enables definition
+//! lists and 0.4.40 does not — and the deployed renderer would show it
+//! literally; the guard fails, naming the line, rather than choosing. An
+//! **indented** code block whose first line looks like a Rust fence
+//! ([`fence_look_alikes`]) is refused by its line for the same reason: mdBook
+//! shows it literally, backticks and all.
 //!
-//! One authoring mistake is refused by name: an **indented** code block whose
-//! first line looks like a Rust fence ([`fence_look_alikes`]). mdBook shows
-//! such a block literally, backticks and all, so it is not an example; the
-//! count would drop, and this says why.
+//! Of the fences that must compile, one that **names the crate** (`karpal_effect`)
+//! is an example and is compiled, verbatim, as the body of a `main`. The others
+//! are schematic (trait outlines, representation notes, law notation, bodyless
+//! signatures) and are not compiled. The number of examples per chapter is
+//! asserted, so a new one cannot be added without passing through here.
 //!
-//! Of the runnable fences, one that **names the crate** (`karpal_effect`) is
-//! an example and must compile, verbatim, as the body of a `main`. Runnable
-//! fences that do not name the crate are schematic (trait outlines,
-//! representation notes, law notation, bodyless signatures) and are not
-//! compiled. The number of examples per chapter is asserted, so a new one
-//! cannot be added without passing through here.
+//! # How a body is compiled
+//!
+//! As mdBook compiles it. Lines rustdoc hides — a `#` alone, or a `#` followed
+//! by one space, after any leading whitespace — are restored, `##` loses one
+//! `#`, and the rule is line-based exactly as rustdoc's is ([`unhide`]; it does
+//! not know a string literal from code, and neither does rustdoc). The leading
+//! blank lines and inner attributes then stay outside the `fn main` that
+//! receives the rest ([`partition_source`], mdBook's own split).
 //!
 //! The check runs whenever the crate is inside the Karpal source checkout, as
 //! Cargo reports it (see [`common`]); there, a missing chapter is a failure.
@@ -61,14 +93,22 @@ use std::process::Command;
 
 use common::Where;
 
-/// (chapter label, path relative to the repository root)
-const CHAPTERS: &[(&str, &str)] = &[
-    ("en", "book/src/reference/effect-system.md"),
-    ("ja", "book-ja/src/reference/effect-system.md"),
+/// (chapter label, chapter path, the mdBook configuration that renders it),
+/// paths relative to the repository root.
+const CHAPTERS: &[(&str, &str, &str)] = &[
+    ("en", "book/src/reference/effect-system.md", "book.toml"),
+    (
+        "ja",
+        "book-ja/src/reference/effect-system.md",
+        "book-ja/book.toml",
+    ),
 ];
 
 /// Runnable examples per chapter, in file order.
 const EXPECTED: &[(&str, usize)] = &[("en", 5), ("ja", 1)];
+
+/// The edition this crate is written in; the examples are compiled in it.
+const EDITION: &str = "2024";
 
 #[test]
 fn every_runnable_book_example_compiles() {
@@ -82,8 +122,9 @@ fn every_runnable_book_example_compiles() {
     let root = &co.root;
     // Inside the checkout every input of this test is required; a missing one
     // is a failure to report, never a reason to look published. The chapters
-    // are read through `common::require`; the dependency's directory is taken
-    // from Cargo's own list of members, so the layout is not assumed.
+    // and configurations are read through `common::require`; the dependency's
+    // directory is taken from Cargo's own list of members, so the layout is
+    // not assumed.
     let core = co.package_dir("karpal-core").unwrap_or_else(|| {
         panic!(
             "the workspace at {} has no member package `karpal-core`, which the book examples need",
@@ -94,7 +135,7 @@ fn every_runnable_book_example_compiles() {
     write_scratch_manifest(Path::new(env!("CARGO_MANIFEST_DIR")), core, &scratch);
 
     let mut bins = Vec::new();
-    for (label, rel) in CHAPTERS {
+    for (label, rel, config) in CHAPTERS {
         let text = common::require(root, rel);
         let look_alikes = fence_look_alikes(&text, &indented_deployed(&text));
         assert!(
@@ -103,12 +144,15 @@ fn every_runnable_book_example_compiles() {
              mdBook shows them literally, backticks and all, so they are not examples; \
              remove the indentation"
         );
+        let runnable = playground_runnable(root, config);
+        if let Some(why) = disagreement(&text, runnable) {
+            panic!("{rel}: {why}");
+        }
         let fences = fences_deployed(&text);
         let examples: Vec<&Fence> = fences
             .iter()
-            .filter(|f| runnable(&f.info) && f.body.contains("karpal_effect"))
+            .filter(|f| example(&f.info, runnable, rel) && f.body.contains("karpal_effect"))
             .collect();
-        assert_renderers_agree(rel, &text);
         let expected = EXPECTED
             .iter()
             .find(|(l, _)| l == label)
@@ -154,15 +198,19 @@ const OPTIONS_DEPLOYED: pulldown_cmark_0_10::Options = pulldown_cmark_0_10::Opti
     .union(pulldown_cmark_0_10::Options::ENABLE_TASKLISTS)
     .union(pulldown_cmark_0_10::Options::ENABLE_HEADING_ATTRIBUTES);
 
-/// The `Options` mdBook 0.5.3 passes: the same five plus smart punctuation.
-/// The parity asserted below is what shows the difference changes no selected
-/// fence on these chapters.
+/// The `Options` mdBook 0.5.3 passes for a book with default settings
+/// (`MarkdownOptions::default`: smart punctuation, definition lists and
+/// admonitions all on): the five above, plus `ENABLE_SMART_PUNCTUATION`,
+/// `ENABLE_DEFINITION_LIST` and — for admonitions — `ENABLE_GFM`. Definition
+/// lists are the one that reads fences the deployed renderer does not.
 const OPTIONS_CURRENT: pulldown_cmark::Options = pulldown_cmark::Options::ENABLE_TABLES
     .union(pulldown_cmark::Options::ENABLE_FOOTNOTES)
     .union(pulldown_cmark::Options::ENABLE_STRIKETHROUGH)
     .union(pulldown_cmark::Options::ENABLE_TASKLISTS)
     .union(pulldown_cmark::Options::ENABLE_HEADING_ATTRIBUTES)
-    .union(pulldown_cmark::Options::ENABLE_SMART_PUNCTUATION);
+    .union(pulldown_cmark::Options::ENABLE_SMART_PUNCTUATION)
+    .union(pulldown_cmark::Options::ENABLE_DEFINITION_LIST)
+    .union(pulldown_cmark::Options::ENABLE_GFM);
 
 /// One fenced code block: where it opens, its info string, its body.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -176,7 +224,7 @@ struct Fence {
 }
 
 /// One extractor per `pulldown-cmark` version, identical apart from the crate
-/// it calls — which is what makes the parity assertion mean anything.
+/// it calls — which is what makes the comparison between them mean anything.
 macro_rules! extractor {
     ($fences:ident, $indented:ident, $pc:ident, $options:ident) => {
         /// Every fenced code block in `md`, in document order.
@@ -250,13 +298,147 @@ extractor!(
     OPTIONS_CURRENT
 );
 
-/// Whether mdBook renders a fence as a runnable Rust block: the first token
-/// of its info string is `rust`, and no token is `ignore`. Tokens are split on
-/// commas and whitespace; the language is case-sensitive.
-fn runnable(info: &str) -> bool {
-    let mut tokens = info.split([',', ' ', '\t']).filter(|t| !t.is_empty());
-    tokens.next() == Some("rust") && !tokens.any(|t| t == "ignore")
+// ---------------------------------------------------------------------------------------
+// The rule: which fences must compile
+// ---------------------------------------------------------------------------------------
+
+/// The tokens of an info string: split on commas and whitespace.
+fn tokens(info: &str) -> impl Iterator<Item = &str> {
+    info.split([',', ' ', '\t']).filter(|t| !t.is_empty())
 }
+
+/// Whether rustdoc would compile a fence with this info string: its first
+/// token is `rust`, and no token is exactly `ignore` or `compile_fail`.
+fn rustdoc_compiles(info: &str) -> bool {
+    let mut t = tokens(info);
+    t.next() == Some("rust") && !t.any(|x| x == "ignore" || x == "compile_fail")
+}
+
+/// Whether mdBook **v0.4.40** would offer a fence as a playground. It builds
+/// one class string from the info string — whitespace becomes commas — and
+/// tests it by substring, so `rusty`, `ignored` and `ignore-should_panic` match
+/// too. `runnable` is the book's `output.html.playground.runnable`.
+fn playground_deployed(info: &str, runnable: bool) -> bool {
+    let classes: String = format!(
+        "language-{}",
+        info.chars()
+            .map(|c| if c == ' ' || c == '\t' { ',' } else { c })
+            .filter(|c| !c.is_whitespace())
+            .collect::<String>()
+    );
+    classes.contains("language-rust")
+        && ((!classes.contains("ignore")
+            && !classes.contains("noplayground")
+            && !classes.contains("noplaypen")
+            && runnable)
+            || classes.contains("mdbook-runnable"))
+}
+
+/// Whether mdBook **0.5.3** would offer a fence as a playground: the same
+/// conditions on a set of classes, so each is an exact token.
+fn playground_current(info: &str, runnable: bool) -> bool {
+    let classes: Vec<&str> = tokens(info).collect();
+    classes.first() == Some(&"rust")
+        && ((!classes.contains(&"ignore")
+            && !classes.contains(&"noplayground")
+            && !classes.contains(&"noplaypen")
+            && runnable)
+            || classes.contains(&"mdbook-runnable"))
+}
+
+/// Attributes that change how a body is compiled, and that this guard
+/// therefore refuses by name rather than compiling the wrong thing.
+const REFUSED: &[&str] = &[
+    "test_harness",
+    "standalone_crate",
+    "edition2015",
+    "edition2018",
+    "edition2021",
+];
+
+/// Whether a fence with this info string must compile here ([the module's
+/// rule](self#what-counts-as-an-example)); `where_` names the chapter in a
+/// refusal.
+fn example(info: &str, runnable: bool, where_: &str) -> bool {
+    let offered = playground_deployed(info, runnable) || playground_current(info, runnable);
+    if !(offered || rustdoc_compiles(info)) {
+        return false;
+    }
+    if tokens(info).any(|t| t == "compile_fail") {
+        // the author's declaration that the code must not compile
+        return false;
+    }
+    if let Some(a) = tokens(info).find(|t| REFUSED.contains(t)) {
+        panic!(
+            "{where_}: a Rust fence with `{a}` cannot be compiled by this guard, which compiles a \
+             body inside `fn main` in edition {EDITION}, as mdBook does; remove the attribute or \
+             teach the guard"
+        );
+    }
+    true
+}
+
+/// The book's `output.html.playground.runnable`, default `true`, from its
+/// configuration; required, and required to parse, inside the checkout.
+fn playground_runnable(root: &Path, config: &str) -> bool {
+    let text = common::require(root, config);
+    let value: toml::Value = toml::from_str(&text)
+        .unwrap_or_else(|e| panic!("{config}: not a valid mdBook configuration: {e}"));
+    value
+        .get("output")
+        .and_then(|o| o.get("html"))
+        .and_then(|h| h.get("playground"))
+        .and_then(|p| p.get("runnable"))
+        .and_then(toml::Value::as_bool)
+        .unwrap_or(true)
+}
+
+// ---------------------------------------------------------------------------------------
+// The two renderers must read the chapter alike
+// ---------------------------------------------------------------------------------------
+
+/// The examples each parser finds in `md` — runnable by the module's rule —
+/// as (line, info string, body).
+fn examples_as_read(fences: &[Fence], runnable: bool) -> Vec<(usize, &str, &str)> {
+    fences
+        .iter()
+        .filter(|f| example(&f.info, runnable, "the chapter"))
+        .map(|f| (f.line, f.info.as_str(), f.body.as_str()))
+        .collect()
+}
+
+/// Why the mdBook Netlify deploys and the current mdBook would not read the
+/// same examples off this chapter, if they would not. The examples only the
+/// newer mdBook sees are the ones the deployed renderer shows literally.
+fn disagreement(md: &str, runnable: bool) -> Option<String> {
+    let deployed_fences = fences_deployed(md);
+    let current_fences = fences_current(md);
+    let deployed = examples_as_read(&deployed_fences, runnable);
+    let current = examples_as_read(&current_fences, runnable);
+    let only_current: Vec<usize> = current
+        .iter()
+        .filter(|k| !deployed.contains(k))
+        .map(|k| k.0)
+        .collect();
+    let only_deployed: Vec<usize> = deployed
+        .iter()
+        .filter(|k| !current.contains(k))
+        .map(|k| k.0)
+        .collect();
+    if only_current.is_empty() && only_deployed.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "mdBook v0.4.40 (the deployed renderer) and 0.5.3 do not read the same examples: \
+         line(s) {only_current:?} are runnable fences only under mdBook 0.5.3 — v0.4.40 shows \
+         them literally, so write them in a syntax both read (a fence at the top level, or in a \
+         block quote or list item); line(s) {only_deployed:?} only under v0.4.40"
+    ))
+}
+
+// ---------------------------------------------------------------------------------------
+// Fences that are not fences
+// ---------------------------------------------------------------------------------------
 
 /// Of the indented code blocks opening at `lines` in `md`, those whose first
 /// line looks like a runnable fence: what an author wrote meaning an example.
@@ -268,39 +450,231 @@ fn fence_look_alikes(md: &str, lines: &[usize]) -> Vec<usize> {
             md.lines().nth(n - 1).is_some_and(|l| {
                 let t = l.trim_start();
                 (t.starts_with("```") || t.starts_with("~~~"))
-                    && runnable(t.trim_start_matches(['`', '~']).trim())
+                    && rustdoc_compiles(t.trim_start_matches(['`', '~']).trim())
             })
         })
         .collect()
 }
 
-/// The runnable fences of a chapter, for comparison: where each opens, its
-/// info string, and its body.
-fn runnable_as_read(fences: &[Fence]) -> Vec<(usize, &str, &str)> {
-    fences
-        .iter()
-        .filter(|f| runnable(&f.info))
-        .map(|f| (f.line, f.info.as_str(), f.body.as_str()))
-        .collect()
+// ---------------------------------------------------------------------------------------
+// Compiling a body as mdBook does
+// ---------------------------------------------------------------------------------------
+
+/// The lines rustdoc hides, restored. A `#` alone on a line, or a `#` followed
+/// by one space, after any leading whitespace, is a hidden line: the marker
+/// goes, the line stays. `##` loses one `#`. `#[…]` and `#` followed by a tab
+/// are not markers. Line-based, as rustdoc's rule is — inside a string literal
+/// too.
+fn unhide(body: &str) -> String {
+    let kept: Vec<String> = body
+        .split('\n')
+        .filter_map(|line| {
+            let indent = line.len() - line.trim_start().len();
+            let t = &line[indent..];
+            match () {
+                _ if t == "#" => None,
+                _ if t.starts_with("# ") => Some([&line[..indent], &t[2..]].concat()),
+                _ if t.starts_with("##") => Some([&line[..indent], &t[1..]].concat()),
+                _ => Some(line.to_owned()),
+            }
+        })
+        .collect();
+    kept.join("\n")
 }
 
-/// That the mdBook Netlify deploys and the current mdBook read the same
-/// runnable fences off one chapter. If they ever differ, the selection above
-/// follows the deployed one and this says so.
-fn assert_renderers_agree(rel: &str, text: &str) {
-    let deployed = fences_deployed(text);
-    let current = fences_current(text);
+/// mdBook's own split of an example: the leading blank lines and inner
+/// attributes stay outside `fn main`; everything from the first other line on
+/// goes inside.
+fn partition_source(s: &str) -> (String, String) {
+    let mut after_header = false;
+    let mut before = String::new();
+    let mut after = String::new();
+    for line in s.lines() {
+        let trimline = line.trim();
+        let header = trimline.chars().all(char::is_whitespace) || trimline.starts_with("#![");
+        if !header || after_header {
+            after_header = true;
+            after.push_str(line);
+            after.push('\n');
+        } else {
+            before.push_str(line);
+            before.push('\n');
+        }
+    }
+    (before, after)
+}
+
+fn wrap(body: &str) -> String {
+    let (before, after) = partition_source(&unhide(body));
+    format!(
+        "// generated by tests/book_examples.rs — the verbatim body of a book fence, \
+         its hidden lines restored\n\
+         #![allow(unused_variables, unused_imports, unused_must_use, dead_code, unused_mut)]\n\
+         {before}fn main() {{\n{after}}}\n"
+    )
+}
+
+// ---------------------------------------------------------------------------------------
+// The tools' answers, pinned
+// ---------------------------------------------------------------------------------------
+
+/// A chapter of thirty fence spellings. For each, whether `mdbook build` under
+/// v0.4.40 and under 0.5.3 wrapped it in a playground (`<pre class="playground">`),
+/// read off the rendered HTML, and what this guard decides. Both books had
+/// default settings; the bodies were inert.
+///
+/// Where the two renderers differ, the difference is in their sources: v0.4.40
+/// tests a class string by substring (`hbs_renderer.rs`, `add_playground_pre`),
+/// 0.5.3 a set of classes (`html/tree.rs`, `update_code_blocks`).
+const ATTRIBUTES: &[(&str, bool, bool, Decision)] = &[
+    ("rust", true, true, Decision::Compile),
+    ("rust,no_run", true, true, Decision::Compile),
+    ("rust,ignore", false, false, Decision::NotAnExample),
+    // mdBook's explicit override of `ignore`
+    ("rust,ignore,mdbook-runnable", true, true, Decision::Compile),
+    ("rust,mdbook-runnable", true, true, Decision::Compile),
+    // no playground, but rustdoc compiles them, and so does this guard
+    ("rust,noplaypen", false, false, Decision::Compile),
+    ("rust,noplayground", false, false, Decision::Compile),
+    ("rust,should_panic", true, true, Decision::Compile),
+    // a playground in both renderers; the author's declaration that it must not compile
+    ("rust,compile_fail", true, true, Decision::NotAnExample),
+    ("Rust", false, false, Decision::NotAnExample),
+    // v0.4.40's substring test; 0.5.3 knows better
+    ("rusty", true, false, Decision::Compile),
+    ("rust, ignore", false, false, Decision::NotAnExample),
+    ("ignore,rust", false, false, Decision::NotAnExample),
+    (" rust", true, true, Decision::Compile),
+    // rustdoc's `ignore` is an exact token too, so it compiles these
+    ("rust,ignore-should_panic", false, true, Decision::Compile),
+    ("rust,editable", true, true, Decision::Compile),
+    ("rust,ignored", false, true, Decision::Compile),
+    ("text", false, false, Decision::NotAnExample),
+    // Rust for rustdoc; nothing a reader can run
+    ("", false, false, Decision::NotAnExample),
+    ("rust,allow_fail", true, true, Decision::Compile),
+    ("rust ,no_run", true, true, Decision::Compile),
+    // this guard compiles a body one way; these change how it is compiled
+    (
+        "rust,test_harness",
+        true,
+        true,
+        Decision::Refuse("test_harness"),
+    ),
+    (
+        "rust,standalone_crate",
+        true,
+        true,
+        Decision::Refuse("standalone_crate"),
+    ),
+    ("rust,edition2024", true, true, Decision::Compile),
+    ("rust,linenums", true, true, Decision::Compile),
+    ("rust,custom-class", true, true, Decision::Compile),
+    (
+        "rust,ignore,mdbook-runnable,editable",
+        true,
+        true,
+        Decision::Compile,
+    ),
+    ("rs", false, false, Decision::NotAnExample),
+];
+
+/// What this guard does with a fence.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Decision {
+    /// Compile it.
+    Compile,
+    /// Not an example: another language, or the author's opt-out.
+    NotAnExample,
+    /// An example this guard cannot compile faithfully; refused by name.
+    Refuse(&'static str),
+}
+
+#[test]
+fn the_attribute_oracle_pins_both_renderers_and_the_guard() {
+    for (info, deployed, current, decision) in ATTRIBUTES {
+        let (deployed, current) = (*deployed, *current);
+        // the parser yields an info string already trimmed
+        let info = info.trim();
+        assert_eq!(
+            playground_deployed(info, true),
+            deployed,
+            "v0.4.40 playground for {info:?}"
+        );
+        assert_eq!(
+            playground_current(info, true),
+            current,
+            "0.5.3 playground for {info:?}"
+        );
+        // with the book's playground switched off, only the override still offers one
+        assert_eq!(
+            playground_deployed(info, false) || playground_current(info, false),
+            tokens(info).any(|t| t == "mdbook-runnable") && (deployed || current),
+            "playground with runnable = false for {info:?}"
+        );
+        match decision {
+            Decision::Refuse(a) => {
+                let msg = std::panic::catch_unwind(|| example(info, true, "chapter.md"))
+                    .expect_err("a refused attribute must panic");
+                let msg = msg.downcast_ref::<String>().cloned().unwrap_or_default();
+                assert!(msg.contains(a) && msg.contains("chapter.md"), "{msg}");
+                // and nothing to refuse when the fence is not an example at all
+                assert!(!example(&format!("text,{a}"), true, "chapter.md"));
+            }
+            d => assert_eq!(
+                example(info, true, "chapter.md"),
+                *d == Decision::Compile,
+                "guard: {info:?}"
+            ),
+        }
+    }
+    // a book may switch its playground off; rustdoc still compiles, and so does this
+    assert!(example("rust", false, "c"));
+    assert!(example("rust,noplaypen", false, "c"));
+}
+
+/// A fence in a definition list: a playground under mdBook 0.5.3, which reads
+/// definition lists; under the deployed v0.4.40 the paragraph is shown
+/// literally and the stray closing fence swallows what follows.
+const DEFINITION_LIST: &str =
+    "Term\n: ```rust\n  compile_error!(\"in a definition list\");\n  ```\n";
+
+#[test]
+fn the_newer_mdbook_reads_fences_the_deployed_one_shows_literally() {
+    // v0.4.40 reads no definition list: the paragraph is shown literally, and
+    // the stray closing fence opens an unlabelled one that runs to the end
+    assert_eq!(seen(&fences_deployed(DEFINITION_LIST)), [(4, "")]);
+    let current = fences_current(DEFINITION_LIST);
     assert_eq!(
-        runnable_as_read(&deployed),
-        runnable_as_read(&current),
-        "{rel}: mdBook v0.4.40 and 0.5.3 disagree on the runnable fences"
+        seen(&current),
+        [(2, "rust")],
+        "0.5.3 reads the definition list"
+    );
+    assert_eq!(current[0].body, "compile_error!(\"in a definition list\");");
+    let why = disagreement(DEFINITION_LIST, true).expect("the renderers disagree");
+    assert!(
+        why.contains("[2]") && why.contains("only under mdBook 0.5.3"),
+        "{why}"
     );
 }
 
-/// The corpus `mdbook test` was run on: sixteen fence spellings, each body
-/// naming its block. Block 10 is the one that is not a fence: indented past
-/// three spaces at the top level, it is an indented code block that begins
-/// like a Rust fence.
+#[test]
+fn a_block_quoted_fence_is_a_fence_for_both() {
+    let md = "> ```rust,ignore,mdbook-runnable\n> compile_error!(\"in a block quote\");\n> ```\n";
+    for fences in [fences_deployed(md), fences_current(md)] {
+        assert_eq!(fences.len(), 1);
+        assert_eq!(fences[0].info, "rust,ignore,mdbook-runnable");
+        assert_eq!(fences[0].body, "compile_error!(\"in a block quote\");");
+    }
+    assert_eq!(disagreement(md, true), None);
+    assert!(example("rust,ignore,mdbook-runnable", true, "c"));
+}
+
+/// A chapter of sixteen fence spellings, each body naming its block, given to
+/// `mdbook test` under mdBook v0.4.40 and 0.5.3: both compiled 01, 02, 03, 06,
+/// 07, 08, 09, 10, 12, 13 and 16, and ignored 05, 14 and 15. Block 10 is not a
+/// fence: indented past three spaces at the top level, it is an indented code
+/// block that begins like a Rust fence.
 const ORACLE: &str = concat!(
     "# Oracle\n\n",
     "```rust\nlet block_01: () = \"block 01\";\n```\n\n",
@@ -322,14 +696,19 @@ const ORACLE: &str = concat!(
     "```rust\nlet block_13: () = \"block 13\";\n",
 );
 
-/// The blocks of [`ORACLE`] that are runnable fences, in document order, as
-/// mdBook renders them: what `mdbook test` compiled under both 0.4.40 and
-/// 0.5.3, less block 10, which it compiled only because it hands the chapter
-/// to `rustdoc --test`.
-const ORACLE_RUNNABLE: &[&str] = &[
-    "block_01", "block_02", "block_03", "block_06", "block_07", "block_08", "block_09", "block_12",
-    "block_16", "block_13",
+/// The blocks of [`ORACLE`] that are examples for this guard: what `mdbook
+/// test` compiled, and block 11, which the deployed mdBook offers as a
+/// playground by its substring test.
+const ORACLE_EXAMPLES: &[&str] = &[
+    "block_01", "block_02", "block_03", "block_06", "block_07", "block_08", "block_09", "block_11",
+    "block_12", "block_16", "block_13",
 ];
+
+/// Where each fence opens and with what info string: the shape of a chapter's
+/// fences, for comparison.
+fn seen(fences: &[Fence]) -> Vec<(usize, &str)> {
+    fences.iter().map(|f| (f.line, f.info.as_str())).collect()
+}
 
 /// The block each fence of the oracle names.
 fn block_name(fence: &Fence) -> &str {
@@ -341,20 +720,20 @@ fn block_name(fence: &Fence) -> &str {
 }
 
 #[test]
-fn the_oracle_selects_what_mdbook_renders() {
+fn the_fence_oracle_selects_what_mdbook_compiles() {
     for (which, fences) in [
         ("deployed", fences_deployed(ORACLE)),
         ("current", fences_current(ORACLE)),
     ] {
         let selected: Vec<&str> = fences
             .iter()
-            .filter(|f| runnable(&f.info))
+            .filter(|f| example(&f.info, true, "oracle"))
             .map(block_name)
             .collect();
         assert_eq!(
             selected,
-            ORACLE_RUNNABLE.to_vec(),
-            "{which} parser: mdBook's rule on the oracle"
+            ORACLE_EXAMPLES.to_vec(),
+            "{which} parser: the rule on the oracle"
         );
     }
     assert_eq!(
@@ -384,9 +763,9 @@ fn the_oracle_selects_what_mdbook_renders() {
 
 #[test]
 fn fence_extraction_matches_the_hand_count() {
-    let md = "a\n```rust\nlet x = karpal_effect::foo();\n```\nb\n``` rust\nfn schematic() {}\n```\n```text\nnot rust\n```\n```rust,ignore\nlet y = karpal_effect::ignored();\n```\n";
+    let md = "a\n```rust\nlet x = karpal_effect::foo();\n```\nb\n``` rust\nfn schematic() {}\n```\n```text\nnot rust\n```\n```rust,ignore\nlet y = karpal_effect::ignored();\n```\n```rust,ignore,mdbook-runnable\nlet z = karpal_effect::overridden();\n```\n";
     let all = fences_deployed(md);
-    assert_eq!(all.len(), 4, "the ```text fence is not a rust fence");
+    assert_eq!(all.len(), 5, "the ```text fence is not a rust fence");
     assert_eq!(
         all[0].body, "let x = karpal_effect::foo();",
         "verbatim, no final newline"
@@ -395,14 +774,15 @@ fn fence_extraction_matches_the_hand_count() {
     assert_eq!(all[1].info, "rust", "``` rust: the info string is trimmed");
     assert_eq!(all[2].info, "text");
     assert_eq!(all[3].info, "rust,ignore");
+    assert_eq!(all[4].info, "rust,ignore,mdbook-runnable");
     let examples: Vec<&Fence> = all
         .iter()
-        .filter(|f| runnable(&f.info) && f.body.contains("karpal_effect"))
+        .filter(|f| example(&f.info, true, "hand count") && f.body.contains("karpal_effect"))
         .collect();
     assert_eq!(
         examples.len(),
-        1,
-        "a rust,ignore fence is not runnable for mdBook, nor here"
+        2,
+        "not the rust,ignore fence; yes the one mdBook is told to run anyway"
     );
     assert!(fences_deployed("no fences").is_empty());
     assert!(indented_deployed("no code").is_empty());
@@ -413,16 +793,168 @@ fn fence_extraction_matches_the_hand_count() {
         )
         .is_empty()
     );
-    assert_eq!(fences_deployed(md), fences_current(md));
-    assert_eq!(indented_deployed(md), indented_current(md));
+    assert_eq!(disagreement(md, true), None);
 }
 
-fn wrap(body: &str) -> String {
-    format!(
-        "// generated by tests/book_examples.rs — the verbatim body of a book fence\n\
-         #![allow(unused_variables, unused_imports, unused_must_use, dead_code, unused_mut)]\n\
-         fn main() {{\n{body}\n}}\n"
-    )
+/// Hidden lines, as rustdoc restores them.
+///
+/// The rule was read off `rustdoc --test`, on nightly and on stable, which
+/// agreed: the rows below marked as run there say whether rustdoc compiled
+/// them. This guard must compile exactly what rustdoc compiled, so every row's
+/// restored body is compiled here too, with `rustc --emit=metadata`, and must
+/// agree with the last column.
+#[test]
+fn hidden_lines_are_restored_as_rustdoc_does() {
+    // (what, the body as the parser yields it, the same body restored, compiles)
+    let cases: &[(&str, &str, &str, bool)] = &[
+        (
+            "`# ` at column 0",
+            "fn main() {\n# let x: u32 = 1;\n    x;\n}",
+            "fn main() {\nlet x: u32 = 1;\n    x;\n}",
+            true,
+        ),
+        (
+            "`# ` after spaces",
+            "fn main() {\n    # let x: u32 = 1;\n    x;\n}",
+            "fn main() {\n    let x: u32 = 1;\n    x;\n}",
+            true,
+        ),
+        (
+            "`# ` after a tab",
+            "fn main() {\n\t# let x: u32 = 1;\n    x;\n}",
+            "fn main() {\n\tlet x: u32 = 1;\n    x;\n}",
+            true,
+        ),
+        (
+            "a bare `#` line",
+            "fn main() {\n#\n    let y = 2;\n}",
+            "fn main() {\n    let y = 2;\n}",
+            true,
+        ),
+        (
+            "`##` loses one `#`",
+            "##![allow(unused_doc_comments)]\nfn main() {}",
+            "#![allow(unused_doc_comments)]\nfn main() {}",
+            true,
+        ),
+        (
+            "an attribute is not a marker",
+            "#[allow(unused_variables)]\nfn main() {}",
+            "#[allow(unused_variables)]\nfn main() {}",
+            true,
+        ),
+        (
+            "`#` then a tab is not a marker",
+            "fn main() {\n#\tlet x: u32 = 1;\n    x;\n}",
+            "fn main() {\n#\tlet x: u32 = 1;\n    x;\n}",
+            false,
+        ),
+        (
+            "a hidden import",
+            "# use std::collections::HashMap;\nfn main() { let _m = HashMap::<u8, u8>::new(); }",
+            "use std::collections::HashMap;\nfn main() { let _m = HashMap::<u8, u8>::new(); }",
+            true,
+        ),
+        (
+            "the rule is line-based: inside a string literal too",
+            "fn main() {\n    let s = \"\n# not hidden\n\";\n    let _ = s;\n}",
+            "fn main() {\n    let s = \"\nnot hidden\n\";\n    let _ = s;\n}",
+            true,
+        ),
+        (
+            "`# ` not at a line start is untouched",
+            "fn main() {\n    let s = \"# visible\";\n    let _ = s;\n}",
+            "fn main() {\n    let s = \"# visible\";\n    let _ = s;\n}",
+            true,
+        ),
+        (
+            "`## let` is a visible `# let`",
+            "## let x: u32 = 1;\nfn main() { let _ = x; }",
+            "# let x: u32 = 1;\nfn main() { let _ = x; }",
+            false,
+        ),
+        (
+            "leading blank lines and inner attributes stay outside `fn main`",
+            "#![allow(unused)]\n# #![allow(dead_code)]\n\nlet a = 1;",
+            "#![allow(unused)]\n#![allow(dead_code)]\n\nlet a = 1;",
+            true,
+        ),
+        (
+            "only a hidden line, and no newline after it",
+            "fn main() {\n# }",
+            "fn main() {\n}",
+            true,
+        ),
+        (
+            "a hidden line in the middle",
+            "fn main() {\n    let a = 1;\n    # let c = a;\n    let d = c;\n}",
+            "fn main() {\n    let a = 1;\n    let c = a;\n    let d = c;\n}",
+            true,
+        ),
+        (
+            "a hidden first line",
+            "# let hidden = 1;\nlet visible = hidden;",
+            "let hidden = 1;\nlet visible = hidden;",
+            true,
+        ),
+        (
+            "hidden lines among visible ones",
+            "fn main() {\n# let a = 1;\n    let b = a;\n# let c = b;\n    let d = c;\n}",
+            "fn main() {\nlet a = 1;\n    let b = a;\nlet c = b;\n    let d = c;\n}",
+            true,
+        ),
+        (
+            "a hidden line that is not a statement",
+            "fn main() {\n    let a = 1;\n    # a comment();\n    let b = a;\n}",
+            "fn main() {\n    let a = 1;\n    a comment();\n    let b = a;\n}",
+            false,
+        ),
+        ("a bare `#` that is the whole body", "#", "", true),
+    ];
+
+    let dir = scratch_dir();
+    let rustc = std::env::var("RUSTC").unwrap_or_else(|_| "rustc".to_owned());
+    for (i, (what, body, restored, compiles)) in cases.iter().enumerate() {
+        assert_eq!(unhide(body), *restored, "{what}: the restored body");
+        let wrapped = wrap(body);
+        assert_eq!(
+            wrapped,
+            format!(
+                "// generated by tests/book_examples.rs — the verbatim body of a book fence, \
+                 its hidden lines restored\n\
+                 #![allow(unused_variables, unused_imports, unused_must_use, dead_code, unused_mut)]\n\
+                 {before}fn main() {{\n{after}}}\n",
+                before = partition_source(restored).0,
+                after = partition_source(restored).1
+            ),
+            "{what}: the wrapped source"
+        );
+        let file = dir.join(format!("case_{i}.rs"));
+        std::fs::write(&file, &wrapped).unwrap();
+        let out = Command::new(&rustc)
+            .arg("--edition")
+            .arg(EDITION)
+            .arg("--crate-type")
+            .arg("bin")
+            .arg("--emit=metadata")
+            .arg("-o")
+            .arg(dir.join(format!("case_{i}.meta")))
+            .arg(&file)
+            .output()
+            .unwrap_or_else(|e| panic!("spawn {rustc}: {e}"));
+        assert_eq!(
+            out.status.success(),
+            *compiles,
+            "{what}: this guard {} the body, but it must do exactly what rustdoc did\n{}",
+            if out.status.success() {
+                "compiles"
+            } else {
+                "rejects"
+            },
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 fn scratch_dir() -> PathBuf {
@@ -437,7 +969,7 @@ fn scratch_dir() -> PathBuf {
 
 fn write_scratch_manifest(effect: &Path, core: &Path, scratch: &Path) {
     let manifest = format!(
-        "[package]\nname = \"book-examples\"\nversion = \"0.0.0\"\nedition = \"2021\"\n\n\
+        "[package]\nname = \"book-examples\"\nversion = \"0.0.0\"\nedition = \"{EDITION}\"\n\n\
          [dependencies]\n\
          karpal-effect = {{ path = {:?} }}\n\
          karpal-core = {{ path = {:?} }}\n\n\
