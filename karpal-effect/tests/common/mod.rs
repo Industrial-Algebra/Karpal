@@ -49,6 +49,15 @@ use std::process::Command;
 /// The Karpal repository, as a root `Cargo.toml` may declare it.
 const REPOSITORY: &str = "https://github.com/Industrial-Algebra/Karpal";
 
+/// Whether a declared repository is the Karpal repository's: the same URL,
+/// modulo a trailing slash and a `.git` suffix — the spellings git tooling
+/// writes for one location. Compared exactly otherwise.
+fn declares_karpal(repository: &str) -> bool {
+    let url = repository.trim_end_matches('/');
+    let url = url.strip_suffix(".git").unwrap_or(url);
+    url == REPOSITORY
+}
+
 /// Package names whose joint presence among a workspace's members identifies
 /// it as Karpal's, whatever the manifest declares as its repository.
 const SIGNATURE: &[&str] = &[
@@ -110,8 +119,8 @@ pub fn is_karpal(
         return false;
     }
     let has_signature = SIGNATURE.iter().all(|c| members.iter().any(|m| m == c));
-    let declares_karpal = repository.is_some_and(|r| r.trim_end_matches('/') == REPOSITORY);
-    has_signature || declares_karpal || marker
+    let declared = repository.is_some_and(declares_karpal);
+    has_signature || declared || marker
 }
 
 /// Whether `root` holds one of the repository's marker files: one of its two
@@ -290,6 +299,14 @@ mod tests {
             "URL alone, slash tolerated"
         );
         assert!(
+            is_karpal(root, here, &[], Some(&format!("{REPOSITORY}.git")), false),
+            "URL alone, .git suffix tolerated"
+        );
+        assert!(
+            !declares_karpal(&format!("{REPOSITORY}-mirror")),
+            "another repository is not this one"
+        );
+        assert!(
             is_karpal(root, here, &[], None, true),
             "a repository file alone"
         );
@@ -449,7 +466,7 @@ mod tests {
                     .get("package")?
                     .get("repository")?
                     .as_str()
-                    .map(|r| r.trim_end_matches('/') == REPOSITORY)
+                    .map(declares_karpal)
             })
             .unwrap_or(false);
         if !declares {
