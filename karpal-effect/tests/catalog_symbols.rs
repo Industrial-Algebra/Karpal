@@ -115,14 +115,14 @@ fn witness_list_matches_the_catalog() {
         eprintln!("skipping: {path} not present");
         return;
     };
-    // Every double-quoted string in the file that names a karpal-effect path —
-    // robust to both `["a", "b"]` on one line and one-string-per-line arrays.
-    let mut catalog: Vec<&str> = text
-        .split('"')
-        .enumerate()
-        .filter(|(i, s)| i % 2 == 1 && s.starts_with("karpal-effect::"))
-        .map(|(_, s)| s)
-        .collect();
+    // Every string VALUE in the parsed document that names a karpal-effect path.
+    // The file is parsed as TOML, not split on quotes: a quote inside a comment
+    // or a multi-line string is not a value, and a real parser is the only way
+    // to tell. Any key may carry a symbol path, so the whole tree is walked.
+    let doc: toml::Value =
+        toml::from_str(&text).unwrap_or_else(|e| panic!("{path} is not valid TOML: {e}"));
+    let mut catalog: Vec<&str> = Vec::new();
+    collect_effect_paths(&doc, &mut catalog);
     catalog.sort_unstable();
     catalog.dedup();
     let mut witness: Vec<&str> = WITNESS.to_vec();
@@ -132,4 +132,33 @@ fn witness_list_matches_the_catalog() {
         "karpal-discovery/data/concepts.toml `karpal-effect::` paths and the witness list \
          in this test differ — keep them in lockstep"
     );
+}
+
+/// Collect every string value under `v` that starts with `karpal-effect::`.
+fn collect_effect_paths<'a>(v: &'a toml::Value, out: &mut Vec<&'a str>) {
+    match v {
+        toml::Value::String(s) => {
+            if s.starts_with("karpal-effect::") {
+                out.push(s.as_str());
+            }
+        }
+        toml::Value::Array(items) => items.iter().for_each(|i| collect_effect_paths(i, out)),
+        toml::Value::Table(t) => t.values().for_each(|i| collect_effect_paths(i, out)),
+        _ => {}
+    }
+}
+
+#[test]
+fn a_quoted_path_inside_a_comment_is_not_a_symbol() {
+    // regression for the quote-splitting reader: this comment names a symbol
+    // that is not a value, and must not be reported as one
+    let doc: &str = r#"
+        # a comment with "karpal-effect::ghost_fn" in quotes
+        symbol_refs = ["karpal-effect::MonadTrans"]
+        note = "mentions karpal-effect::not_a_symbol_path mid-string"
+    "#;
+    let doc: toml::Value = toml::from_str(doc).unwrap();
+    let mut found = Vec::new();
+    collect_effect_paths(&doc, &mut found);
+    assert_eq!(found, ["karpal-effect::MonadTrans"]);
 }
