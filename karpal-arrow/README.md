@@ -15,7 +15,7 @@ HKT2
          └→ Arrow           arr(f), first, second, split, fanout
               ├→ ArrowChoice    left, right, splat, fanin
               ├→ ArrowApply     app  (≅ Monad)
-              ├→ ArrowLoop      loop_arrow  (D: Default)
+              ├→ ArrowLoop      loop_seeded (D: Default)
               └→ ArrowZero      zero_arrow
                    └→ ArrowPlus  plus(f, g)
 ```
@@ -25,10 +25,11 @@ HKT2
 Composable morphisms with an identity:
 
 ```rust
+use std::rc::Rc;
 use karpal_arrow::{Semigroupoid, Category, FnA};
 
-let f: Box<dyn Fn(i32) -> i32> = Box::new(|x| x + 1);
-let g: Box<dyn Fn(i32) -> i32> = Box::new(|x| x * 2);
+let f: Rc<dyn Fn(i32) -> i32> = Rc::new(|x| x + 1);
+let g: Rc<dyn Fn(i32) -> i32> = Rc::new(|x| x * 2);
 
 // compose: apply g then f
 let fg = FnA::compose(f, g);
@@ -84,7 +85,7 @@ assert_eq!(f(Ok(5)), Ok(10));
 assert_eq!(f(Err("nope")), Err("nope"));
 
 // fanin (|||): merge two arrows, one for each branch
-let handle: Box<dyn Fn(Result<i32, String>) -> String> = FnA::fanin(
+let handle: std::rc::Rc<dyn Fn(Result<i32, String>) -> String> = FnA::fanin(
     FnA::arr(|n: i32| format!("ok: {}", n)),
     FnA::arr(|e: String| format!("err: {}", e)),
 );
@@ -97,10 +98,11 @@ assert_eq!(handle(Err("bad".into())), "err: bad");
 Apply arrows from within a computation (equivalent in power to Monad):
 
 ```rust
+use std::rc::Rc;
 use karpal_arrow::{ArrowApply, FnA};
 
 let app = FnA::app::<i32, i32>();
-let double: Box<dyn Fn(i32) -> i32> = Box::new(|x| x * 2);
+let double: Rc<dyn Fn(i32) -> i32> = Rc::new(|x| x * 2);
 assert_eq!(app((double, 5)), 10);
 ```
 
