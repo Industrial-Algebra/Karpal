@@ -13,13 +13,19 @@
 //!
 //! 1. [`every_catalog_symbol_resolves`] compiles a `use` of each listed item —
 //!    a path that does not exist fails to *compile*, not just to run.
-//! 2. [`witness_list_matches_the_catalog`] reads the catalog at runtime (from
-//!    the repository; skipped when absent, as in a published tarball) and
+//! 2. [`witness_list_matches_the_catalog`] reads the catalog at runtime and
 //!    asserts the witness list and the catalog's `karpal-effect::` entries are
 //!    the same set — so adding a symbol to one side without the other fails.
+//!    Inside the Karpal source checkout the catalog is a required input: a
+//!    missing file is drift, and is reported, not skipped (the decision is
+//!    Cargo's — see [`common`]). Only a published crate, where the repository
+//!    is not alongside, skips.
 
 // The witness: one `use` line per catalog path. Keep this list and
 // `data/concepts.toml` in lockstep; the sync test below enforces it.
+
+mod common;
+
 use karpal_effect::{
     ApplicativeSt, ChainSt, ExceptTF, FunctorSt, MonadTrans, ReaderTF, StateTF, WriterTF,
     except_t_catch, except_t_run, except_t_throw, reader_t_ask, reader_t_local, reader_t_run,
@@ -105,22 +111,24 @@ fn every_catalog_symbol_resolves() {
 
 #[test]
 fn witness_list_matches_the_catalog() {
-    let path = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../karpal-discovery/data/concepts.toml"
-    );
-    let Ok(text) = std::fs::read_to_string(path) else {
-        // Published tarball: no repository alongside. The compile-time witness
-        // above still ran; only the two-sided sync is skipped.
-        eprintln!("skipping: {path} not present");
-        return;
+    let root = match common::source_checkout() {
+        common::Where::Published => {
+            // Published crate: no repository alongside. The compile-time witness
+            // above still ran; only the two-sided sync is skipped.
+            eprintln!("skipping: the crate is not inside the Karpal source checkout");
+            return;
+        }
+        common::Where::Source(co) => co.root,
     };
+    const CATALOG: &str = "karpal-discovery/data/concepts.toml";
+    let path = root.join(CATALOG);
+    let text = common::require(&root, CATALOG);
     // Every string VALUE in the parsed document that names a karpal-effect path.
     // The file is parsed as TOML, not split on quotes: a quote inside a comment
     // or a multi-line string is not a value, and a real parser is the only way
     // to tell. Any key may carry a symbol path, so the whole tree is walked.
-    let doc: toml::Value =
-        toml::from_str(&text).unwrap_or_else(|e| panic!("{path} is not valid TOML: {e}"));
+    let doc: toml::Value = toml::from_str(&text)
+        .unwrap_or_else(|e| panic!("{} is not valid TOML: {e}", path.display()));
     let mut catalog: Vec<&str> = Vec::new();
     collect_effect_paths(&doc, &mut catalog);
     catalog.sort_unstable();
