@@ -1,6 +1,11 @@
 // Copyright (C) 2026 Industrial Algebra
 // SPDX-License-Identifier: Apache-2.0
 
+#[cfg(all(not(feature = "std"), feature = "alloc"))]
+use alloc::rc::Rc;
+#[cfg(feature = "std")]
+use std::rc::Rc;
+
 use core::marker::PhantomData;
 
 use karpal_core::applicative::Applicative;
@@ -20,13 +25,15 @@ use crate::semigroupoid::Semigroupoid;
 /// Kleisli arrow: `A -> M<B>` for a Monad `M`.
 ///
 /// `KleisliF<M>` is a two-parameter type constructor where
-/// `P<A, B> = Box<dyn Fn(A) -> M::Of<B>>`.
+/// `P<A, B> = Rc<dyn Fn(A) -> M::Of<B>>`.
 ///
-/// Implements the full Arrow hierarchy when `M: Chain + Applicative`.
+/// Implements [`Semigroupoid`], [`Category`], [`Arrow`], [`ArrowChoice`], and
+/// [`ArrowApply`] when `M: Chain + Applicative + Functor`, plus [`ArrowZero`]
+/// and [`ArrowPlus`] when `M: Plus` (does not implement [`ArrowLoop`](crate::ArrowLoop)).
 pub struct KleisliF<M: HKT>(PhantomData<M>);
 
 impl<M: HKT> HKT2 for KleisliF<M> {
-    type P<A, B> = Box<dyn Fn(A) -> M::Of<B>>;
+    type P<A, B> = Rc<dyn Fn(A) -> M::Of<B>>;
 }
 
 impl<M: Chain + Applicative> Semigroupoid for KleisliF<M>
@@ -34,10 +41,10 @@ where
     M: 'static,
 {
     fn compose<A: Clone + 'static, B: Clone + 'static, C: Clone + 'static>(
-        f: Box<dyn Fn(B) -> M::Of<C>>,
-        g: Box<dyn Fn(A) -> M::Of<B>>,
-    ) -> Box<dyn Fn(A) -> M::Of<C>> {
-        Box::new(move |a| M::chain(g(a), &f))
+        f: Rc<dyn Fn(B) -> M::Of<C>>,
+        g: Rc<dyn Fn(A) -> M::Of<B>>,
+    ) -> Rc<dyn Fn(A) -> M::Of<C>> {
+        Rc::new(move |a| M::chain(g(a), |b| f(b)))
     }
 }
 
@@ -45,8 +52,8 @@ impl<M: Chain + Applicative> Category for KleisliF<M>
 where
     M: 'static,
 {
-    fn id<A: Clone + 'static>() -> Box<dyn Fn(A) -> M::Of<A>> {
-        Box::new(|a| M::pure(a))
+    fn id<A: Clone + 'static>() -> Rc<dyn Fn(A) -> M::Of<A>> {
+        Rc::new(|a| M::pure(a))
     }
 }
 
@@ -56,20 +63,20 @@ where
 {
     fn arr<A: Clone + 'static, B: Clone + 'static>(
         f: impl Fn(A) -> B + 'static,
-    ) -> Box<dyn Fn(A) -> M::Of<B>> {
-        Box::new(move |a| M::pure(f(a)))
+    ) -> Rc<dyn Fn(A) -> M::Of<B>> {
+        Rc::new(move |a| M::pure(f(a)))
     }
 
     fn first<A: Clone + 'static, B: Clone + 'static, C: Clone + 'static>(
-        pab: Box<dyn Fn(A) -> M::Of<B>>,
-    ) -> Box<dyn Fn((A, C)) -> M::Of<(B, C)>> {
-        Box::new(move |(a, c): (A, C)| M::fmap(pab(a), move |b| (b, c.clone())))
+        pab: Rc<dyn Fn(A) -> M::Of<B>>,
+    ) -> Rc<dyn Fn((A, C)) -> M::Of<(B, C)>> {
+        Rc::new(move |(a, c): (A, C)| M::fmap(pab(a), move |b| (b, c.clone())))
     }
 
     fn second<A: Clone + 'static, B: Clone + 'static, C: Clone + 'static>(
-        pab: Box<dyn Fn(A) -> M::Of<B>>,
-    ) -> Box<dyn Fn((C, A)) -> M::Of<(C, B)>> {
-        Box::new(move |(c, a): (C, A)| M::fmap(pab(a), move |b| (c.clone(), b)))
+        pab: Rc<dyn Fn(A) -> M::Of<B>>,
+    ) -> Rc<dyn Fn((C, A)) -> M::Of<(C, B)>> {
+        Rc::new(move |(c, a): (C, A)| M::fmap(pab(a), move |b| (c.clone(), b)))
     }
 }
 
@@ -78,18 +85,18 @@ where
     M: 'static,
 {
     fn left<A: Clone + 'static, B: Clone + 'static, C: Clone + 'static>(
-        pab: Box<dyn Fn(A) -> M::Of<B>>,
-    ) -> Box<dyn Fn(Result<A, C>) -> M::Of<Result<B, C>>> {
-        Box::new(move |r| match r {
+        pab: Rc<dyn Fn(A) -> M::Of<B>>,
+    ) -> Rc<dyn Fn(Result<A, C>) -> M::Of<Result<B, C>>> {
+        Rc::new(move |r| match r {
             Ok(a) => M::fmap(pab(a), Ok),
             Err(c) => M::pure(Err(c)),
         })
     }
 
     fn right<A: Clone + 'static, B: Clone + 'static, C: Clone + 'static>(
-        pab: Box<dyn Fn(A) -> M::Of<B>>,
-    ) -> Box<dyn Fn(Result<C, A>) -> M::Of<Result<C, B>>> {
-        Box::new(move |r| match r {
+        pab: Rc<dyn Fn(A) -> M::Of<B>>,
+    ) -> Rc<dyn Fn(Result<C, A>) -> M::Of<Result<C, B>>> {
+        Rc::new(move |r| match r {
             Ok(c) => M::pure(Ok(c)),
             Err(a) => M::fmap(pab(a), Err),
         })
@@ -101,8 +108,8 @@ where
     M: 'static,
 {
     fn app<A: Clone + 'static, B: Clone + 'static>()
-    -> Box<dyn Fn((Box<dyn Fn(A) -> M::Of<B>>, A)) -> M::Of<B>> {
-        Box::new(|(f, a)| f(a))
+    -> Rc<dyn Fn((Rc<dyn Fn(A) -> M::Of<B>>, A)) -> M::Of<B>> {
+        Rc::new(|(f, a)| f(a))
     }
 }
 
@@ -110,8 +117,8 @@ impl<M: Chain + Applicative + Functor + Plus> ArrowZero for KleisliF<M>
 where
     M: 'static,
 {
-    fn zero_arrow<A: Clone + 'static, B: Clone + 'static>() -> Box<dyn Fn(A) -> M::Of<B>> {
-        Box::new(|_| M::zero())
+    fn zero_arrow<A: Clone + 'static, B: Clone + 'static>() -> Rc<dyn Fn(A) -> M::Of<B>> {
+        Rc::new(|_| M::zero())
     }
 }
 
@@ -120,10 +127,10 @@ where
     M: 'static,
 {
     fn plus<A: Clone + 'static, B: Clone + 'static>(
-        f: Box<dyn Fn(A) -> M::Of<B>>,
-        g: Box<dyn Fn(A) -> M::Of<B>>,
-    ) -> Box<dyn Fn(A) -> M::Of<B>> {
-        Box::new(move |a: A| {
+        f: Rc<dyn Fn(A) -> M::Of<B>>,
+        g: Rc<dyn Fn(A) -> M::Of<B>>,
+    ) -> Rc<dyn Fn(A) -> M::Of<B>> {
+        Rc::new(move |a: A| {
             let fa = f(a.clone());
             let ga = g(a);
             M::alt(fa, ga)
@@ -140,16 +147,16 @@ mod tests {
 
     #[test]
     fn kleisli_compose() {
-        let f: Box<dyn Fn(i32) -> Option<i32>> = Box::new(|x| Some(x + 1));
-        let g: Box<dyn Fn(i32) -> Option<i32>> = Box::new(|x| Some(x * 2));
+        let f: Rc<dyn Fn(i32) -> Option<i32>> = Rc::new(|x| Some(x + 1));
+        let g: Rc<dyn Fn(i32) -> Option<i32>> = Rc::new(|x| Some(x * 2));
         let fg = KOpt::compose(f, g);
         assert_eq!(fg(3), Some(7)); // (3 * 2) + 1
     }
 
     #[test]
     fn kleisli_compose_short_circuits() {
-        let f: Box<dyn Fn(i32) -> Option<i32>> = Box::new(|x| Some(x + 1));
-        let g: Box<dyn Fn(i32) -> Option<i32>> = Box::new(|_| None);
+        let f: Rc<dyn Fn(i32) -> Option<i32>> = Rc::new(|x| Some(x + 1));
+        let g: Rc<dyn Fn(i32) -> Option<i32>> = Rc::new(|_| None);
         let fg = KOpt::compose(f, g);
         assert_eq!(fg(3), None);
     }
@@ -168,28 +175,28 @@ mod tests {
 
     #[test]
     fn kleisli_first() {
-        let f: Box<dyn Fn(i32) -> Option<i32>> = Box::new(|x| Some(x * 2));
+        let f: Rc<dyn Fn(i32) -> Option<i32>> = Rc::new(|x| Some(x * 2));
         let first = KOpt::first::<i32, i32, &str>(f);
         assert_eq!(first((5, "hi")), Some((10, "hi")));
     }
 
     #[test]
     fn kleisli_first_none() {
-        let f: Box<dyn Fn(i32) -> Option<i32>> = Box::new(|_| None);
+        let f: Rc<dyn Fn(i32) -> Option<i32>> = Rc::new(|_| None);
         let first = KOpt::first::<i32, i32, &str>(f);
         assert_eq!(first((5, "hi")), None);
     }
 
     #[test]
     fn kleisli_second() {
-        let f: Box<dyn Fn(i32) -> Option<i32>> = Box::new(|x| Some(x * 2));
+        let f: Rc<dyn Fn(i32) -> Option<i32>> = Rc::new(|x| Some(x * 2));
         let second = KOpt::second::<i32, i32, &str>(f);
         assert_eq!(second(("hi", 5)), Some(("hi", 10)));
     }
 
     #[test]
     fn kleisli_left() {
-        let f: Box<dyn Fn(i32) -> Option<i32>> = Box::new(|x| Some(x * 2));
+        let f: Rc<dyn Fn(i32) -> Option<i32>> = Rc::new(|x| Some(x * 2));
         let left = KOpt::left::<i32, i32, &str>(f);
         assert_eq!(left(Ok(5)), Some(Ok(10)));
         assert_eq!(left(Err("nope")), Some(Err("nope")));
@@ -197,7 +204,7 @@ mod tests {
 
     #[test]
     fn kleisli_left_none() {
-        let f: Box<dyn Fn(i32) -> Option<i32>> = Box::new(|_| None);
+        let f: Rc<dyn Fn(i32) -> Option<i32>> = Rc::new(|_| None);
         let left = KOpt::left::<i32, i32, &str>(f);
         assert_eq!(left(Ok(5)), None);
     }
@@ -205,7 +212,7 @@ mod tests {
     #[test]
     fn kleisli_app() {
         let app = KOpt::app::<i32, i32>();
-        let double: Box<dyn Fn(i32) -> Option<i32>> = Box::new(|x| Some(x * 2));
+        let double: Rc<dyn Fn(i32) -> Option<i32>> = Rc::new(|x| Some(x * 2));
         assert_eq!(app((double, 5)), Some(10));
     }
 
@@ -217,16 +224,16 @@ mod tests {
 
     #[test]
     fn kleisli_plus() {
-        let f: Box<dyn Fn(i32) -> Option<i32>> = Box::new(|_| None);
-        let g: Box<dyn Fn(i32) -> Option<i32>> = Box::new(|x| Some(x * 2));
+        let f: Rc<dyn Fn(i32) -> Option<i32>> = Rc::new(|_| None);
+        let g: Rc<dyn Fn(i32) -> Option<i32>> = Rc::new(|x| Some(x * 2));
         let fg = KOpt::plus(f, g);
         assert_eq!(fg(5), Some(10));
     }
 
     #[test]
     fn kleisli_plus_first_wins() {
-        let f: Box<dyn Fn(i32) -> Option<i32>> = Box::new(|x| Some(x + 1));
-        let g: Box<dyn Fn(i32) -> Option<i32>> = Box::new(|x| Some(x * 2));
+        let f: Rc<dyn Fn(i32) -> Option<i32>> = Rc::new(|x| Some(x + 1));
+        let g: Rc<dyn Fn(i32) -> Option<i32>> = Rc::new(|x| Some(x * 2));
         let fg = KOpt::plus(f, g);
         assert_eq!(fg(5), Some(6)); // first succeeds
     }
@@ -244,9 +251,9 @@ mod law_tests {
         // Semigroupoid associativity
         #[test]
         fn associativity(x in any::<i16>()) {
-            let f = || -> Box<dyn Fn(i16) -> Option<i16>> { Box::new(|a| Some(a.wrapping_add(1))) };
-            let g = || -> Box<dyn Fn(i16) -> Option<i16>> { Box::new(|a| Some(a.wrapping_mul(2))) };
-            let h = || -> Box<dyn Fn(i16) -> Option<i16>> { Box::new(|a| Some(a.wrapping_sub(3))) };
+            let f = || -> Rc<dyn Fn(i16) -> Option<i16>> { Rc::new(|a| Some(a.wrapping_add(1))) };
+            let g = || -> Rc<dyn Fn(i16) -> Option<i16>> { Rc::new(|a| Some(a.wrapping_mul(2))) };
+            let h = || -> Rc<dyn Fn(i16) -> Option<i16>> { Rc::new(|a| Some(a.wrapping_sub(3))) };
 
             let left = KOpt::compose(f(), KOpt::compose(g(), h()));
             let right = KOpt::compose(KOpt::compose(f(), g()), h());
@@ -256,7 +263,7 @@ mod law_tests {
         // Category left identity
         #[test]
         fn left_identity(x in any::<i16>()) {
-            let f = || -> Box<dyn Fn(i16) -> Option<i16>> { Box::new(|a| Some(a.wrapping_mul(2))) };
+            let f = || -> Rc<dyn Fn(i16) -> Option<i16>> { Rc::new(|a| Some(a.wrapping_mul(2))) };
             let left = KOpt::compose(KOpt::id(), f());
             let right = f();
             prop_assert_eq!(left(x), right(x));
@@ -265,7 +272,7 @@ mod law_tests {
         // Category right identity
         #[test]
         fn right_identity(x in any::<i16>()) {
-            let f = || -> Box<dyn Fn(i16) -> Option<i16>> { Box::new(|a| Some(a.wrapping_mul(2))) };
+            let f = || -> Rc<dyn Fn(i16) -> Option<i16>> { Rc::new(|a| Some(a.wrapping_mul(2))) };
             let left = KOpt::compose(f(), KOpt::id());
             let right = f();
             prop_assert_eq!(left(x), right(x));
@@ -282,7 +289,7 @@ mod law_tests {
         // ArrowZero left absorption: compose(zero_arrow(), f) == zero_arrow()
         #[test]
         fn zero_left_absorption(x in any::<i16>()) {
-            let f = || -> Box<dyn Fn(i16) -> Option<i16>> { Box::new(|a| Some(a.wrapping_mul(2))) };
+            let f = || -> Rc<dyn Fn(i16) -> Option<i16>> { Rc::new(|a| Some(a.wrapping_mul(2))) };
             let left = KOpt::compose(KOpt::zero_arrow::<i16, i16>(), f());
             let right = KOpt::zero_arrow::<i16, i16>();
             prop_assert_eq!(left(x), right(x));
@@ -291,7 +298,7 @@ mod law_tests {
         // ArrowPlus left identity: plus(zero_arrow(), f) == f
         #[test]
         fn plus_left_identity(x in any::<i16>()) {
-            let f = || -> Box<dyn Fn(i16) -> Option<i16>> { Box::new(|a| Some(a.wrapping_mul(2))) };
+            let f = || -> Rc<dyn Fn(i16) -> Option<i16>> { Rc::new(|a| Some(a.wrapping_mul(2))) };
             let left = KOpt::plus(KOpt::zero_arrow(), f());
             let right = f();
             prop_assert_eq!(left(x), right(x));
@@ -300,7 +307,7 @@ mod law_tests {
         // ArrowPlus right identity: plus(f, zero_arrow()) == f
         #[test]
         fn plus_right_identity(x in any::<i16>()) {
-            let f = || -> Box<dyn Fn(i16) -> Option<i16>> { Box::new(|a| Some(a.wrapping_mul(2))) };
+            let f = || -> Rc<dyn Fn(i16) -> Option<i16>> { Rc::new(|a| Some(a.wrapping_mul(2))) };
             let left = KOpt::plus(f(), KOpt::zero_arrow());
             let right = f();
             prop_assert_eq!(left(x), right(x));

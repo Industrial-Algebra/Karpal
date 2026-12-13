@@ -1,54 +1,53 @@
 // Copyright (C) 2026 Industrial Algebra
 // SPDX-License-Identifier: Apache-2.0
 
+#[cfg(all(not(feature = "std"), feature = "alloc"))]
+use alloc::rc::Rc;
+#[cfg(feature = "std")]
+use std::rc::Rc;
+
 use core::marker::PhantomData;
 
-use karpal_core::hkt::{HKT, HKT2};
+use karpal_core::comonad::Comonad;
+use karpal_core::extend::Extend;
+use karpal_core::hkt::{EnvF, HKT, HKT2};
 
 /// Cokleisli arrow: `W<A> -> B` for a Comonad `W`.
 ///
 /// `CokleisliF<W>` is a two-parameter type constructor where
-/// `P<A, B> = Box<dyn Fn(W::Of<A>) -> B>`.
+/// `P<A, B> = Rc<dyn Fn(W::Of<A>) -> B>`.
 ///
-/// Composition requires `W::Of<A>: Clone`, which can't be expressed generically
-/// with GATs. Use the `impl_cokleisli!` macro (defined below) to generate impls for specific comonads.
+/// Built-in [`Semigroupoid`](crate::Semigroupoid) and
+/// [`Category`](crate::Category) instances are provided for `IdentityF`,
+/// `NonEmptyVecF`, and **all** `EnvF<E>` where `E: Clone + 'static`
+/// (including downstream user-defined environment types).
 pub struct CokleisliF<W: HKT>(PhantomData<W>);
 
 impl<W: HKT> HKT2 for CokleisliF<W> {
-    type P<A, B> = Box<dyn Fn(W::Of<A>) -> B>;
+    type P<A, B> = Rc<dyn Fn(W::Of<A>) -> B>;
 }
 
-/// Generate Semigroupoid + Category impls for `CokleisliF<$W>` where
-/// `$W::Of<A>` is known to be `Clone` for `A: Clone`.
-///
-/// Usage: `impl_cokleisli!(IdentityF, OptionF, NonEmptyVecF, EnvF<E>);`
-#[macro_export]
 macro_rules! impl_cokleisli {
     ($W:ty) => {
         impl $crate::Semigroupoid for $crate::CokleisliF<$W> {
             fn compose<A: Clone + 'static, B: Clone + 'static, C: Clone + 'static>(
-                f: Box<dyn Fn(<$W as karpal_core::hkt::HKT>::Of<B>) -> C>,
-                g: Box<dyn Fn(<$W as karpal_core::hkt::HKT>::Of<A>) -> B>,
-            ) -> Box<dyn Fn(<$W as karpal_core::hkt::HKT>::Of<A>) -> C>
+                f: Rc<dyn Fn(<$W as HKT>::Of<B>) -> C>,
+                g: Rc<dyn Fn(<$W as HKT>::Of<A>) -> B>,
+            ) -> Rc<dyn Fn(<$W as HKT>::Of<A>) -> C>
             where
-                <$W as karpal_core::hkt::HKT>::Of<A>: Clone,
-                <$W as karpal_core::hkt::HKT>::Of<B>: Clone,
+                <$W as HKT>::Of<A>: Clone,
+                <$W as HKT>::Of<B>: Clone,
             {
-                Box::new(move |wa: <$W as karpal_core::hkt::HKT>::Of<A>| {
-                    let wb = <$W as karpal_core::extend::Extend>::extend(
-                        wa,
-                        |wa: &<$W as karpal_core::hkt::HKT>::Of<A>| g(wa.clone()),
-                    );
+                Rc::new(move |wa: <$W as HKT>::Of<A>| {
+                    let wb = <$W as Extend>::extend(wa, |wa: &<$W as HKT>::Of<A>| g(wa.clone()));
                     f(wb)
                 })
             }
         }
 
         impl $crate::Category for $crate::CokleisliF<$W> {
-            fn id<A: Clone + 'static>() -> Box<dyn Fn(<$W as karpal_core::hkt::HKT>::Of<A>) -> A> {
-                Box::new(|wa: <$W as karpal_core::hkt::HKT>::Of<A>| {
-                    <$W as karpal_core::comonad::Comonad>::extract(&wa)
-                })
+            fn id<A: Clone + 'static>() -> Rc<dyn Fn(<$W as HKT>::Of<A>) -> A> {
+                Rc::new(|wa: <$W as HKT>::Of<A>| <$W as Comonad>::extract(&wa))
             }
         }
     };
@@ -62,44 +61,23 @@ impl_cokleisli!(karpal_core::hkt::IdentityF);
 #[cfg(any(feature = "std", feature = "alloc"))]
 impl_cokleisli!(karpal_core::hkt::NonEmptyVecF);
 
-/// Generate CokleisliF impls for `EnvF<E>` with a specific environment type.
-///
-/// Usage: `impl_cokleisli_env!(String);`
-#[macro_export]
-macro_rules! impl_cokleisli_env {
-    ($E:ty) => {
-        impl $crate::Semigroupoid for $crate::CokleisliF<karpal_core::hkt::EnvF<$E>> {
-            fn compose<A: Clone + 'static, B: Clone + 'static, C: Clone + 'static>(
-                f: Box<dyn Fn(($E, B)) -> C>,
-                g: Box<dyn Fn(($E, A)) -> B>,
-            ) -> Box<dyn Fn(($E, A)) -> C>
-            where
-                ($E, A): Clone,
-                ($E, B): Clone,
-            {
-                Box::new(move |wa: ($E, A)| {
-                    let wb = <karpal_core::hkt::EnvF<$E> as karpal_core::extend::Extend>::extend(
-                        wa,
-                        |wa: &($E, A)| g(wa.clone()),
-                    );
-                    f(wb)
-                })
-            }
-        }
-
-        impl $crate::Category for $crate::CokleisliF<karpal_core::hkt::EnvF<$E>> {
-            fn id<A: Clone + 'static>() -> Box<dyn Fn(($E, A)) -> A> {
-                Box::new(|wa: ($E, A)| {
-                    <karpal_core::hkt::EnvF<$E> as karpal_core::comonad::Comonad>::extract(&wa)
-                })
-            }
-        }
-    };
+impl<E: Clone + 'static> crate::Semigroupoid for CokleisliF<EnvF<E>> {
+    fn compose<A: Clone + 'static, B: Clone + 'static, C: Clone + 'static>(
+        f: Rc<dyn Fn((E, B)) -> C>,
+        g: Rc<dyn Fn((E, A)) -> B>,
+    ) -> Rc<dyn Fn((E, A)) -> C> {
+        Rc::new(move |wa: (E, A)| {
+            let wb = <EnvF<E> as Extend>::extend(wa, |wa: &(E, A)| g(wa.clone()));
+            f(wb)
+        })
+    }
 }
 
-// Common EnvF instances
-impl_cokleisli_env!(i32);
-impl_cokleisli_env!(String);
+impl<E: Clone + 'static> crate::Category for CokleisliF<EnvF<E>> {
+    fn id<A: Clone + 'static>() -> Rc<dyn Fn((E, A)) -> A> {
+        Rc::new(|wa: (E, A)| <EnvF<E> as Comonad>::extract(&wa))
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -121,8 +99,8 @@ mod tests {
 
     #[test]
     fn identity_compose() {
-        let f: Box<dyn Fn(i32) -> i32> = Box::new(|x| x + 1);
-        let g: Box<dyn Fn(i32) -> i32> = Box::new(|x| x * 2);
+        let f: Rc<dyn Fn(i32) -> i32> = Rc::new(|x| x + 1);
+        let g: Rc<dyn Fn(i32) -> i32> = Rc::new(|x| x * 2);
         let fg = CoId::compose(f, g);
         assert_eq!(fg(3), 7); // (3 * 2) + 1
     }
@@ -136,8 +114,8 @@ mod tests {
 
     #[test]
     fn nonemptyvec_compose() {
-        let f: Box<dyn Fn(NonEmptyVec<i32>) -> i32> = Box::new(|nev| nev.head + 1);
-        let g: Box<dyn Fn(NonEmptyVec<i32>) -> i32> = Box::new(|nev| nev.iter().sum());
+        let f: Rc<dyn Fn(NonEmptyVec<i32>) -> i32> = Rc::new(|nev| nev.head + 1);
+        let g: Rc<dyn Fn(NonEmptyVec<i32>) -> i32> = Rc::new(|nev| nev.iter().sum());
         let fg = CoNev::compose(f, g);
         let nev = NonEmptyVec::new(1, vec![2, 3]);
         // extend(nev, g) produces sums of suffixes: [6, 5, 3]
@@ -153,8 +131,8 @@ mod tests {
 
     #[test]
     fn env_compose() {
-        let f: Box<dyn Fn((i32, String)) -> String> = Box::new(|(e, s)| format!("{}:{}", e, s));
-        let g: Box<dyn Fn((i32, i32)) -> String> = Box::new(|(e, a)| format!("{}+{}", e, a));
+        let f: Rc<dyn Fn((i32, String)) -> String> = Rc::new(|(e, s)| format!("{}:{}", e, s));
+        let g: Rc<dyn Fn((i32, i32)) -> String> = Rc::new(|(e, a)| format!("{}+{}", e, a));
         let fg = CoEnvI32::compose(f, g);
         // extend((10, 5), g) = (10, g(&(10, 5))) = (10, "10+5")
         // f((10, "10+5")) = "10:10+5"
@@ -186,7 +164,7 @@ mod law_tests {
         // Category left identity: compose(id(), f) == f
         #[test]
         fn identity_left_identity(x in any::<i16>()) {
-            let f = || -> Box<dyn Fn(i16) -> i16> { Box::new(|a| a.wrapping_mul(2)) };
+            let f = || -> Rc<dyn Fn(i16) -> i16> { Rc::new(|a| a.wrapping_mul(2)) };
             let left = CoId::compose(CoId::id(), f());
             let right = f();
             prop_assert_eq!(left(x), right(x));
@@ -195,7 +173,7 @@ mod law_tests {
         // Category right identity: compose(f, id()) == f
         #[test]
         fn identity_right_identity(x in any::<i16>()) {
-            let f = || -> Box<dyn Fn(i16) -> i16> { Box::new(|a| a.wrapping_mul(2)) };
+            let f = || -> Rc<dyn Fn(i16) -> i16> { Rc::new(|a| a.wrapping_mul(2)) };
             let left = CoId::compose(f(), CoId::id());
             let right = f();
             prop_assert_eq!(left(x), right(x));
@@ -204,9 +182,9 @@ mod law_tests {
         // Semigroupoid associativity for IdentityF
         #[test]
         fn identity_associativity(x in any::<i16>()) {
-            let f = || -> Box<dyn Fn(i16) -> i16> { Box::new(|a| a.wrapping_add(1)) };
-            let g = || -> Box<dyn Fn(i16) -> i16> { Box::new(|a| a.wrapping_mul(2)) };
-            let h = || -> Box<dyn Fn(i16) -> i16> { Box::new(|a| a.wrapping_sub(3)) };
+            let f = || -> Rc<dyn Fn(i16) -> i16> { Rc::new(|a| a.wrapping_add(1)) };
+            let g = || -> Rc<dyn Fn(i16) -> i16> { Rc::new(|a| a.wrapping_mul(2)) };
+            let h = || -> Rc<dyn Fn(i16) -> i16> { Rc::new(|a| a.wrapping_sub(3)) };
 
             let left = CoId::compose(f(), CoId::compose(g(), h()));
             let right = CoId::compose(CoId::compose(f(), g()), h());
@@ -216,7 +194,7 @@ mod law_tests {
         // Category left identity for NonEmptyVecF
         #[test]
         fn nev_left_identity(w in nonemptyvec_strategy(any::<i8>())) {
-            let f = || -> Box<dyn Fn(NonEmptyVec<i8>) -> i8> { Box::new(|nev| nev.head.wrapping_mul(2)) };
+            let f = || -> Rc<dyn Fn(NonEmptyVec<i8>) -> i8> { Rc::new(|nev| nev.head.wrapping_mul(2)) };
             let left = CoNev::compose(CoNev::id(), f());
             let right = f();
             prop_assert_eq!(left(w.clone()), right(w));
@@ -225,7 +203,7 @@ mod law_tests {
         // Category right identity for NonEmptyVecF
         #[test]
         fn nev_right_identity(w in nonemptyvec_strategy(any::<i8>())) {
-            let f = || -> Box<dyn Fn(NonEmptyVec<i8>) -> i8> { Box::new(|nev| nev.head.wrapping_mul(2)) };
+            let f = || -> Rc<dyn Fn(NonEmptyVec<i8>) -> i8> { Rc::new(|nev| nev.head.wrapping_mul(2)) };
             let left = CoNev::compose(f(), CoNev::id());
             let right = f();
             prop_assert_eq!(left(w.clone()), right(w));

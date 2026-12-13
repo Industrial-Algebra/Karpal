@@ -13,7 +13,7 @@ HKT2
          +-> Arrow           arr(f), first, second, split, fanout
               |-> ArrowChoice    left, right, splat, fanin
               |-> ArrowApply     app  (~ Monad)
-              |-> ArrowLoop      loop_arrow  (D: Default)
+              |-> ArrowLoop      loop_seeded  (D: Default)
               +-> ArrowZero      zero_arrow
                    +-> ArrowPlus  plus(f, g)
 ```
@@ -23,7 +23,7 @@ HKT2
 - **Arrow** -- lifts pure functions and routes through products (tuples).
 - **ArrowChoice** -- routes through sum types (`Result`).
 - **ArrowApply** -- first-class arrow application, equivalent in power to Monad.
-- **ArrowLoop** -- feedback/fixpoint combinator using `D: Default` for strict evaluation.
+- **ArrowLoop** -- single-pass seeded feedback using `D: Default` for strict evaluation (not Paterson's lazy fixpoint/yanking trace; use `loop_fixpoint` for bounded iterative convergence).
 - **ArrowZero** -- a failing/empty arrow.
 - **ArrowPlus** -- associative choice between arrows.
 
@@ -111,11 +111,14 @@ A Category that can lift pure functions and operate on products (tuples).
 ``` rust
 /// Arrow: a Category that can lift pure functions and operate on products.
 ///
-/// Laws:
-/// - arr(id) == id()
-/// - arr(|a| g(f(a))) == compose(arr(g), arr(f))
-/// - first(arr(f)) == arr(|(a, c)| (f(a), c))
-/// - first(compose(f, g)) == compose(first(f), first(g))
+/// Laws (Hughes / Paterson):
+/// - Identity: `arr(id) == id()`
+/// - Composition: `arr(|a| g(f(a))) == compose(arr(g), arr(f))`
+/// - Extension: `first(arr(f)) == arr(|(a, c)| (f(a), c))`
+/// - Functoriality: `first(compose(f, g)) == compose(first(f), first(g))`
+/// - Projection: `compose(arr(|(b, _)| b), first(f)) == compose(f, arr(|(a, _)| a))`
+/// - Naturality: `compose(arr(|(b, c)| (b, g(c))), first(f)) == compose(first(f), arr(|(a, c)| (a, g(c))))`
+/// - Associativity: `compose(arr(assoc), first(first(f))) == compose(first(f), arr(assoc))`
 pub trait Arrow: Category {
     /// Lift a pure function into an arrow.
     fn arr<A: Clone + 'static, B: Clone + 'static>(
@@ -198,10 +201,12 @@ An Arrow that can route through sum types (`Result`).
 ///
 /// Uses `Result<L, R>` as the sum type, consistent with karpal-profunctor's Choice.
 ///
-/// Laws:
-/// - left(arr(f)) == arr(|r| r.map(f))
-/// - left(compose(f, g)) == compose(left(f), left(g))
-/// - compose(arr(Ok), f) == compose(left(f), arr(Ok))
+/// Laws (Hughes / Paterson):
+/// - Extension: `left(arr(f)) == arr(|r| r.map(f))`
+/// - Functoriality: `left(compose(f, g)) == compose(left(f), left(g))`
+/// - Injection: `compose(arr(Ok), f) == compose(left(f), arr(Ok))`
+/// - Naturality: `compose(arr(|r| r.map_err(g)), left(f)) == compose(left(f), arr(|r| r.map_err(g)))`
+/// - Associativity: `compose(arr(assocsum), left(left(f))) == compose(left(f), arr(assocsum))`
 pub trait ArrowChoice: Arrow {
     /// Route the Ok branch through the arrow, passing Err through.
     fn left<A: Clone + 'static, B: Clone + 'static, C: Clone + 'static>(
@@ -270,33 +275,38 @@ pub trait ArrowApply: Arrow {
 }
 ```
 
-`app` takes a pair of an arrow and an input value, and applies the arrow to the value. This gives arrows the ability to choose which arrow to run at runtime, making `ArrowApply` equivalent in power to `Monad` (via the Kleisli correspondence).
+`app` takes a pair of an arrow and an input value, and applies the arrow to the value. This gives arrows the ability to choose which arrow to run at runtime, making `ArrowApply` equivalent in power to `Monad` (via the Kleisli correspondence) when `Self::P<A, B>: Clone`.
+
+#### Laws
+
+- **Identity:** `compose(app(), first(arr(|a| arr(move |b| (a, b))))) == id()`
+- **Precomposition:** `compose(app(), first(arr(|f| compose(f, g)))) == compose(app(), second(g))`
+- **Postcomposition:** `compose(app(), first(arr(|f| compose(h, f)))) == compose(h, app())`
 
 
 ### ArrowLoop
 
-An Arrow with a loop/fixpoint combinator.
+An Arrow with a **single-pass seeded** feedback operation (not Paterson's lazy fixpoint/yanking `ArrowLoop`).
 
 
 #### Signature
 
 ``` rust
-/// ArrowLoop: an Arrow with a loop/fixpoint combinator.
+/// ArrowLoop: an Arrow with a single-pass seeded feedback operation.
 ///
 /// Takes an arrow from `(A, D)` to `(B, D)` and produces an arrow from `A` to `B`,
-/// where `D` is the "feedback" type threaded through the loop.
+/// where `D: Default` supplies the initial feedback seed.
 ///
-/// In Haskell, `loop` relies on laziness to tie the knot. Rust is strict, so
-/// `D: Default` provides the initial feedback seed and the implementation uses
-/// single-pass evaluation.
+/// Does NOT satisfy Paterson's trace yanking law; use `loop_fixpoint` for
+/// bounded iterative convergence.
 pub trait ArrowLoop: Arrow {
-    fn loop_arrow<A: Clone + 'static, B: Clone + 'static, D: Default + Clone + 'static>(
+    fn loop_seeded<A: Clone + 'static, B: Clone + 'static, D: Default + Clone + 'static>(
         f: Self::P<(A, D), (B, D)>,
     ) -> Self::P<A, B>;
 }
 ```
 
-`loop_arrow` takes an arrow from `(A, D)` to `(B, D)` and produces an arrow from `A` to `B`, where `D` is the feedback type. In Haskell, `loop` relies on laziness to tie the knot. Since Rust is strict, the `D: Default` bound provides the initial feedback seed and the implementation uses single-pass evaluation.
+`loop_seeded` runs `f((a, D::default()))` once and discards the returned feedback `D` (law: `loop_seeded(f)(a) == f((a, D::default())).0`). It does **not** satisfy Paterson's trace yanking law (`loop(arr(swap)) == id`). For bounded iterative convergence on finite fixpoints, use `karpal_arrow::loop_fixpoint`.
 
 
 ### ArrowZero
@@ -350,7 +360,7 @@ pub trait ArrowPlus: ArrowZero {
 }
 ```
 
-`plus` combines two arrows: if the first succeeds, use its result; otherwise fall back to the second. Together with `zero_arrow`, this forms a monoid over arrows.
+`plus` combines two arrows pointwise. For `KleisliF<M>`, it evaluates **both** `f(a)` and `g(a)` eagerly and combines the results with `M::alt`: for `OptionF` this selects the left `Some` result (still evaluating `g`), and for `VecF` it concatenates both vectors. Together with `zero_arrow`, this forms a monoid over arrows.
 
 #### Laws
 
@@ -381,7 +391,7 @@ P::plus(f, P::zero_arrow()) == f
 
 ### FnA (Function Arrow)
 
-Marker type whose `P<A, B>` is `Box<dyn Fn(A) -> B>` -- the canonical function arrow.
+Marker type whose `P<A, B>` is `Rc<dyn Fn(A) -> B>` -- the canonical function arrow.
 
 
 #### Definition
@@ -390,7 +400,7 @@ Marker type whose `P<A, B>` is `Box<dyn Fn(A) -> B>` -- the canonical function a
 pub struct FnA;
 
 impl HKT2 for FnA {
-    type P<A, B> = Box<dyn Fn(A) -> B>;
+    type P<A, B> = Rc<dyn Fn(A) -> B>;
 }
 ```
 
@@ -400,21 +410,21 @@ impl HKT2 for FnA {
 
 | Trait          | Method          | Implementation                                                         |
 |----------------|-----------------|------------------------------------------------------------------------|
-| `Semigroupoid` | `compose(f, g)` | `Box::new(move |a| f(g(a)))`                                           |
-| `Category`     | `id()`          | `Box::new(|a| a)`                                                      |
-| `Arrow`        | `arr(f)`        | `Box::new(f)`                                                          |
-| `Arrow`        | `first(pab)`    | `Box::new(move |(a, c)| (pab(a), c))`                                  |
-| `Arrow`        | `second(pab)`   | `Box::new(move |(c, a)| (c, pab(a)))`                                  |
-| `ArrowChoice`  | `left(pab)`     | `Box::new(move |r| match r { Ok(a) => Ok(pab(a)), Err(c) => Err(c) })` |
-| `ArrowChoice`  | `right(pab)`    | `Box::new(move |r| match r { Ok(c) => Ok(c), Err(a) => Err(pab(a)) })` |
-| `ArrowApply`   | `app()`         | `Box::new(|(f, a)| f(a))`                                              |
-| `ArrowLoop`    | `loop_arrow(f)` | `Box::new(move |a| { let (b, _) = f((a, D::default())); b })`          |
+| `Semigroupoid` | `compose(f, g)` | `Rc::new(move |a| f(g(a)))`                                           |
+| `Category`     | `id()`          | `Rc::new(|a| a)`                                                      |
+| `Arrow`        | `arr(f)`        | `Rc::new(f)`                                                          |
+| `Arrow`        | `first(pab)`    | `Rc::new(move |(a, c)| (pab(a), c))`                                  |
+| `Arrow`        | `second(pab)`   | `Rc::new(move |(c, a)| (c, pab(a)))`                                  |
+| `ArrowChoice`  | `left(pab)`     | `Rc::new(move |r| match r { Ok(a) => Ok(pab(a)), Err(c) => Err(c) })` |
+| `ArrowChoice`  | `right(pab)`    | `Rc::new(move |r| match r { Ok(c) => Ok(c), Err(a) => Err(pab(a)) })` |
+| `ArrowApply`   | `app()`         | `Rc::new(|(f, a)| f(a))`                                              |
+| `ArrowLoop`    | `loop_seeded(f)` | `Rc::new(move |a| { let (b, _) = f((a, D::default())); b })`          |
 
 `FnA` does **not** implement `ArrowZero` or `ArrowPlus` because a plain function `A -> B` has no notion of failure or empty result.
 
 #### Feature gate
 
-`FnA` requires the `alloc` feature because `Box<dyn Fn>` requires heap allocation.
+`FnA` requires the `alloc` feature because `Rc<dyn Fn>` requires heap allocation.
 
 #### Example
 
@@ -442,7 +452,7 @@ let par = FnA::split(to_str, double);
 assert_eq!(par((42, 5)), ("42".to_string(), 10));
 
 // ArrowChoice: route through Result branches
-let double: Box<dyn Fn(i32) -> i32> = Box::new(|x| x * 2);
+let double: std::rc::Rc<dyn Fn(i32) -> i32> = std::rc::Rc::new(|x| x * 2);
 let routed = FnA::left::<i32, i32, &str>(double);
 assert_eq!(routed(Ok(5)), Ok(10));
 assert_eq!(routed(Err("nope")), Err("nope"));
@@ -451,7 +461,7 @@ assert_eq!(routed(Err("nope")), Err("nope"));
 
 ### KleisliF\<M\> (Kleisli Arrow)
 
-Kleisli arrow for a Monad `M`: `P<A, B> = Box<dyn Fn(A) -> M::Of<B>>`.
+Kleisli arrow for a Monad `M`: `P<A, B> = Rc<dyn Fn(A) -> M::Of<B>>`.
 
 
 #### Definition
@@ -460,17 +470,17 @@ Kleisli arrow for a Monad `M`: `P<A, B> = Box<dyn Fn(A) -> M::Of<B>>`.
 pub struct KleisliF<M: HKT>(PhantomData<M>);
 
 impl<M: HKT> HKT2 for KleisliF<M> {
-    type P<A, B> = Box<dyn Fn(A) -> M::Of<B>>;
+    type P<A, B> = Rc<dyn Fn(A) -> M::Of<B>>;
 }
 ```
 
-`KleisliF<M>` wraps effectful functions `A -> M<B>` as arrows. It implements the full Arrow hierarchy when `M: Chain + Applicative + Functor`, and additionally implements `ArrowZero` and `ArrowPlus` when `M: Plus`.
+`KleisliF<M>` wraps effectful functions `A -> M<B>` as arrows. It implements `Semigroupoid`, `Category`, `Arrow`, `ArrowChoice`, and `ArrowApply` when `M: Chain + Applicative + Functor`, plus `ArrowZero` and `ArrowPlus` when `M: Plus` (it does not implement `ArrowLoop`).
 
 #### Implemented traits
 
 | Trait          | Constraint on `M`               | Key operation                                 |
 |----------------|---------------------------------|-----------------------------------------------|
-| `Semigroupoid` | `Chain + Applicative`           | `compose(f, g) = |a| M::chain(g(a), &f)`      |
+| `Semigroupoid` | `Chain + Applicative`           | `compose(f, g) = |a| M::chain(g(a), |b| f(b))` |
 | `Category`     | `Chain + Applicative`           | `id() = |a| M::pure(a)`                       |
 | `Arrow`        | `Chain + Applicative + Functor` | `arr(f) = |a| M::pure(f(a))`                  |
 | `ArrowChoice`  | `Chain + Applicative + Functor` | `left(pab) = |Ok(a)| M::fmap(pab(a), Ok)`     |
@@ -481,37 +491,38 @@ impl<M: HKT> HKT2 for KleisliF<M> {
 #### Example
 
 ``` rust
+use std::rc::Rc;
 use karpal_arrow::{Arrow, ArrowZero, ArrowPlus, Semigroupoid, KleisliF};
 use karpal_core::hkt::OptionF;
 
 type KOpt = KleisliF<OptionF>;
 
-// Kleisli arrows: functions returning Option
-let safe_double: Box<dyn Fn(i32) -> Option<i32>> = Box::new(|x| Some(x * 2));
-let safe_add_one: Box<dyn Fn(i32) -> Option<i32>> = Box::new(|x| Some(x + 1));
+// Kleisli arrows: functions returning Option (Rc<dyn Fn> is Clone)
+let safe_double: Rc<dyn Fn(i32) -> Option<i32>> = Rc::new(|x| Some(x * 2));
+let safe_add_one: Rc<dyn Fn(i32) -> Option<i32>> = Rc::new(|x| Some(x + 1));
 
 // Compose: chains through the monad (short-circuits on None)
-let pipeline = KOpt::compose(safe_add_one, safe_double);
+let pipeline = KOpt::compose(safe_add_one.clone(), safe_double.clone());
 assert_eq!(pipeline(5), Some(11)); // Some(10) -> Some(11)
 
 // Short-circuit on failure
-let fail: Box<dyn Fn(i32) -> Option<i32>> = Box::new(|_| None);
-let after_fail = KOpt::compose(safe_add_one, fail);
+let fail: Rc<dyn Fn(i32) -> Option<i32>> = Rc::new(|_| None);
+let after_fail = KOpt::compose(safe_add_one, fail.clone());
 assert_eq!(after_fail(5), None);
 
 // ArrowZero: an arrow that always returns None
 let z = KOpt::zero_arrow::<i32, i32>();
 assert_eq!(z(42), None);
 
-// ArrowPlus: try the first arrow, fall back to the second
+// ArrowPlus: eager pointwise Alt combination (left-biased result for OptionF)
 let attempt = KOpt::plus(fail, safe_double);
-assert_eq!(attempt(5), Some(10)); // first fails, second succeeds
+assert_eq!(attempt(5), Some(10)); // first yields None, second yields Some(10)
 ```
 
 
 ### CokleisliF\<W\> (Cokleisli Arrow)
 
-Cokleisli arrow for a Comonad `W`: `P<A, B> = Box<dyn Fn(W::Of<A>) -> B>`.
+Cokleisli arrow for a Comonad `W`: `P<A, B> = Rc<dyn Fn(W::Of<A>) -> B>`.
 
 
 #### Definition
@@ -520,26 +531,11 @@ Cokleisli arrow for a Comonad `W`: `P<A, B> = Box<dyn Fn(W::Of<A>) -> B>`.
 pub struct CokleisliF<W: HKT>(PhantomData<W>);
 
 impl<W: HKT> HKT2 for CokleisliF<W> {
-    type P<A, B> = Box<dyn Fn(W::Of<A>) -> B>;
+    type P<A, B> = Rc<dyn Fn(W::Of<A>) -> B>;
 }
 ```
 
-`CokleisliF<W>` wraps context-consuming functions `W<A> -> B` as arrows. Composition requires `W::Of<A>: Clone`, which cannot be expressed generically with GATs. Instead, the `impl_cokleisli!` macro generates `Semigroupoid` and `Category` impls for specific comonads.
-
-#### The `impl_cokleisli!` macro
-
-``` rust
-/// Generate Semigroupoid + Category impls for `CokleisliF<$W>` where
-/// `$W::Of<A>` is known to be `Clone` for `A: Clone`.
-///
-/// Usage: `impl_cokleisli!(IdentityF, OptionF, NonEmptyVecF, EnvF<E>);`
-#[macro_export]
-macro_rules! impl_cokleisli {
-    ($W:ty) => { /* generates Semigroupoid + Category impls */ };
-}
-```
-
-Pre-generated instances are provided for `IdentityF`, `OptionF`, and `NonEmptyVecF`. A separate `impl_cokleisli_env!` macro handles `EnvF<E>` with specific environment types (pre-generated for `i32` and `String`).
+`CokleisliF<W>` wraps context-consuming functions `W<A> -> B` as arrows. Built-in `Semigroupoid` and `Category` instances are provided for `IdentityF`, `NonEmptyVecF`, and generically for all `EnvF<E>` where `E: Clone + 'static` (including downstream user-defined environment types). `OptionF` is intentionally omitted because it is not a lawful `Comonad` (`extract` would be partial).
 
 #### Implemented traits
 
@@ -548,20 +544,20 @@ Pre-generated instances are provided for `IdentityF`, `OptionF`, and `NonEmptyVe
 | `Semigroupoid` | `compose(f, g) = |wa| f(W::extend(wa, |wa| g(wa.clone())))` |
 | `Category`     | `id() = |wa| W::extract(&wa)`                               |
 
-`CokleisliF` only implements `Semigroupoid` and `Category`. It does not implement the full `Arrow` hierarchy because lifting a pure function `A -> B` into `W<A> -> B` would require `Comonad::extract` in `arr`, but the product-routing operations (`first`, `second`) would need `W<(A, C)>` to be decomposable, which is not generally possible for all comonads.
+`CokleisliF` currently implements `Semigroupoid` and `Category` only. (`Arrow` is not provided by choice of scope, though for a lawful comonad `arr(h)(w) = h(extract(w))` and `first(f)(w) = (f(fmap(fst, w)), snd(extract(w)))` are definable when `W<A>` is cloneable.)
 
 
 ## Design Notes
 
 ### `Clone + 'static` bounds
 
-All type parameters in the arrow hierarchy require `Clone + 'static` bounds. The `'static` bound is necessary because all concrete implementations use `Box<dyn Fn>`, which requires captured closures (and the types they close over) to be `'static`. The `Clone` bound is needed for operations like `fanout` (which duplicates the input) and Kleisli composition (which needs to clone values threaded through monadic binds).
+All type parameters in the arrow hierarchy require `Clone + 'static` bounds. The `'static` bound is necessary because all concrete implementations use `Rc<dyn Fn>`, which requires captured closures (and the types they close over) to be `'static`. Using `Rc<dyn Fn>` makes arrows themselves `Clone`, so they are valid objects in the category and `ArrowApply::app` composes with `arr` and `compose`.
 
-### ArrowLoop and `D: Default`
+### ArrowLoop, `loop_seeded`, and `loop_fixpoint`
 
-In Haskell, `ArrowLoop`'s `loop` relies on laziness to "tie the knot" -- the feedback value `d` is defined in terms of itself. Rust is strict, so this is not possible. Instead, Karpal's `loop_arrow` requires `D: Default` to provide an initial seed for the feedback channel. The implementation performs a single pass: it feeds `(a, D::default())` into the arrow and returns the `B` component of the output, discarding the feedback.
+In Haskell, `ArrowLoop`'s `loop` relies on laziness to "tie the knot" -- the feedback value `d` is defined in terms of itself, satisfying Paterson's trace yanking law `loop(arr(swap)) == id`. Rust is strict, so Karpal's `ArrowLoop::loop_seeded` requires `D: Default` and performs **single-pass seeded projection** (`f((a, D::default())).0`), which does not satisfy yanking. For bounded iterative convergence on finite fixpoints (where `loop_fixpoint(swap, 2)(7) == Some(7)`), use `karpal_arrow::loop_fixpoint`.
 
-### CokleisliF and `impl_cokleisli!`
+### CokleisliF and internal `impl_cokleisli!`
 
 The challenge with `CokleisliF<W>` is that composition requires `W::Of<A>: Clone`, but this bound cannot be expressed generically with GATs -- you cannot write `where W::Of<A>: Clone` in a blanket impl because the compiler cannot verify this for all possible `W`. The `impl_cokleisli!` macro solves this by generating implementations for each specific comonad where the `Clone` bound is known to hold.
 

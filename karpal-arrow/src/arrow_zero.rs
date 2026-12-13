@@ -8,5 +8,6 @@ use crate::arrow::Arrow;
 /// Laws:
 /// - compose(zero_arrow(), f) == zero_arrow()  (left absorption)
 pub trait ArrowZero: Arrow {
+    /// The zero (absorbing/identity) arrow from `A` to `B`.
     fn zero_arrow<A: Clone + 'static, B: Clone + 'static>() -> Self::P<A, B>;
 }
