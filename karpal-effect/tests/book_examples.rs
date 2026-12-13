@@ -307,39 +307,84 @@ fn tokens(info: &str) -> impl Iterator<Item = &str> {
     info.split([',', ' ', '\t']).filter(|t| !t.is_empty())
 }
 
-/// Rustdoc attributes that mark an info string as a Rust doctest even when
-/// `rust` is not named explicitly (e.g. ```` ```no_run ```` or ```` ```should_panic ````).
-const RUSTDOC_ATTRS: &[&str] = &[
-    "no_run",
-    "should_panic",
-    "allow_fail",
-    "ignore",
-    "compile_fail",
-    "edition2015",
-    "edition2018",
-    "edition2021",
-    "edition2024",
-    "test_harness",
-    "standalone_crate",
-];
-
-/// Whether rustdoc would compile a fence with this info string: non-empty
-/// (unlabelled fences are Rust for rustdoc, but not examples here), either
-/// naming `rust` or consisting solely of recognized rustdoc attributes, and
-/// not opted out by `ignore`, `ignore-*` (other than `ignore-should_panic`),
-/// or `compile_fail`.
+/// Whether rustdoc would compile a fence with this info string, following
+/// `rustdoc::html::markdown::LangString::parse` (with unlabelled fences
+/// excluded as not-an-example here):
+///
+/// - `rust` sets `seen_rust_tags = true`.
+/// - `should_panic`, `no_run`, `ignore`, and `ignore-*` set
+///   `seen_rust_tags = !seen_other_tags`.
+/// - `test_harness`, `compile_fail`, and `standalone_crate` set
+///   `seen_rust_tags = !seen_other_tags || seen_rust_tags`.
+/// - `edition*` leaves both flags unchanged.
+/// - `custom` sets `seen_custom_tag = true`.
+/// - Any other token sets `seen_other_tags = true`.
+/// - `ignore-*` overrides `ignore` (`Ignore::Some` vs `Ignore::All`); a
+///   conditional `ignore-<cfg>` is only ignored when `<cfg>` matches the host
+///   target (`std::env::consts::ARCH` / `OS` / `FAMILY` — here `ignore-x`
+///   matches `x86_64`, while `ignore-should_panic` does not).
 fn rustdoc_compiles(info: &str) -> bool {
     let ts: Vec<&str> = tokens(info).collect();
     if ts.is_empty() {
         return false;
     }
-    let is_rust = ts.contains(&"rust") || ts.iter().all(|t| RUSTDOC_ATTRS.contains(t));
-    let opted_out = ts.iter().any(|&t| {
-        t == "ignore"
-            || t == "compile_fail"
-            || (t.starts_with("ignore-") && t != "ignore-should_panic")
-    });
-    is_rust && !opted_out
+    let mut seen_rust_tags = false;
+    let mut seen_other_tags = false;
+    let mut seen_custom_tag = false;
+    let mut ignore_all = false;
+    let mut ignores: Vec<&str> = Vec::new();
+    let mut compile_fail = false;
+
+    for &t in &ts {
+        match t {
+            "should_panic" | "no_run" => {
+                seen_rust_tags = !seen_other_tags;
+            }
+            "ignore" => {
+                ignore_all = true;
+                seen_rust_tags = !seen_other_tags;
+            }
+            x if x.starts_with("ignore-") => {
+                ignores.push(&x["ignore-".len()..]);
+                seen_rust_tags = !seen_other_tags;
+            }
+            "rust" => {
+                seen_rust_tags = true;
+            }
+            "custom" => {
+                seen_custom_tag = true;
+            }
+            "test_harness" | "standalone_crate" => {
+                seen_rust_tags = !seen_other_tags || seen_rust_tags;
+            }
+            "compile_fail" => {
+                compile_fail = true;
+                seen_rust_tags = !seen_other_tags || seen_rust_tags;
+            }
+            x if x.starts_with("edition") => {}
+            _ => {
+                seen_other_tags = true;
+            }
+        }
+    }
+
+    let is_rust = !seen_custom_tag && (!seen_other_tags || seen_rust_tags);
+    if !is_rust || compile_fail {
+        return false;
+    }
+    if !ignores.is_empty() {
+        // rustdoc's `Ignore::Some(ignores)` overrides `Ignore::All` and ignores
+        // the test if any entry matches the target triple substring (e.g. `x`
+        // in `x86_64`, `linux`, `unix`).
+        let host = format!(
+            "{}-{}-{}",
+            std::env::consts::ARCH,
+            std::env::consts::OS,
+            std::env::consts::FAMILY
+        );
+        return !ignores.iter().any(|s| host.contains(s));
+    }
+    !ignore_all
 }
 
 /// Whether mdBook **v0.4.40** would offer a fence as a playground. It builds
@@ -494,17 +539,18 @@ fn fence_look_alikes(md: &str, lines: &[usize]) -> Vec<usize> {
 // ---------------------------------------------------------------------------------------
 
 /// The lines rustdoc hides, restored. A `#` alone on a line (after any leading
-/// whitespace) becomes an empty line `""`; `# ` (after any leading whitespace)
-/// strips both the leading whitespace and `# `. `##` loses one `#` while
-/// keeping its leading whitespace. `#[…]` and `#` followed by a tab are not
-/// markers. Line-based, as rustdoc's rule is — inside a string literal too.
+/// whitespace, with any trailing whitespace) becomes an empty line `""`; `# `
+/// (after any leading whitespace) strips both the leading whitespace and `# `.
+/// `##` loses one `#` while keeping its leading whitespace. `#[…]` and `#`
+/// followed by a tab and non-whitespace are not markers. Line-based, as
+/// rustdoc's rule is — inside a string literal too.
 fn unhide(body: &str) -> String {
     let kept: Vec<String> = body
         .split('\n')
         .map(|line| {
             let indent = line.len() - line.trim_start().len();
             let t = &line[indent..];
-            if t == "#" {
+            if t.trim_end() == "#" {
                 String::new()
             } else if let Some(rest) = t.strip_prefix("# ") {
                 rest.to_owned()
@@ -623,6 +669,19 @@ const ATTRIBUTES: &[(&str, bool, bool, Decision)] = &[
     ("edition2024", false, false, Decision::Compile),
     ("no_run,rust", false, false, Decision::Compile),
     ("text,rust", false, false, Decision::Compile),
+    // F33: rustdoc's LangString::parse mixed-token and attribute-only cases
+    ("no_run,text", false, false, Decision::Compile),
+    ("should_panic,text", false, false, Decision::Compile),
+    ("ignore-should_panic", false, false, Decision::Compile),
+    (
+        "ignore,ignore-should_panic",
+        false,
+        false,
+        Decision::Compile,
+    ),
+    ("allow_fail", false, false, Decision::NotAnExample),
+    ("allow_fail,no_run", false, false, Decision::NotAnExample),
+    ("edition2024,foo", false, false, Decision::NotAnExample),
 ];
 
 /// What this guard does with a fence.
@@ -887,6 +946,18 @@ fn hidden_lines_are_restored_as_rustdoc_does() {
             "F31: indented `# ` inside a multiline string strips its indent",
             "const _: [(); 8] = [(); \"\n  # hidden\n\".len()];",
             "const _: [(); 8] = [(); \"\nhidden\n\".len()];",
+            true,
+        ),
+        (
+            "F32: bare `#` with trailing spaces inside a multiline string",
+            "const _: [(); 4] = [(); \"a\n#   \nb\".len()];",
+            "const _: [(); 4] = [(); \"a\n\nb\".len()];",
+            true,
+        ),
+        (
+            "F32: bare `#` with trailing tab inside a multiline string",
+            "const _: [(); 4] = [(); \"a\n#\t\nb\".len()];",
+            "const _: [(); 4] = [(); \"a\n\nb\".len()];",
             true,
         ),
         (
