@@ -94,7 +94,18 @@ fn check_kleisli_laws<M>(
         K::<M>::compose(f.clone(), K::<M>::compose(g.clone(), h.clone()))(x)
     );
 
-    // Arrow: first functoriality, projection, naturality, associativity, overridden second
+    // Arrow: identity, composition, extension, first functoriality, projection, naturality, associativity, overridden second
+    assert_eq!(K::<M>::arr(|a: i32| a)(x), K::<M>::id::<i32>()(x));
+    let pure_f = move |a: i32| a.wrapping_add(k2i);
+    let pure_g = move |a: i32| a.wrapping_mul(3).wrapping_sub(k2i);
+    assert_eq!(
+        K::<M>::arr(move |a: i32| pure_g(pure_f(a)))(x),
+        K::<M>::compose(K::<M>::arr(pure_g), K::<M>::arr(pure_f))(x)
+    );
+    assert_eq!(
+        K::<M>::first::<i32, i32, i32>(K::<M>::arr(pure_f))((x, c)),
+        K::<M>::arr(move |(a, z): (i32, i32)| (pure_f(a), z))((x, c))
+    );
     assert_eq!(
         K::<M>::first::<i32, i32, i32>(K::<M>::compose(f.clone(), g.clone()))((x, c)),
         K::<M>::compose(K::<M>::first(f.clone()), K::<M>::first(g.clone()))((x, c))
@@ -127,8 +138,12 @@ fn check_kleisli_laws<M>(
         K::<M>::compose(swap_out, K::<M>::compose(K::<M>::first(f.clone()), swap_in))((c, x))
     );
 
-    // ArrowChoice: functoriality, injection, naturality, associativity, overridden right
+    // ArrowChoice: extension, functoriality, injection, naturality, associativity, overridden right
     for input in [Ok(x), Err(c)] {
+        assert_eq!(
+            K::<M>::left::<i32, i32, i32>(K::<M>::arr(pure_f))(input),
+            K::<M>::arr(move |r: Result<i32, i32>| r.map(pure_f))(input)
+        );
         assert_eq!(
             K::<M>::left::<i32, i32, i32>(K::<M>::compose(f.clone(), g.clone()))(input),
             K::<M>::compose(K::<M>::left(f.clone()), K::<M>::left(g.clone()))(input)
