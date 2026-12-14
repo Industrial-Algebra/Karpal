@@ -577,27 +577,38 @@ fn check_chapter(
     // What rustdoc cannot run: the law tests a derive generates into a
     // `#[cfg(test)]` module. Built as a crate, they run — only for blocks
     // that the policy compiles (never `rust,ignore` or non-Rust blocks).
-    for (line, _, body) in blocks.iter().filter(|(_, decision, body)| {
-        matches!(decision, Decision::Compile) && is_derive_example(body)
-    }) {
-        let source = unhide_rustdoc_lines(body);
-        let run = crate_tests(
-            chapter.label,
-            *line,
-            &source,
-            &chapter.edition,
-            deps,
-            scratch,
-        );
-        if !(run.passed && run.passed_tests > 0) {
-            problems.push(format!(
-                "{}:{line}: the derive example's generated law tests did not pass as a crate \
-                 ({} tests passed, exit {}):\n{}",
-                chapter.rel,
-                run.passed_tests,
-                if run.passed { "success" } else { "failure" },
-                run.output
-            ));
+    for (line, _, body) in blocks
+        .iter()
+        .filter(|(_, decision, _)| matches!(decision, Decision::Compile))
+    {
+        match classify_derive_example(body) {
+            DeriveBlock::None => {}
+            DeriveBlock::Refuse(reason) => {
+                problems.push(format!(
+                    "{}:{line}: refused derive-bearing block: {reason}",
+                    chapter.rel
+                ));
+            }
+            DeriveBlock::Crate(source) => {
+                let run = crate_tests(
+                    chapter.label,
+                    *line,
+                    &source,
+                    &chapter.edition,
+                    deps,
+                    scratch,
+                );
+                if !(run.passed && run.passed_tests > 0) {
+                    problems.push(format!(
+                        "{}:{line}: the derive example's generated law tests did not pass as a crate \
+                         ({} tests passed, exit {}):\n{}",
+                        chapter.rel,
+                        run.passed_tests,
+                        if run.passed { "success" } else { "failure" },
+                        run.output
+                    ));
+                }
+            }
         }
     }
     problems
@@ -631,7 +642,7 @@ fn unhide_rustdoc_lines(body: &str) -> String {
             },
         };
         let trimmed = content.trim_start_matches([' ', '\t']);
-        if trimmed == "#" {
+        if content.trim() == "#" {
             out.push_str(newline);
         } else if let Some(rest) = trimmed.strip_prefix("# ") {
             out.push_str(rest);
@@ -648,57 +659,118 @@ fn unhide_rustdoc_lines(body: &str) -> String {
     out
 }
 
-/// A block that derives a `Verify*` macro. Its generated law tests live in a
-/// `#[cfg(test)]` module a doctest never runs (Round 6 R6-5); such a block is
-/// items only, so it is also valid as the root of a real crate.
+/// Classification of a compiled Rust block for generated-law crate testing.
+enum DeriveBlock {
+    /// No `Verify*` derive present.
+    None,
+    /// Valid crate `lib.rs` source containing a `Verify*` derive.
+    Crate(String),
+    /// Could not parse a block that mentions `Verify` — fail closed.
+    Refuse(String),
+}
+
+/// Classify a block for `Verify*` derive law testing.
 ///
-/// Parsed with `syn` after unhiding rustdoc lines so multiline derives,
-/// leading attributes on the same line, and qualified paths are all caught.
-fn is_derive_example(body: &str) -> bool {
+/// Unhides rustdoc lines first, then parses as a crate file (`syn::parse_file`)
+/// or, when top-level statements are present (Round 8 R8-2), as a function
+/// body (`syn::Block`). Recognizes both `#[derive(...)]` and `#[cfg_attr(...,
+/// derive(...))]` (Round 8 R8-1). Fails closed if a block mentioning `Verify`
+/// cannot be parsed.
+fn classify_derive_example(body: &str) -> DeriveBlock {
     let source = unhide_rustdoc_lines(body);
-    let Ok(file) = syn::parse_file(&source) else {
-        return false;
-    };
-    items_have_verify_derive(&file.items)
+    if let Ok(file) = syn::parse_file(&source) {
+        return if items_have_verify_derive(&file.items) {
+            DeriveBlock::Crate(source)
+        } else {
+            DeriveBlock::None
+        };
+    }
+    if let Ok(block) = syn::parse_str::<syn::Block>(&format!("{{ {source} }}")) {
+        let has_derive = block.stmts.iter().any(|stmt| match stmt {
+            syn::Stmt::Item(item) => item_has_verify_derive(item),
+            _ => false,
+        });
+        return if has_derive {
+            DeriveBlock::Refuse(
+                "derive example contains top-level statements; split statements into a separate \
+                 block so generated #[cfg(test)] law tests can run at crate root"
+                    .to_string(),
+            )
+        } else {
+            DeriveBlock::None
+        };
+    }
+    if source.contains("Verify") {
+        DeriveBlock::Refuse(
+            "block mentions `Verify` but could not be parsed as a Rust file or doctest body"
+                .to_string(),
+        )
+    } else {
+        DeriveBlock::None
+    }
+}
+
+/// Whether a block derives a `Verify*` macro (used by test helpers).
+fn is_derive_example(body: &str) -> bool {
+    !matches!(classify_derive_example(body), DeriveBlock::None)
 }
 
 fn items_have_verify_derive(items: &[syn::Item]) -> bool {
-    items.iter().any(|item| {
-        let attrs: &[syn::Attribute] = match item {
-            syn::Item::Struct(s) => &s.attrs,
-            syn::Item::Enum(e) => &e.attrs,
-            syn::Item::Union(u) => &u.attrs,
-            syn::Item::Mod(m) => {
-                if let Some((_, inner)) = &m.content
-                    && items_have_verify_derive(inner)
-                {
-                    return true;
-                }
-                &m.attrs
+    items.iter().any(item_has_verify_derive)
+}
+
+fn item_has_verify_derive(item: &syn::Item) -> bool {
+    let attrs: &[syn::Attribute] = match item {
+        syn::Item::Struct(s) => &s.attrs,
+        syn::Item::Enum(e) => &e.attrs,
+        syn::Item::Union(u) => &u.attrs,
+        syn::Item::Mod(m) => {
+            if let Some((_, inner)) = &m.content
+                && items_have_verify_derive(inner)
+            {
+                return true;
             }
-            _ => &[],
-        };
-        attrs.iter().any(attr_derives_verify)
-    })
+            &m.attrs
+        }
+        _ => &[],
+    };
+    attrs.iter().any(attr_derives_verify)
 }
 
 fn attr_derives_verify(attr: &syn::Attribute) -> bool {
-    if !attr.path().is_ident("derive") {
+    meta_derives_verify(&attr.meta)
+}
+
+fn meta_derives_verify(meta: &syn::Meta) -> bool {
+    let syn::Meta::List(list) = meta else {
         return false;
+    };
+    if list.path.is_ident("derive") {
+        let mut found = false;
+        let _ = list.parse_nested_meta(|nested| {
+            if nested
+                .path
+                .segments
+                .last()
+                .is_some_and(|seg| seg.ident.to_string().starts_with("Verify"))
+            {
+                found = true;
+            }
+            Ok(())
+        });
+        return found;
     }
-    let mut found = false;
-    let _ = attr.parse_nested_meta(|meta| {
-        if meta
-            .path
-            .segments
-            .last()
-            .is_some_and(|seg| seg.ident.to_string().starts_with("Verify"))
-        {
-            found = true;
-        }
-        Ok(())
-    });
-    found
+    if list.path.is_ident("cfg_attr") {
+        // `cfg_attr(predicate, attr1, attr2, ...)`: skip the first comma-separated
+        // predicate, then inspect each remaining nested meta recursively.
+        let Ok(metas) = list.parse_args_with(
+            syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated,
+        ) else {
+            return false;
+        };
+        return metas.iter().skip(1).any(meta_derives_verify);
+    }
+    false
 }
 
 /// The edition `mdbook test` would give this chapter's doctests: the one its
@@ -1405,6 +1477,99 @@ impl Semigroup for SubI32 {{
         assert_eq!(
             unhide_rustdoc_lines("##[allow(dead_code)]\n# use a::b;\n#\nfn f() {}\n"),
             "#[allow(dead_code)]\nuse a::b;\n\nfn f() {}\n"
+        );
+    }
+
+    /// The book's derive attribute, exactly as the chapter spells it.
+    const BOOK_DERIVE: &str =
+        "#[derive(Clone, Debug, PartialEq, Eq, VerifySemigroup, VerifyMonoid)]";
+
+    #[test]
+    fn cfg_attr_derive_is_detected_and_fails_on_false_laws() {
+        let Some((_, body)) = derive_block() else {
+            eprintln!("skipping: the crate is not inside the Karpal source checkout");
+            return;
+        };
+        for conditional in [
+            "#[derive(Clone, Debug, PartialEq, Eq)]\n#[cfg_attr(all(), derive(VerifySemigroup, VerifyMonoid))]",
+            "#[derive(Clone, Debug, PartialEq, Eq)]\n#[cfg_attr(all(), cfg_attr(all(), derive(VerifySemigroup, VerifyMonoid)))]",
+        ] {
+            let wrong = body
+                .replace("SumI32(0)", "SumI32(1)")
+                .replace(BOOK_DERIVE, conditional);
+            assert!(wrong.contains("cfg_attr"), "the substitution did not take");
+            assert!(is_derive_example(&wrong), "{conditional}");
+            let problems = problems_for(&wrong);
+            assert!(
+                problems.iter().any(|p| p.contains("chapter.md:3:")
+                    && p.contains("generated law tests did not pass")),
+                "{conditional}: {problems:#?}"
+            );
+            // The same spelling with the true identity passes.
+            let right = body.replace(BOOK_DERIVE, conditional);
+            assert!(right.contains("cfg_attr"), "the substitution did not take");
+            assert!(problems_for(&right).is_empty(), "{conditional}");
+        }
+    }
+
+    #[test]
+    fn an_unparseable_block_mentioning_verify_is_refused_not_skipped() {
+        // Malformed derive attribute: neither a crate file nor a doctest body.
+        let broken = "use karpal_proof::VerifyMonoid;\n#[derive(VerifyMonoid]\nstruct S;";
+        assert!(matches!(
+            classify_derive_example(broken),
+            DeriveBlock::Refuse(_)
+        ));
+        let problems = problems_for(broken);
+        assert!(
+            problems
+                .iter()
+                .any(|p| p.contains("chapter.md:3:") && p.contains("refused derive-bearing block")),
+            "{problems:#?}"
+        );
+        // Unparseable, but no `Verify` in sight: rustdoc's own diagnostic is
+        // the report; nothing is refused here.
+        assert!(matches!(
+            classify_derive_example("let x = ;"),
+            DeriveBlock::None
+        ));
+    }
+
+    #[test]
+    fn mixed_item_and_statement_derive_block_is_refused() {
+        let Some((_, body)) = derive_block() else {
+            eprintln!("skipping: the crate is not inside the Karpal source checkout");
+            return;
+        };
+        let wrong = format!(
+            "{}\nlet _unused = 1;\n",
+            body.replace("SumI32(0)", "SumI32(1)")
+        );
+        assert!(is_derive_example(&wrong));
+        let problems = problems_for(&wrong);
+        assert!(
+            problems
+                .iter()
+                .any(|p| p.contains("chapter.md:3:") && p.contains("refused derive-bearing block")),
+            "{problems:#?}"
+        );
+    }
+
+    #[test]
+    fn bare_hidden_hash_with_trailing_whitespace_is_restored() {
+        let Some((_, body)) = derive_block() else {
+            eprintln!("skipping: the crate is not inside the Karpal source checkout");
+            return;
+        };
+        let wrong = format!("#\t\n{}", body.replace("SumI32(0)", "SumI32(1)"));
+        assert!(is_derive_example(&wrong));
+        let problems = problems_for(&wrong);
+        assert!(
+            problems
+                .iter()
+                .any(|p| p.contains("chapter.md:3:")
+                    && p.contains("generated law tests did not pass")),
+            "{problems:#?}"
         );
     }
 }
