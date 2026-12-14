@@ -12,7 +12,7 @@ String diagrams, monoidal categories, coherence witnesses, and verification — 
 | `Tensor`   | `Arrow`     | `tensor(left, right)`, associator, left/right unitors |
 | `Braiding` | `Tensor`    | `braid<A,B>()` — swap tensor factors                  |
 | `Symmetry` | `Braiding`  | `braid ∘ braid = id`                                  |
-| `Trace`    | `Tensor`    | `trace(morphism)` — close a feedback wire             |
+| `Trace`    | `Tensor`    | `trace(morphism)` — one pass over a feedback wire, seeded by `D::default()` |
 
 ``` rust
 use karpal_arrow::{Arrow, FnA};
@@ -29,10 +29,19 @@ assert_eq!(parallel((3, 4)), (6, 5));
 let swap = FnA::braid::<i32, bool>();
 assert_eq!(swap((7, true)), (true, 7));
 
-// Trace (close feedback)
+// Trace: one pass, with `i32::default()` as the feedback seed
 let traced = FnA::trace(FnA::arr(|(a, d): (i32, i32)| (a + d, d)));
 assert_eq!(traced(7), 7);
 ```
+
+`FnA`'s `Trace` is a **seeded single pass**, not a general categorical trace:
+the morphism runs once with `D::default()` as the feedback value, so nothing
+is iterated to a fixed point. The example holds because `7 + 0` is `7`; it
+does not witness the yanking axiom, which `FnA` does not satisfy —
+`FnA::trace(FnA::arr(|(a, d): (i32, i32)| (d, a)))` sends `7` to `0`. The
+abstract diagrammatic reasoning further down is a separate, checked matter:
+the compact-closed cup/cap yanking that `prove_yanking` verifies is about
+string diagrams, not about this operation.
 
 
 ## String Diagram DSL
