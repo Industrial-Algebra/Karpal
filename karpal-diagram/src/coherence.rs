@@ -10,13 +10,13 @@
 //! `Justifies` impls declare them true, and the `verify_*` functions
 //! produce type-level `Rewrite` witnesses.
 //!
-//! Runtime-checked proofs ([`ByNormalization`], [`ByYanking`]) are not
-//! `Rewrite`s at all. A `Rewrite` is zero-sized because its justification is a
-//! *law* that holds for every instantiation; a check that ran is evidence, a
-//! value. So those two are proof types holding their evidence in a private
-//! field: the only way to obtain one is the function that ran the check, and
-//! there is no `Justifies` impl, `witness()`, `new()`, `Default` or conversion
-//! by which another crate could mint one.
+//! Runtime-checked proofs (`ByNormalization`, `ByYanking`, available under
+//! `std` or `alloc`) are not `Rewrite`s at all. A `Rewrite` is zero-sized
+//! because its justification is a *law* that holds for every instantiation; a
+//! check that ran is evidence, a value. So those two are proof types holding
+//! their evidence in a private field: the only way to obtain one is the
+//! function that ran the check, and there is no `Justifies` impl, `witness()`,
+//! `new()`, `Default` or conversion by which another crate could mint one.
 
 #[cfg(any(feature = "std", feature = "alloc"))]
 use core::marker::PhantomData;
