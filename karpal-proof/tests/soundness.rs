@@ -141,6 +141,19 @@ const FORGERIES: &[(&str, &str, &[&str])] = &[
         "let _: Proven<False, i32> = Proven::<False, i32>::new(1);",
         &["E0599", "Proven<False, i32>", "`new`"],
     ),
+    (
+        // Round 5 named these two as unpinned future cases: an unrestricted
+        // `assume` (the `assume_*` constructors are bounded by a trait), and
+        // a conversion minting a *specific* marker for any `T`.
+        "inherent_assume",
+        "let _: Proven<False, i32> = Proven::<False, i32>::assume(1);",
+        &["E0599", "Proven<False, i32>", "`assume`"],
+    ),
+    (
+        "from_into_marker",
+        "let _: Proven<karpal_proof::IsAssociative, i32> = 0i32.into();",
+        &["E0277", "Proven<IsAssociative, i32>", "From<i32>"],
+    ),
 ];
 
 /// Errors that mean the *fixture* is broken — a typo, a missing import, an
