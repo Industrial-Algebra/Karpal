@@ -98,15 +98,18 @@ let r: Positive<f64> = p.reciprocal().expect("reciprocal is representable");
 * `alloc`-only and no-default test suites compile and pass (derive tests are
   gated on `derive`; `law_check` tests on `std`/`alloc`).
 * README and book examples compile against the current API.
-* A test compiles every code block `mdbook test` would compile in the
-  `proof-verification` and `monoidal-diagrams` chapters (EN and JA) — fenced
-  `rust`, unlabelled and indented blocks, wherever CommonMark puts them — as a
-  real binary against the current API, so a book example cannot outlive the
-  constructor it calls or borrow an import from an earlier block. Blocks are
-  found by the Markdown parser mdBook embeds, in both deployed and current
-  versions; a spelling the guard has not verified — an unknown language, a
-  second token after a language such as `text,rust` (which rustdoc compiles),
-  a brace attribute — stops it by name. Three `monoidal-diagrams` examples that
+* A test runs every code block `mdbook test` would run in the
+  `proof-verification` and `monoidal-diagrams` chapters (EN and JA) through
+  **rustdoc itself** — the chapter as a crate's documentation, with the crates
+  the examples import — so a book example cannot outlive the constructor it
+  calls, borrow an import from an earlier block, or fail an assertion. A
+  hand-written imitation of rustdoc's doctest wrapper was tried and rejected a
+  legal `?`-returning body; the tool is not transcribed. Blocks are also read
+  by the Markdown parser mdBook embeds, in both deployed and current versions,
+  and the lines rustdoc tests must equal the lines the policy says to compile
+  or `ignore`; a spelling nobody has verified — an unknown language, a second
+  token after a language such as `text,rust` (which rustdoc compiles), a brace
+  attribute — stops the guard by name. Three `monoidal-diagrams` examples that
   had never been valid Rust were rewritten to compile on their own.
 * The compile-fail and book guards keep their throwaway crates in a directory
   unique to each invocation and share only a cargo cache that cargo itself
