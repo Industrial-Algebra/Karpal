@@ -671,36 +671,40 @@ enum DeriveBlock {
 
 /// Classify a block for `Verify*` derive law testing.
 ///
-/// Unhides rustdoc lines first, then parses as a crate file (`syn::parse_file`)
-/// or, when top-level statements are present (Round 8 R8-2), as a function
-/// body (`syn::Block`). Recognizes both `#[derive(...)]` and `#[cfg_attr(...,
-/// derive(...))]` (Round 8 R8-1). Fails closed if a block mentioning `Verify`
-/// cannot be parsed.
+/// Unhides rustdoc lines first, then traverses the full parsed AST via
+/// `syn::visit::Visit` (either `syn::File` or, when top-level statements are
+/// present, `syn::Block`). Recognizes both `#[derive(...)]` and
+/// `#[cfg_attr(..., derive(...))]` (Round 8 R8-1). Any `Verify*` derive inside
+/// a non-module scope (function, block, expression, doctest body) or macro
+/// invocation mentioning `Verify` is refused fail-closed (Rounds 8–10).
 fn classify_derive_example(body: &str) -> DeriveBlock {
+    use syn::visit::Visit;
+
     let source = unhide_rustdoc_lines(body);
     if let Ok(file) = syn::parse_file(&source) {
-        if items_have_nested_verify_derive(&file.items) {
+        let mut visitor = DeriveVisitor::default();
+        visitor.visit_file(&file);
+        if visitor.found_nested || visitor.found_macro_with_verify {
             return DeriveBlock::Refuse(
-                "derive example is nested inside a function or block body; move it to module \
-                 scope so generated #[cfg(test)] law tests can run as a crate"
+                "derive example is nested inside a function, expression, or macro; move it to \
+                 module scope so generated #[cfg(test)] law tests can run as a crate"
                     .to_string(),
             );
         }
-        return if items_have_verify_derive(&file.items) {
+        return if visitor.found_module_scope {
             DeriveBlock::Crate(source)
         } else {
             DeriveBlock::None
         };
     }
     if let Ok(block) = syn::parse_str::<syn::Block>(&format!("{{ {source} }}")) {
-        let has_derive = block.stmts.iter().any(|stmt| match stmt {
-            syn::Stmt::Item(item) => item_has_verify_derive(item),
-            _ => false,
-        });
-        return if has_derive {
+        let mut visitor = DeriveVisitor::default();
+        visitor.visit_block(&block);
+        return if visitor.found_nested || visitor.found_macro_with_verify {
             DeriveBlock::Refuse(
-                "derive example contains top-level statements; split statements into a separate \
-                 block so generated #[cfg(test)] law tests can run at crate root"
+                "derive example contains top-level statements or nested expressions; split \
+                 statements into a separate block so generated #[cfg(test)] law tests can run \
+                 at crate root"
                     .to_string(),
             )
         } else {
@@ -722,99 +726,44 @@ fn is_derive_example(body: &str) -> bool {
     !matches!(classify_derive_example(body), DeriveBlock::None)
 }
 
-fn items_have_verify_derive(items: &[syn::Item]) -> bool {
-    items.iter().any(item_has_verify_derive)
+#[derive(Default)]
+struct DeriveVisitor {
+    nested_depth: usize,
+    found_module_scope: bool,
+    found_nested: bool,
+    found_macro_with_verify: bool,
 }
 
-fn items_have_nested_verify_derive(items: &[syn::Item]) -> bool {
-    items.iter().any(item_has_nested_verify_derive)
-}
-
-fn item_has_nested_verify_derive(item: &syn::Item) -> bool {
-    match item {
-        syn::Item::Fn(f) => block_has_verify_derive(&f.block),
-        syn::Item::Mod(m) => m
-            .content
-            .as_ref()
-            .is_some_and(|(_, inner)| items_have_nested_verify_derive(inner)),
-        syn::Item::Impl(imp) => imp.items.iter().any(|ii| match ii {
-            syn::ImplItem::Fn(f) => block_has_verify_derive(&f.block),
-            syn::ImplItem::Const(c) => expr_has_verify_derive(&c.expr),
-            _ => false,
-        }),
-        syn::Item::Trait(tr) => tr.items.iter().any(|ti| match ti {
-            syn::TraitItem::Fn(f) => f.default.as_ref().is_some_and(block_has_verify_derive),
-            syn::TraitItem::Const(c) => c
-                .default
-                .as_ref()
-                .is_some_and(|(_, e)| expr_has_verify_derive(e)),
-            _ => false,
-        }),
-        syn::Item::Const(c) => expr_has_verify_derive(&c.expr),
-        syn::Item::Static(s) => expr_has_verify_derive(&s.expr),
-        _ => false,
-    }
-}
-
-fn block_has_verify_derive(block: &syn::Block) -> bool {
-    block.stmts.iter().any(|stmt| match stmt {
-        syn::Stmt::Item(item) => {
-            item_has_verify_derive(item) || item_has_nested_verify_derive(item)
-        }
-        syn::Stmt::Local(local) => local.init.as_ref().is_some_and(|init| {
-            expr_has_verify_derive(&init.expr)
-                || init
-                    .diverge
-                    .as_ref()
-                    .is_some_and(|(_, e)| expr_has_verify_derive(e))
-        }),
-        syn::Stmt::Expr(expr, _) => expr_has_verify_derive(expr),
-        _ => false,
-    })
-}
-
-fn expr_has_verify_derive(expr: &syn::Expr) -> bool {
-    match expr {
-        syn::Expr::Block(b) => block_has_verify_derive(&b.block),
-        syn::Expr::Unsafe(u) => block_has_verify_derive(&u.block),
-        syn::Expr::Async(a) => block_has_verify_derive(&a.block),
-        syn::Expr::Loop(l) => block_has_verify_derive(&l.body),
-        syn::Expr::While(w) => expr_has_verify_derive(&w.cond) || block_has_verify_derive(&w.body),
-        syn::Expr::ForLoop(f) => {
-            expr_has_verify_derive(&f.expr) || block_has_verify_derive(&f.body)
-        }
-        syn::Expr::If(i) => {
-            expr_has_verify_derive(&i.cond)
-                || block_has_verify_derive(&i.then_branch)
-                || i.else_branch
-                    .as_ref()
-                    .is_some_and(|(_, e)| expr_has_verify_derive(e))
-        }
-        syn::Expr::Match(m) => {
-            expr_has_verify_derive(&m.expr)
-                || m.arms.iter().any(|arm| expr_has_verify_derive(&arm.body))
-        }
-        syn::Expr::Closure(c) => expr_has_verify_derive(&c.body),
-        _ => false,
-    }
-}
-
-fn item_has_verify_derive(item: &syn::Item) -> bool {
-    let attrs: &[syn::Attribute] = match item {
-        syn::Item::Struct(s) => &s.attrs,
-        syn::Item::Enum(e) => &e.attrs,
-        syn::Item::Union(u) => &u.attrs,
-        syn::Item::Mod(m) => {
-            if let Some((_, inner)) = &m.content
-                && items_have_verify_derive(inner)
-            {
-                return true;
+impl<'ast> syn::visit::Visit<'ast> for DeriveVisitor {
+    fn visit_attribute(&mut self, attr: &'ast syn::Attribute) {
+        if attr_derives_verify(attr) {
+            if self.nested_depth == 0 {
+                self.found_module_scope = true;
+            } else {
+                self.found_nested = true;
             }
-            &m.attrs
         }
-        _ => &[],
-    };
-    attrs.iter().any(attr_derives_verify)
+        syn::visit::visit_attribute(self, attr);
+    }
+
+    fn visit_block(&mut self, block: &'ast syn::Block) {
+        self.nested_depth += 1;
+        syn::visit::visit_block(self, block);
+        self.nested_depth -= 1;
+    }
+
+    fn visit_expr(&mut self, expr: &'ast syn::Expr) {
+        self.nested_depth += 1;
+        syn::visit::visit_expr(self, expr);
+        self.nested_depth -= 1;
+    }
+
+    fn visit_macro(&mut self, mac: &'ast syn::Macro) {
+        if mac.tokens.to_string().contains("Verify") {
+            self.found_macro_with_verify = true;
+        }
+        syn::visit::visit_macro(self, mac);
+    }
 }
 
 fn attr_derives_verify(attr: &syn::Attribute) -> bool {
@@ -1641,21 +1590,32 @@ impl Semigroup for SubI32 {{
             eprintln!("skipping: the crate is not inside the Karpal source checkout");
             return;
         };
-        let wrong = format!(
-            "fn main() {{\n{}\n}}\n",
-            body.replace("SumI32(0)", "SumI32(1)")
-        );
-        assert!(matches!(
-            classify_derive_example(&wrong),
-            DeriveBlock::Refuse(_)
-        ));
-        let problems = problems_for(&wrong);
-        assert!(
-            problems
-                .iter()
-                .any(|p| p.contains("chapter.md:3:") && p.contains("refused derive-bearing block")),
-            "{problems:#?}"
-        );
+        let broken = body.replace("SumI32(0)", "SumI32(1)");
+        for (label, wrapped) in [
+            ("fn_main", format!("fn main() {{\n{broken}\n}}\n")),
+            (
+                "parenthesized",
+                format!("fn main() {{ let _ = ({{\n{broken}\n}}); }}\n"),
+            ),
+            ("doctest_body", format!("let _ = {{\n{broken}\n}};\n")),
+            (
+                "call_argument",
+                format!("fn main() {{ std::hint::black_box({{\n{broken}\n}}); }}\n"),
+            ),
+        ] {
+            assert!(
+                matches!(classify_derive_example(&wrapped), DeriveBlock::Refuse(_)),
+                "{label}"
+            );
+            let problems = problems_for(&wrapped);
+            assert!(
+                problems
+                    .iter()
+                    .any(|p| p.contains("chapter.md:3:")
+                        && p.contains("refused derive-bearing block")),
+                "{label}: {problems:#?}"
+            );
+        }
     }
 
     #[test]
