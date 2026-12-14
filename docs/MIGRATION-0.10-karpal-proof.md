@@ -123,6 +123,9 @@ let r: Positive<f64> = p.reciprocal().expect("reciprocal is representable");
     write artifacts under `target/debug/build/<crate>/`, not
     `target/debug/deps/`). The guard's contract is therefore "what `mdbook
     test` would do, given the crates the examples import".
+    Because 2021 is not the workspace's edition, the guard also checks every
+    chapter a second time in the edition of `[workspace.package]` — the dialect
+    a reader's crate uses; a `gen` identifier, fine in 2021, fails there.
   * A block that derives a `Verify*` macro is also built as a real crate and
     tested with `cargo test`, because rustdoc never runs the law tests a
     derive generates into a `#[cfg(test)]` module; the `proof-verification`

@@ -19,9 +19,11 @@
 //! rustdoc. This guard hands each chapter to rustdoc too — as the crate
 //! documentation of a throwaway crate that depends on what the examples import
 //! and is written in **the edition the book configures** ([`book_edition`]) —
-//! so rustdoc decides what is Rust, restores hidden lines, wraps the body,
-//! compiles **and runs** it. A failure is reported with the chapter path and
-//! line. The policy's own work is confined to refusing, by name, what nobody
+//! and a second time in **the edition the workspace is written in**
+//! ([`workspace_edition`]), the dialect a reader's crate uses and the most the
+//! deployed mdBook cannot express — so rustdoc decides what is Rust, restores
+//! hidden lines, wraps the body, compiles **and runs** it. A failure is
+//! reported with the chapter path, the line and the edition. The policy's own work is confined to refusing, by name, what nobody
 //! has verified, and to checking, by line, that rustdoc tested exactly the
 //! blocks the policy says it should.
 //!
@@ -53,7 +55,8 @@
 //! every toolchain here — cargo 1.100 and later write build artifacts under
 //! `target/debug/build/<crate>/`, not `target/debug/deps/`. The edition, by
 //! contrast, is mirrored exactly, including mdBook's default when the book
-//! configures none.
+//! configures none; and because that edition (2021) is not the workspace's
+//! (2024), every chapter is checked in both.
 //!
 //! The checks run when the crate is inside the Karpal source checkout; a
 //! published or vendored crate has no book alongside and the tests skip.
@@ -403,13 +406,67 @@ fn every_rust_block_in_the_guarded_chapters_passes_rustdoc() {
             .map(|(_, n)| *n)
             .unwrap_or_else(|| panic!("no expected count for chapter {label}"));
         let chapter = load(&root, label, rel, expected);
-        problems.extend(check_chapter(&chapter, &deps, &scratch));
+        problems.extend(tagged(
+            &chapter.edition,
+            check_chapter(&chapter, &deps, &scratch),
+        ));
+        // And once more in the edition the workspace is written in: the
+        // dialect a reader's crate uses, which the deployed mdBook cannot
+        // express and the book therefore does not configure.
+        let workspace = workspace_edition(&root).unwrap_or_else(|e| {
+            panic!("cannot tell which edition the workspace is written in: {e}")
+        });
+        let as_a_reader_writes_it = Chapter {
+            label,
+            rel,
+            text: chapter.text.clone(),
+            path: chapter.path.clone(),
+            edition: workspace,
+            expected: chapter.expected,
+        };
+        problems.extend(tagged(
+            &as_a_reader_writes_it.edition,
+            check_chapter(&as_a_reader_writes_it, &deps, &scratch),
+        ));
     }
     assert!(
         problems.is_empty(),
         "book examples under rustdoc:\n{}",
         problems.join("\n")
     );
+}
+
+/// Each problem tagged with the edition it was found in.
+fn tagged(edition: &str, problems: Vec<String>) -> Vec<String> {
+    problems
+        .into_iter()
+        .map(|problem| format!("[edition {edition}] {problem}"))
+        .collect()
+}
+
+/// The edition the workspace is written in — `[workspace.package] edition`
+/// in the root manifest — which is what a reader's crate uses.
+fn workspace_edition(root: &Path) -> Result<String, String> {
+    let manifest = root.join("Cargo.toml");
+    let text =
+        std::fs::read_to_string(&manifest).map_err(|e| format!("{}: {e}", manifest.display()))?;
+    let value: toml::Value = toml::from_str(&text)
+        .map_err(|e| format!("{}: not a valid manifest: {e}", manifest.display()))?;
+    match value
+        .get("workspace")
+        .and_then(|workspace| workspace.get("package"))
+        .and_then(|package| package.get("edition"))
+    {
+        Some(toml::Value::String(edition)) => Ok(edition.clone()),
+        Some(other) => Err(format!(
+            "{}: `[workspace.package] edition` must be a string; got {other}",
+            manifest.display()
+        )),
+        None => Err(format!(
+            "{}: the workspace declares no `[workspace.package] edition`",
+            manifest.display()
+        )),
+    }
 }
 
 /// Read a guarded chapter and the edition its book configures for it.
@@ -1055,6 +1112,17 @@ mod rustdoc_oracle {
     }
 
     #[test]
+    fn the_workspace_edition_catches_what_the_book_s_cannot_express() {
+        // `gen` is a keyword in Rust 2024 and an identifier before it: valid
+        // where the deployed mdBook runs the book, wrong in a reader's crate.
+        let body = fence("rust", "let gen = 1;");
+        assert_eq!(problems(&body, "2021"), Vec::<String>::new());
+        let at_2024 = problems(&body, "2024");
+        assert_eq!(at_2024.len(), 1, "{at_2024:#?}");
+        assert!(at_2024[0].contains("keyword"), "{at_2024:#?}");
+    }
+
+    #[test]
     fn the_edition_comes_from_the_book_configuration() {
         let scratch = Scratch::new(AREA);
         let book = |name: &str, config: &str, chapter: &str| {
@@ -1110,6 +1178,20 @@ mod rustdoc_oracle {
 
 mod derive_oracle {
     use super::*;
+
+    #[test]
+    fn the_workspace_edition_is_read_from_the_root_manifest() {
+        let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let Some(root) = source_checkout(manifest) else {
+            eprintln!("skipping: the crate is not inside the Karpal source checkout");
+            return;
+        };
+        let edition = workspace_edition(&root).unwrap();
+        assert!(
+            edition == "2021" || edition == "2024",
+            "an edition the book guard's oracle bodies know: {edition}"
+        );
+    }
 
     /// The first block of the English `proof-verification` chapter that
     /// derives a `Verify*` macro: (chapter line, body). `None` outside the
