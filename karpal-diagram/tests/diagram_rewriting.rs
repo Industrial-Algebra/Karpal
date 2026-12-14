@@ -209,15 +209,33 @@ fn the_runtime_proofs_cannot_be_minted_without_the_check() {
     // fixed name, deleted at start, made two concurrent invocations delete
     // each other's crates (Round 4 R4-3). It is removed when `scratch` is
     // dropped — on success, on a failed assertion, on a panic (Round 6 R6-4).
-    // The cache is shared and never deleted by the guard; cargo's
-    // build-directory lock serializes its use. Each consumer's name goes with
-    // exactly one source (`CONSUMERS`), so a shared artifact is never wrong.
+    // The cache is partitioned by build context (cargo binary and every
+    // `PATH` / `RUST*` / `CARGO*` variable): two guards under two pinned
+    // toolchains sharing one cache collide on compiler artifacts (Round 7 F4).
+    // Each consumer's name goes with exactly one source (`CONSUMERS`), so a
+    // shared artifact within one context is never wrong.
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_nanos();
     let scratch = RemoveOnDrop(base.join(format!("soundness-{}-{nanos}", std::process::id())));
-    let shared_target = base.join("cache");
+    let mut ctx_vars: Vec<_> = std::env::vars_os()
+        .filter(|(name, _)| {
+            let n = name.to_string_lossy();
+            n == "PATH" || n == "CARGO" || n.starts_with("RUST") || n.starts_with("CARGO_")
+        })
+        .collect();
+    ctx_vars.sort();
+    let mut ctx_hash = std::collections::hash_map::DefaultHasher::new();
+    std::hash::Hash::hash(env!("CARGO"), &mut ctx_hash);
+    for (name, value) in &ctx_vars {
+        std::hash::Hash::hash(name, &mut ctx_hash);
+        std::hash::Hash::hash(value, &mut ctx_hash);
+    }
+    let shared_target = base.join(format!(
+        "cache-{:016x}",
+        std::hash::Hasher::finish(&ctx_hash)
+    ));
     let mut verdicts = Vec::new();
 
     for (name, item, expected, must_compile) in CONSUMERS {
