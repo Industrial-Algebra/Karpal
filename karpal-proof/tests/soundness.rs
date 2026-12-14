@@ -10,9 +10,20 @@
 //!   downstream crate add implications for its own marker types, so that
 //!   extension must be an explicit trust decision;
 //! - `Positive::reciprocal` is fallible and rejects subnormal inputs whose
-//!   reciprocal is not representable.
+//!   reciprocal is not representable;
+//!
+//! and, for its own machinery (Round 6 R6-3/R6-4), that concurrent invocations
+//! each compile the source they were given, and that none leaves a package
+//! directory behind — on success or on a failed assertion.
 
+use common::Scratch;
 use karpal_core::Semigroup;
+use std::process::{Command, Stdio};
+
+mod common;
+
+/// Where this guard's packages and cache live, under `target/`.
+const AREA: &str = "karpal-proof-compile-fail";
 use karpal_proof::{Implies, IsAssociative, IsField, Justifies, Proven};
 
 // F2 (the reviewer's fixture, now requiring `unsafe`): a downstream crate can
@@ -34,43 +45,31 @@ fn binary_operations_preserve_witnesses() {
     assert_eq!(*a.combine(b).value(), 7);
 }
 
-/// `cargo check` a throwaway crate under `target/` that depends on this crate
-/// by path, with `src/lib.rs` set to `source`. Returns (success, output).
-fn check_scratch(name: &str, source: &str) -> (bool, String) {
-    let crate_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+/// `cargo check` a throwaway crate, depending on this crate and its neighbours
+/// by path, with `src/lib.rs` set to `source`: the package lives in this
+/// invocation's directory and its name ends in a hash of the source
+/// (`common`). Returns (success, output).
+fn check_scratch(scratch: &Scratch, name: &str, source: &str) -> (bool, String) {
+    let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .canonicalize()
         .unwrap();
-    let target = std::env::var_os("CARGO_TARGET_DIR")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| crate_dir.join("..").join("target"));
-    let dir = target.join("karpal-proof-compile-fail").join(name);
-    std::fs::create_dir_all(dir.join("src")).unwrap();
-    std::fs::write(
-        dir.join("Cargo.toml"),
-        format!(
-            "[package]\nname = \"karpal-proof-soundness-{name}\"\nedition = \"2024\"\n\n[workspace]\n\n\
-             [dependencies]\nkarpal-core = {{ path = {:?} }}\nkarpal-algebra = {{ path = {:?} }}\n\
-             karpal-proof = {{ path = {:?} }}\n",
-            crate_dir.join("..").join("karpal-core"),
-            crate_dir.join("..").join("karpal-algebra"),
-            crate_dir,
-        ),
-    )
-    .unwrap();
-    std::fs::write(dir.join("src/lib.rs"), source).unwrap();
-    let out = std::process::Command::new(env!("CARGO"))
-        .current_dir(&dir)
-        .args(["check", "--offline"])
-        .output()
-        .expect("spawn cargo check");
-    (
-        out.status.success(),
-        format!(
-            "{}{}",
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
-        ),
-    )
+    let workspace = manifest.parent().unwrap();
+    let deps = [
+        ("karpal-core", workspace.join("karpal-core")),
+        ("karpal-algebra", workspace.join("karpal-algebra")),
+        ("karpal-proof", manifest.clone()),
+    ];
+    let dir = scratch.package(
+        name,
+        &format!("karpal-proof-soundness-{name}"),
+        "2024",
+        &deps,
+        &[],
+        source,
+        "",
+    );
+    let out = scratch.cargo(&dir, &["check", "--offline"]);
+    (out.success, out.output())
 }
 
 /// Shared by every consumer below, negative and positive alike, so that a
@@ -175,9 +174,14 @@ const UNRELATED: &[&str] = &[
 fn no_nullary_constructor_mints_a_witness() {
     // Round 1 F1, as a compile-fail: each expression below was accepted at
     // 0.9.1. A `Proven<False, T>` must only ever come from an input witness.
+    let scratch = Scratch::new(AREA);
     let mut problems = Vec::new();
     for (name, expr, expected) in FORGERIES {
-        let (ok, out) = check_scratch(name, &format!("{PREAMBLE}fn forge() {{\n{expr}\n}}\n"));
+        let (ok, out) = check_scratch(
+            &scratch,
+            name,
+            &format!("{PREAMBLE}fn forge() {{\n{expr}\n}}\n"),
+        );
         if ok {
             problems.push(format!(
                 "{name}: FORGED — a constructor minted Proven<False, _>"
@@ -199,6 +203,7 @@ fn no_nullary_constructor_mints_a_witness() {
     // Positive control, from the SAME preamble: the binary `Semigroup` impl is
     // what preserves an existing witness, and still compiles.
     let (ok, out) = check_scratch(
+        &scratch,
         "positive_control",
         &format!(
             "{PREAMBLE}pub fn keep(a: Proven<False, i32>, b: Proven<False, i32>) -> Proven<False, i32> {{\n    <Proven<False, i32> as karpal_core::Semigroup>::combine(a, b)\n}}\n"
@@ -239,4 +244,91 @@ fn positive_reciprocal_is_fallible_at_the_boundary() {
     );
     let two = Positive::<f64>::try_new(2.0).unwrap();
     assert_eq!(two.reciprocal().unwrap().get(), 0.5);
+}
+
+/// What a child prints first: its invocation directory, for the parent to
+/// find gone afterwards.
+const DIR_MARKER: &str = "KARPAL_SOUNDNESS_CHILD_DIR=";
+
+/// Child half of `concurrent_invocations_with_opposite_sources_agree`; runs
+/// only when the parent sets `KARPAL_SOUNDNESS_CHILD_SOURCE`.
+#[test]
+fn scratch_child() {
+    let Ok(source) = std::env::var("KARPAL_SOUNDNESS_CHILD_SOURCE") else {
+        return;
+    };
+    let expects_ok = std::env::var("KARPAL_SOUNDNESS_CHILD_EXPECTS_OK").as_deref() == Ok("1");
+    let scratch = Scratch::new(AREA);
+    println!("{}{}", DIR_MARKER, scratch.dir.display());
+    let (ok, out) = check_scratch(&scratch, "concurrent_opposite", &source);
+    assert_eq!(
+        ok, expects_ok,
+        "compiled={ok}, expected ok={expects_ok}:\n{out}"
+    );
+}
+
+/// Round 6 R6-3, as a control. Four copies of the helper run at once with two
+/// different sources for the same slot, in one shared cache. Before a package's
+/// name carried its source, a second same-named package was reported fresh and
+/// ran the first's build, so a child compiled the other's source (the
+/// reviewer's reproduction, and its reverse). Each child must report its own
+/// source's verdict. A fifth child is then told to expect the impossible — the
+/// bad source to compile — so the parent also proves its directory is removed
+/// on a failed assertion (R6-4).
+#[test]
+fn concurrent_invocations_with_opposite_sources_agree() {
+    const GOOD: &str = "pub fn good() {}\n";
+    const BAD: &str = "compile_error!(\"DELIBERATE_REVIEW_FAILURE\");\n";
+    let exe = std::env::current_exe().unwrap();
+    let cases = [
+        (GOOD, true),
+        (BAD, false),
+        (GOOD, true),
+        (BAD, false),
+        (BAD, true),
+    ];
+    let mut children = Vec::new();
+    for (source, expects_ok) in cases {
+        children.push((
+            expects_ok,
+            Command::new(&exe)
+                // Without this a passing child's stdout is swallowed by its
+                // own harness, marker and all.
+                .args(["--exact", "scratch_child", "--nocapture"])
+                // `spawn` inherits stdio by default; `wait_with_output`
+                // only returns what was piped.
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .env("KARPAL_SOUNDNESS_CHILD_SOURCE", source)
+                .env(
+                    "KARPAL_SOUNDNESS_CHILD_EXPECTS_OK",
+                    if expects_ok { "1" } else { "0" },
+                )
+                .spawn()
+                .unwrap_or_else(|e| panic!("spawn the test binary: {e}")),
+        ));
+    }
+    for (index, (expects_ok, child)) in children.into_iter().enumerate() {
+        let output = child.wait_with_output().unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        // The fifth child is the one asked to expect the impossible.
+        let should_pass = index != 4;
+        assert_eq!(
+            output.status.success(),
+            should_pass,
+            "child {index} (expects ok = {expects_ok}):\n{stdout}\n{stderr}"
+        );
+        let dir = stdout
+            .split(DIR_MARKER)
+            .nth(1)
+            .and_then(|rest| rest.lines().next())
+            .unwrap_or_else(|| {
+                panic!("child {index} did not name its directory:\n{stdout}\n{stderr}")
+            });
+        assert!(
+            !std::path::Path::new(dir).exists(),
+            "child {index} left {dir} behind"
+        );
+    }
 }

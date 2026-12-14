@@ -201,24 +201,27 @@ fn the_runtime_proofs_cannot_be_minted_without_the_check() {
     let crate_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .canonicalize()
         .unwrap();
-    let base = crate_dir
-        .join("..")
-        .join("target")
-        .join("karpal-diagram-compile-fail");
+    let target = std::env::var_os("CARGO_TARGET_DIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| crate_dir.join("..").join("target"));
+    let base = target.join("karpal-diagram-compile-fail");
     // This invocation's own directory, unique per process and instant: a
     // fixed name, deleted at start, made two concurrent invocations delete
-    // each other's crates (Round 4 R4-3). The cache is shared and never
-    // deleted by the guard; cargo's build-directory lock serializes its use.
+    // each other's crates (Round 4 R4-3). It is removed when `scratch` is
+    // dropped — on success, on a failed assertion, on a panic (Round 6 R6-4).
+    // The cache is shared and never deleted by the guard; cargo's
+    // build-directory lock serializes its use. Each consumer's name goes with
+    // exactly one source (`CONSUMERS`), so a shared artifact is never wrong.
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    let scratch = base.join(format!("soundness-{}-{nanos}", std::process::id()));
+    let scratch = RemoveOnDrop(base.join(format!("soundness-{}-{nanos}", std::process::id())));
     let shared_target = base.join("cache");
     let mut verdicts = Vec::new();
 
     for (name, item, expected, must_compile) in CONSUMERS {
-        let dir = scratch.join("consumers").join(name);
+        let dir = scratch.0.join("consumers").join(name);
         std::fs::create_dir_all(dir.join("src")).unwrap();
         std::fs::write(
             dir.join("Cargo.toml"),
@@ -269,8 +272,6 @@ fn the_runtime_proofs_cannot_be_minted_without_the_check() {
         verdicts.push((name.to_string(), problem));
     }
 
-    // Only this invocation's own directory is removed; the shared cache stays.
-    let _ = std::fs::remove_dir_all(&scratch);
     let failed: Vec<_> = verdicts.iter().filter(|(_, v)| v.is_some()).collect();
     assert!(
         failed.is_empty(),
@@ -281,4 +282,13 @@ fn the_runtime_proofs_cannot_be_minted_without_the_check() {
             .collect::<Vec<_>>()
             .join("\n")
     );
+}
+
+/// A directory removed when dropped, however the owning test ends.
+struct RemoveOnDrop(std::path::PathBuf);
+
+impl Drop for RemoveOnDrop {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
 }
