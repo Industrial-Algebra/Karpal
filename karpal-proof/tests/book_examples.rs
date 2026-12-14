@@ -575,9 +575,20 @@ fn check_chapter(
     );
 
     // What rustdoc cannot run: the law tests a derive generates into a
-    // `#[cfg(test)]` module. Built as a crate, they run.
-    for (line, _, body) in blocks.iter().filter(|(_, _, body)| is_derive_example(body)) {
-        let run = crate_tests(chapter.label, *line, body, &chapter.edition, deps, scratch);
+    // `#[cfg(test)]` module. Built as a crate, they run — only for blocks
+    // that the policy compiles (never `rust,ignore` or non-Rust blocks).
+    for (line, _, body) in blocks.iter().filter(|(_, decision, body)| {
+        matches!(decision, Decision::Compile) && is_derive_example(body)
+    }) {
+        let source = unhide_rustdoc_lines(body);
+        let run = crate_tests(
+            chapter.label,
+            *line,
+            &source,
+            &chapter.edition,
+            deps,
+            scratch,
+        );
         if !(run.passed && run.passed_tests > 0) {
             problems.push(format!(
                 "{}:{line}: the derive example's generated law tests did not pass as a crate \
@@ -607,14 +618,87 @@ fn book_deps(ws: &Path) -> Vec<(&'static str, PathBuf)> {
     .collect()
 }
 
+/// Restore rustdoc's hidden lines (`# ` / bare `#`, and `##` → `#`) so a
+/// doctest body can be parsed and compiled as a standalone crate.
+fn unhide_rustdoc_lines(body: &str) -> String {
+    let mut out = String::with_capacity(body.len());
+    for line in body.split_inclusive('\n') {
+        let (content, newline) = match line.strip_suffix("\r\n") {
+            Some(c) => (c, "\r\n"),
+            None => match line.strip_suffix('\n') {
+                Some(c) => (c, "\n"),
+                None => (line, ""),
+            },
+        };
+        let trimmed = content.trim_start_matches([' ', '\t']);
+        if trimmed == "#" {
+            out.push_str(newline);
+        } else if let Some(rest) = trimmed.strip_prefix("# ") {
+            out.push_str(rest);
+            out.push_str(newline);
+        } else if let Some(rest) = trimmed.strip_prefix("##") {
+            out.push('#');
+            out.push_str(rest);
+            out.push_str(newline);
+        } else {
+            out.push_str(content);
+            out.push_str(newline);
+        }
+    }
+    out
+}
+
 /// A block that derives a `Verify*` macro. Its generated law tests live in a
 /// `#[cfg(test)]` module a doctest never runs (Round 6 R6-5); such a block is
 /// items only, so it is also valid as the root of a real crate.
+///
+/// Parsed with `syn` after unhiding rustdoc lines so multiline derives,
+/// leading attributes on the same line, and qualified paths are all caught.
 fn is_derive_example(body: &str) -> bool {
-    body.lines().any(|line| {
-        let line = line.trim_start();
-        line.starts_with("#[derive(") && line.contains("Verify")
+    let source = unhide_rustdoc_lines(body);
+    let Ok(file) = syn::parse_file(&source) else {
+        return false;
+    };
+    items_have_verify_derive(&file.items)
+}
+
+fn items_have_verify_derive(items: &[syn::Item]) -> bool {
+    items.iter().any(|item| {
+        let attrs: &[syn::Attribute] = match item {
+            syn::Item::Struct(s) => &s.attrs,
+            syn::Item::Enum(e) => &e.attrs,
+            syn::Item::Union(u) => &u.attrs,
+            syn::Item::Mod(m) => {
+                if let Some((_, inner)) = &m.content
+                    && items_have_verify_derive(inner)
+                {
+                    return true;
+                }
+                &m.attrs
+            }
+            _ => &[],
+        };
+        attrs.iter().any(attr_derives_verify)
     })
+}
+
+fn attr_derives_verify(attr: &syn::Attribute) -> bool {
+    if !attr.path().is_ident("derive") {
+        return false;
+    }
+    let mut found = false;
+    let _ = attr.parse_nested_meta(|meta| {
+        if meta
+            .path
+            .segments
+            .last()
+            .is_some_and(|seg| seg.ident.to_string().starts_with("Verify"))
+        {
+            found = true;
+        }
+        Ok(())
+    });
+    found
 }
 
 /// The edition `mdbook test` would give this chapter's doctests: the one its
@@ -738,7 +822,7 @@ fn crate_tests(
         body,
         "",
     );
-    let finished = scratch.cargo(&dir, &["test", "--offline"]);
+    let finished = scratch.cargo(&dir, &["test", "--offline", "--lib"]);
     let output = finished.output();
     let passed_tests = output
         .lines()
@@ -1249,6 +1333,78 @@ mod derive_oracle {
                 .any(|p| p.contains("chapter.md:3:")
                     && p.contains("generated law tests did not pass")),
             "{problems:#?}"
+        );
+    }
+
+    #[test]
+    fn multiline_and_leading_attribute_derives_are_detected_and_fail_on_false_laws() {
+        let broken = |header: &str| {
+            format!(
+                r#"use karpal_core::Semigroup;
+use karpal_proof_derive::VerifySemigroup;
+
+{header}
+pub struct SubI32(pub i32);
+
+impl Semigroup for SubI32 {{
+    fn combine(self, other: Self) -> Self {{
+        SubI32(self.0.wrapping_sub(other.0))
+    }}
+}}"#
+            )
+        };
+        let multiline =
+            broken("#[derive(\n    Debug, Clone, PartialEq, Eq,\n    VerifySemigroup,\n)]");
+        let leading =
+            broken("#[allow(dead_code)] #[derive(Debug, Clone, PartialEq, Eq, VerifySemigroup)]");
+        for (label, body) in [("multiline", multiline), ("leading", leading)] {
+            assert!(is_derive_example(&body), "{label} must be detected");
+            let problems = problems_for(&body);
+            assert!(
+                problems.iter().any(|p| p.contains("chapter.md:3:")
+                    && p.contains("generated law tests did not pass")),
+                "{label}: {problems:#?}"
+            );
+        }
+    }
+
+    #[test]
+    fn ignored_and_non_rust_derive_blocks_are_not_executed_as_crates() {
+        let Some((_, body)) = derive_block() else {
+            eprintln!("skipping: the crate is not inside the Karpal source checkout");
+            return;
+        };
+        let broken = body.replace("SumI32(0)", "SumI32(1)");
+        let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let deps = book_deps(manifest.parent().unwrap());
+        let scratch = Scratch::new(AREA);
+        for info in ["rust,ignore", "text"] {
+            let problems = check_chapter(
+                &oracle_chapter(&scratch, &fence(info, &broken), "2021"),
+                &deps,
+                &scratch,
+            );
+            assert!(problems.is_empty(), "{info}: {problems:#?}");
+        }
+    }
+
+    #[test]
+    fn hidden_rustdoc_lines_in_a_derive_example_are_restored_for_crate_tests() {
+        let Some((_, body)) = derive_block() else {
+            eprintln!("skipping: the crate is not inside the Karpal source checkout");
+            return;
+        };
+        let hidden = body.replace(
+            "use karpal_core::{Monoid, Semigroup};",
+            "# use karpal_core::{Monoid, Semigroup};",
+        );
+        assert_ne!(hidden, body);
+        let problems = problems_for(&hidden);
+        assert!(problems.is_empty(), "{problems:#?}");
+        // Escaped `##` becomes a literal `#`.
+        assert_eq!(
+            unhide_rustdoc_lines("##[allow(dead_code)]\n# use a::b;\n#\nfn f() {}\n"),
+            "#[allow(dead_code)]\nuse a::b;\n\nfn f() {}\n"
         );
     }
 }
