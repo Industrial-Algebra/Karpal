@@ -682,7 +682,9 @@ fn classify_derive_example(body: &str) -> DeriveBlock {
 
     let source = unhide_rustdoc_lines(body);
     if let Ok(file) = syn::parse_file(&source) {
-        let mut visitor = DeriveVisitor::default();
+        let mut alias_collector = CollectVerifyAliases::default();
+        alias_collector.visit_file(&file);
+        let mut visitor = DeriveVisitor::new(&alias_collector.aliases);
         visitor.visit_file(&file);
         if visitor.found_nested || visitor.found_macro_with_verify {
             return DeriveBlock::Refuse(
@@ -698,7 +700,9 @@ fn classify_derive_example(body: &str) -> DeriveBlock {
         };
     }
     if let Ok(block) = syn::parse_str::<syn::Block>(&format!("{{ {source} }}")) {
-        let mut visitor = DeriveVisitor::default();
+        let mut alias_collector = CollectVerifyAliases::default();
+        alias_collector.visit_block(&block);
+        let mut visitor = DeriveVisitor::new(&alias_collector.aliases);
         visitor.visit_block(&block);
         return if visitor.found_nested || visitor.found_macro_with_verify {
             DeriveBlock::Refuse(
@@ -727,16 +731,45 @@ fn is_derive_example(body: &str) -> bool {
 }
 
 #[derive(Default)]
-struct DeriveVisitor {
+struct CollectVerifyAliases {
+    aliases: Vec<String>,
+}
+
+impl<'ast> syn::visit::Visit<'ast> for CollectVerifyAliases {
+    fn visit_use_rename(&mut self, rename: &'ast syn::UseRename) {
+        if rename.ident.to_string().starts_with("Verify") {
+            let alias = rename.rename.to_string();
+            if alias != "_" {
+                self.aliases.push(alias);
+            }
+        }
+        syn::visit::visit_use_rename(self, rename);
+    }
+}
+
+struct DeriveVisitor<'a> {
+    aliases: &'a [String],
     nested_depth: usize,
     found_module_scope: bool,
     found_nested: bool,
     found_macro_with_verify: bool,
 }
 
-impl<'ast> syn::visit::Visit<'ast> for DeriveVisitor {
+impl<'a> DeriveVisitor<'a> {
+    fn new(aliases: &'a [String]) -> Self {
+        Self {
+            aliases,
+            nested_depth: 0,
+            found_module_scope: false,
+            found_nested: false,
+            found_macro_with_verify: false,
+        }
+    }
+}
+
+impl<'ast> syn::visit::Visit<'ast> for DeriveVisitor<'_> {
     fn visit_attribute(&mut self, attr: &'ast syn::Attribute) {
-        if attr_derives_verify(attr) {
+        if attr_derives_verify(attr, self.aliases) {
             if self.nested_depth == 0 {
                 self.found_module_scope = true;
             } else {
@@ -759,30 +792,29 @@ impl<'ast> syn::visit::Visit<'ast> for DeriveVisitor {
     }
 
     fn visit_macro(&mut self, mac: &'ast syn::Macro) {
-        if mac.tokens.to_string().contains("Verify") {
+        let tokens = mac.tokens.to_string();
+        if tokens.contains("Verify") || self.aliases.iter().any(|a| tokens.contains(a.as_str())) {
             self.found_macro_with_verify = true;
         }
         syn::visit::visit_macro(self, mac);
     }
 }
 
-fn attr_derives_verify(attr: &syn::Attribute) -> bool {
-    meta_derives_verify(&attr.meta)
+fn attr_derives_verify(attr: &syn::Attribute, aliases: &[String]) -> bool {
+    meta_derives_verify(&attr.meta, aliases)
 }
 
-fn meta_derives_verify(meta: &syn::Meta) -> bool {
+fn meta_derives_verify(meta: &syn::Meta, aliases: &[String]) -> bool {
     let syn::Meta::List(list) = meta else {
         return false;
     };
     if list.path.is_ident("derive") {
         let mut found = false;
         let _ = list.parse_nested_meta(|nested| {
-            if nested
-                .path
-                .segments
-                .last()
-                .is_some_and(|seg| seg.ident.to_string().starts_with("Verify"))
-            {
+            if nested.path.segments.last().is_some_and(|seg| {
+                let name = seg.ident.to_string();
+                name.starts_with("Verify") || aliases.iter().any(|a| a == &name)
+            }) {
                 found = true;
             }
             Ok(())
@@ -797,7 +829,10 @@ fn meta_derives_verify(meta: &syn::Meta) -> bool {
         ) else {
             return false;
         };
-        return metas.iter().skip(1).any(meta_derives_verify);
+        return metas
+            .iter()
+            .skip(1)
+            .any(|m| meta_derives_verify(m, aliases));
     }
     false
 }
@@ -1616,6 +1651,56 @@ impl Semigroup for SubI32 {{
                 "{label}: {problems:#?}"
             );
         }
+    }
+
+    #[test]
+    fn renamed_verify_derive_imports_are_detected_and_nested_refused() {
+        let Some((_, body)) = derive_block() else {
+            eprintln!("skipping: the crate is not inside the Karpal source checkout");
+            return;
+        };
+        let aliased = body
+            .replace(
+                "use karpal_proof::{VerifyMonoid, VerifySemigroup};",
+                "use karpal_proof::{VerifyMonoid as CheckMonoid, VerifySemigroup as CheckSemigroup};",
+            )
+            .replace(
+                BOOK_DERIVE,
+                "#[derive(Clone, Debug, PartialEq, Eq, CheckSemigroup, CheckMonoid)]",
+            );
+        assert!(
+            aliased.contains("CheckMonoid"),
+            "the substitution did not take"
+        );
+        // True identity passes.
+        assert!(problems_for(&aliased).is_empty());
+        // False identity fails generated law tests.
+        let wrong = aliased.replace("SumI32(0)", "SumI32(1)");
+        assert!(matches!(
+            classify_derive_example(&wrong),
+            DeriveBlock::Crate(_)
+        ));
+        let problems = problems_for(&wrong);
+        assert!(
+            problems
+                .iter()
+                .any(|p| p.contains("chapter.md:3:")
+                    && p.contains("generated law tests did not pass")),
+            "{problems:#?}"
+        );
+        // Nested alias inside a function is refused.
+        let nested = format!("fn main() {{\n{wrong}\n}}\n");
+        assert!(matches!(
+            classify_derive_example(&nested),
+            DeriveBlock::Refuse(_)
+        ));
+        let nested_problems = problems_for(&nested);
+        assert!(
+            nested_problems
+                .iter()
+                .any(|p| p.contains("chapter.md:3:") && p.contains("refused derive-bearing block")),
+            "{nested_problems:#?}"
+        );
     }
 
     #[test]
