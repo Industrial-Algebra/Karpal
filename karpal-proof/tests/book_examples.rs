@@ -679,6 +679,13 @@ enum DeriveBlock {
 fn classify_derive_example(body: &str) -> DeriveBlock {
     let source = unhide_rustdoc_lines(body);
     if let Ok(file) = syn::parse_file(&source) {
+        if items_have_nested_verify_derive(&file.items) {
+            return DeriveBlock::Refuse(
+                "derive example is nested inside a function or block body; move it to module \
+                 scope so generated #[cfg(test)] law tests can run as a crate"
+                    .to_string(),
+            );
+        }
         return if items_have_verify_derive(&file.items) {
             DeriveBlock::Crate(source)
         } else {
@@ -717,6 +724,79 @@ fn is_derive_example(body: &str) -> bool {
 
 fn items_have_verify_derive(items: &[syn::Item]) -> bool {
     items.iter().any(item_has_verify_derive)
+}
+
+fn items_have_nested_verify_derive(items: &[syn::Item]) -> bool {
+    items.iter().any(item_has_nested_verify_derive)
+}
+
+fn item_has_nested_verify_derive(item: &syn::Item) -> bool {
+    match item {
+        syn::Item::Fn(f) => block_has_verify_derive(&f.block),
+        syn::Item::Mod(m) => m
+            .content
+            .as_ref()
+            .is_some_and(|(_, inner)| items_have_nested_verify_derive(inner)),
+        syn::Item::Impl(imp) => imp.items.iter().any(|ii| match ii {
+            syn::ImplItem::Fn(f) => block_has_verify_derive(&f.block),
+            syn::ImplItem::Const(c) => expr_has_verify_derive(&c.expr),
+            _ => false,
+        }),
+        syn::Item::Trait(tr) => tr.items.iter().any(|ti| match ti {
+            syn::TraitItem::Fn(f) => f.default.as_ref().is_some_and(block_has_verify_derive),
+            syn::TraitItem::Const(c) => c
+                .default
+                .as_ref()
+                .is_some_and(|(_, e)| expr_has_verify_derive(e)),
+            _ => false,
+        }),
+        syn::Item::Const(c) => expr_has_verify_derive(&c.expr),
+        syn::Item::Static(s) => expr_has_verify_derive(&s.expr),
+        _ => false,
+    }
+}
+
+fn block_has_verify_derive(block: &syn::Block) -> bool {
+    block.stmts.iter().any(|stmt| match stmt {
+        syn::Stmt::Item(item) => {
+            item_has_verify_derive(item) || item_has_nested_verify_derive(item)
+        }
+        syn::Stmt::Local(local) => local.init.as_ref().is_some_and(|init| {
+            expr_has_verify_derive(&init.expr)
+                || init
+                    .diverge
+                    .as_ref()
+                    .is_some_and(|(_, e)| expr_has_verify_derive(e))
+        }),
+        syn::Stmt::Expr(expr, _) => expr_has_verify_derive(expr),
+        _ => false,
+    })
+}
+
+fn expr_has_verify_derive(expr: &syn::Expr) -> bool {
+    match expr {
+        syn::Expr::Block(b) => block_has_verify_derive(&b.block),
+        syn::Expr::Unsafe(u) => block_has_verify_derive(&u.block),
+        syn::Expr::Async(a) => block_has_verify_derive(&a.block),
+        syn::Expr::Loop(l) => block_has_verify_derive(&l.body),
+        syn::Expr::While(w) => expr_has_verify_derive(&w.cond) || block_has_verify_derive(&w.body),
+        syn::Expr::ForLoop(f) => {
+            expr_has_verify_derive(&f.expr) || block_has_verify_derive(&f.body)
+        }
+        syn::Expr::If(i) => {
+            expr_has_verify_derive(&i.cond)
+                || block_has_verify_derive(&i.then_branch)
+                || i.else_branch
+                    .as_ref()
+                    .is_some_and(|(_, e)| expr_has_verify_derive(e))
+        }
+        syn::Expr::Match(m) => {
+            expr_has_verify_derive(&m.expr)
+                || m.arms.iter().any(|arm| expr_has_verify_derive(&arm.body))
+        }
+        syn::Expr::Closure(c) => expr_has_verify_derive(&c.body),
+        _ => false,
+    }
 }
 
 fn item_has_verify_derive(item: &syn::Item) -> bool {
@@ -1546,6 +1626,29 @@ impl Semigroup for SubI32 {{
             body.replace("SumI32(0)", "SumI32(1)")
         );
         assert!(is_derive_example(&wrong));
+        let problems = problems_for(&wrong);
+        assert!(
+            problems
+                .iter()
+                .any(|p| p.contains("chapter.md:3:") && p.contains("refused derive-bearing block")),
+            "{problems:#?}"
+        );
+    }
+
+    #[test]
+    fn function_scoped_derive_is_refused() {
+        let Some((_, body)) = derive_block() else {
+            eprintln!("skipping: the crate is not inside the Karpal source checkout");
+            return;
+        };
+        let wrong = format!(
+            "fn main() {{\n{}\n}}\n",
+            body.replace("SumI32(0)", "SumI32(1)")
+        );
+        assert!(matches!(
+            classify_derive_example(&wrong),
+            DeriveBlock::Refuse(_)
+        ));
         let problems = problems_for(&wrong);
         assert!(
             problems

@@ -33,8 +33,9 @@ let p = Proven::<IsMonoid, i32>::from_monoid(5);
 let p = Proven::<IsMonoid, i32>::assume_monoid(5);
 ```
 
-For a witness that is actually checked, use `karpal_proof::law_check`
-(runtime, proptest-style) or `karpal-verify` (external prover discharge).
+For sampled runtime law validation returning `Result<(), LawViolation>`, use
+`karpal_proof::law_check` (which intentionally does not construct a `Proven`
+witness); for external prover discharge, use `karpal-verify`.
 
 ### Identities of a `Proven` value
 

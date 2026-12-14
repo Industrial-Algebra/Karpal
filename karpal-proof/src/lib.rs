@@ -27,7 +27,7 @@ pub mod rewrite;
 #[cfg(any(feature = "std", feature = "alloc"))]
 pub mod refinement;
 
-/// Runtime algebraic law checkers producing `Proven` witnesses.
+/// Sampled runtime algebraic law validators returning `Result<(), LawViolation>` (not `Proven` witness constructors).
 #[cfg(any(feature = "std", feature = "alloc"))]
 pub mod law_check;
 
