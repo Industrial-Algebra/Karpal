@@ -107,13 +107,39 @@ let r: Positive<f64> = p.reciprocal().expect("reciprocal is representable");
   legal `?`-returning body; the tool is not transcribed. Blocks are also read
   by the Markdown parser mdBook embeds, in both deployed and current versions,
   and the lines rustdoc tests must equal the lines the policy says to compile
-  or `ignore`; a spelling nobody has verified — an unknown language, a second
-  token after a language such as `text,rust` (which rustdoc compiles), a brace
-  attribute — stops the guard by name. Three `monoidal-diagrams` examples that
-  had never been valid Rust were rewritten to compile on their own.
+  or `ignore`, while a plain non-Rust block must not be tested at all; a
+  spelling nobody has verified — an unknown language, a second token after a
+  language such as `text,rust` (which rustdoc compiles), a brace attribute —
+  stops the guard by name. Three `monoidal-diagrams` examples that had never
+  been valid Rust were rewritten to compile on their own.
+  * The examples run in **the edition each book configures**, read from its
+    `book.toml` (`[rust] edition`), with mdBook's default when it configures
+    none — rustdoc's 2015, under which none of these examples compile. Both
+    books now set `edition = "2021"`, the newest the deployed mdBook (v0.4.40)
+    accepts; the workspace is Rust 2024. `mdbook test` in this repository
+    still cannot supply the workspace crates to rustdoc, whichever edition is
+    set: offered a book root with them prebuilt, mdBook 0.4.40 compiled the
+    doctests without them under every toolchain here (cargo 1.100 and later
+    write artifacts under `target/debug/build/<crate>/`, not
+    `target/debug/deps/`). The guard's contract is therefore "what `mdbook
+    test` would do, given the crates the examples import".
+  * A block that derives a `Verify*` macro is also built as a real crate and
+    tested with `cargo test`, because rustdoc never runs the law tests a
+    derive generates into a `#[cfg(test)]` module; the `proof-verification`
+    example's generated tests (associativity and the two identity laws) are
+    thereby run, and a wrong identity in it fails the guard. The example now
+    derives `VerifySemigroup` as well as `VerifyMonoid`, and the chapter says
+    which laws each checks.
 * The compile-fail and book guards keep their throwaway crates in a directory
-  unique to each invocation and share only a cargo cache that cargo itself
-  locks, so concurrent test runs cannot delete each other's work.
+  unique to each invocation (`tests/common/mod.rs`), removed when the test
+  ends — on success, on a failed assertion, on a refusal, on a panic — and
+  share only a cargo cache that cargo itself locks. A package's name ends in
+  a hash of its sources, because cargo identifies a package in a target
+  directory by name and version: without that, a second same-named package
+  built from different sources into the shared cache was reported fresh and
+  ran the first's tests. Child-process controls pin both rules: concurrent
+  copies of a guard given opposite sources each report their own source's
+  verdict, and a test made to fail leaves no directory behind.
 * `tests/soundness.rs` asserts, each in its own scratch crate, that the
   removed nullary and unary constructors — and `Default`, `From` — are
   compile errors for `Proven<False, _>`, naming the missing bound, the
