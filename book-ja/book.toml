@@ -13,3 +13,10 @@ additional-css = ["../book/theme/custom.css"]
 default-theme = "navy"
 preferred-dark-theme = "navy"
 git-repository-url = "https://github.com/Industrial-Algebra/Karpal"
+
+[rust]
+# The edition `mdbook test` and the playground give the examples. Unset, mdBook
+# passes none and rustdoc assumes 2015, under which these examples do not
+# compile. 2021 is the newest edition the deployed mdBook (v0.4.40, see
+# netlify.toml) accepts; the workspace itself is Rust 2024.
+edition = "2021"

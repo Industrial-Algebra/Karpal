@@ -4,43 +4,79 @@
 //! Every code block `mdbook test` would run, in the `proof-verification` and
 //! `monoidal-diagrams` chapters (EN and JA), passes under rustdoc itself.
 //!
-//! Rounds 1 F13, 2 R2-4, 3 R3-3, 4 R4-1/R4-2 and 5 R5-1 were one defect at
-//! five depths: a book example calling a constructor this crate no longer
-//! had, with nothing compiling the *chapter*; a guard that read the chapter
-//! with a hand-written scanner and silently skipped three fence forms
+//! Rounds 1 F13, 2 R2-4, 3 R3-3, 4 R4-1/R4-2, 5 R5-1 and 6 R6-1/R6-2 were one
+//! defect at six depths: a book example calling a constructor this crate no
+//! longer had, with nothing compiling the *chapter*; a guard that read the
+//! chapter with a hand-written scanner and silently skipped three fence forms
 //! `mdbook test` compiles; a policy that skipped `text,rust` on its first
 //! token, which rustdoc compiles; an example in a chapter no guard read,
-//! whose import lived in an earlier fence; and a hand-written imitation of
-//! rustdoc's doctest wrapper that rejected a legal `?`-returning body.
+//! whose import lived in an earlier fence; a hand-written imitation of
+//! rustdoc's doctest wrapper that rejected a legal `?`-returning body; and a
+//! policy that could not tell a non-Rust block from an ignored Rust test, nor
+//! a 2024-edition adapter from a book that runs its examples as Rust 2015.
 //!
-//! The lesson of the last is the one the effect audit learned about fence
-//! lexers: **do not transcribe the tool; run it.** `mdbook test` hands each
-//! chapter to `rustdoc --test`. This guard hands each chapter to rustdoc
-//! too — as the crate documentation of a throwaway crate that depends on
-//! what the examples import — so rustdoc decides what is Rust, restores
-//! hidden lines, wraps the body (including its `Result`-tail and explicit
-//! `main` handling), compiles **and runs** it. A failure is reported with the
-//! chapter path and line.
+//! **Do not transcribe the tool; run it.** `mdbook test` hands each chapter to
+//! rustdoc. This guard hands each chapter to rustdoc too — as the crate
+//! documentation of a throwaway crate that depends on what the examples import
+//! and is written in **the edition the book configures** ([`book_edition`]) —
+//! so rustdoc decides what is Rust, restores hidden lines, wraps the body,
+//! compiles **and runs** it. A failure is reported with the chapter path and
+//! line. The policy's own work is confined to refusing, by name, what nobody
+//! has verified, and to checking, by line, that rustdoc tested exactly the
+//! blocks the policy says it should.
+//!
+//! One thing rustdoc does not do: run the law tests a `Verify*` derive
+//! generates, which live in a `#[cfg(test)]` module of the *user's* crate. A
+//! block that derives one is therefore also built as a real crate and tested
+//! with `cargo test` ([`crate_tests`]), so a wrong law in a book example fails
+//! the guard (Round 6 R6-5).
 //!
 //! # What the policy still decides
 //!
 //! The Markdown is also read by the parser mdBook embeds, in the two versions
 //! that matter ([`OPTIONS_DEPLOYED`] for v0.4.40, the release `netlify.toml`
 //! deploys, and [`OPTIONS_CURRENT`] for 0.5.3), and both must agree. Each
-//! block is classified ([`decide`]): compiled blocks and `ignore`d ones are
-//! the tests rustdoc must report, **by line**; a non-Rust language is not;
-//! anything else — an unknown language, a second token after a language, a
-//! brace attribute, `compile_fail` — is **refused** by name with its line, so
-//! a spelling nobody has verified cannot slip past as either a skip or a
-//! surprise. Rustdoc's set of tested lines must equal the policy's, which
-//! makes each a check on the other: a block rustdoc compiles but the policy
-//! skipped, or the reverse, fails the guard.
+//! block is classified ([`decide`]): [`Decision::Compile`] and
+//! [`Decision::Ignore`] are the tests rustdoc must report, by line — run or
+//! ignored; [`Decision::NotRust`] must not be reported at all; anything else —
+//! an unknown language, a second token after a language, a brace attribute,
+//! `compile_fail` — is **refused** by name with its line. So rustdoc checks
+//! the policy and the policy checks rustdoc: a block rustdoc compiles but the
+//! policy skipped, or the reverse, fails the guard.
 //!
-//! The check runs when the crate is inside the Karpal source checkout; a
-//! published or vendored crate has no book alongside and the test skips.
+//! # The contract, stated narrowly
+//!
+//! This is what `mdbook test` would do with these chapters **given the crates
+//! the examples import**. `mdbook test` in this repository cannot supply them
+//! today: offered a book root with the workspace crates prebuilt, mdBook 0.4.40
+//! still compiled a chapter's doctests without them (`E0432`, `E0433`) under
+//! every toolchain here — cargo 1.100 and later write build artifacts under
+//! `target/debug/build/<crate>/`, not `target/debug/deps/`. The edition, by
+//! contrast, is mirrored exactly, including mdBook's default when the book
+//! configures none.
+//!
+//! The checks run when the crate is inside the Karpal source checkout; a
+//! published or vendored crate has no book alongside and the tests skip.
+//!
+//! # What is pinned, in this file
+//!
+//! The throwaway packages live one per invocation under `target/`, with names
+//! that determine their content ([`common`], the module every scratch-crate
+//! guard in this crate shares).
+//!
+//! [`policy`] pins the parser and the refusals; [`rustdoc_oracle`] pins the
+//! adapter on dependency-free chapters — including that a compiled, an
+//! ignored and a non-Rust block agree in one chapter, that a failing
+//! assertion is reported by its chapter line, and which edition each
+//! configuration yields; [`derive_oracle`] pins that the book's derive example
+//! passes as a crate and fails with a wrong identity; [`children`] pins that a
+//! refused, failing or missing chapter leaves no directory behind.
 
+use common::Scratch;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+
+mod common;
 
 /// (chapter label, chapter path relative to the repository root).
 const CHAPTERS: &[(&str, &str)] = &[
@@ -52,6 +88,9 @@ const CHAPTERS: &[(&str, &str)] = &[
 
 /// Code blocks compiled per chapter, in file order. Each chapter's JA twin
 /// carries the same examples; the prose differs, the code does not.
+/// Where this guard's packages and cache live, under `target/`.
+const AREA: &str = "karpal-proof-book";
+
 const EXPECTED: &[(&str, usize)] = &[("en", 9), ("ja", 9), ("en_monoidal", 6), ("ja_monoidal", 6)];
 
 // ---------------------------------------------------------------------------
@@ -180,21 +219,26 @@ fn blocks(md: &str) -> Result<Vec<Block>, String> {
 // Policy
 // ---------------------------------------------------------------------------
 
-/// What the guard does with a code block.
+// Policy
+// ---------------------------------------------------------------------------
+
+/// What the guard does with a code block, and what rustdoc must then report.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Decision {
-    /// Compile it as mdBook would.
+    /// Rust: rustdoc must compile and run it.
     Compile,
-    /// Not Rust: leave it alone.
-    Skip,
+    /// Rust with `ignore`: rustdoc must report it ignored.
+    Ignore,
+    /// Not Rust: rustdoc must not report it at all.
+    NotRust,
     /// A spelling this guard has not verified: stop, naming it.
     Refuse,
 }
 
 /// Info-string tokens, after the language, that do not change *how* a body is
-/// compiled. `no_run` and `should_panic` are run-time options; `ignore` is
-/// verified too, and [`decide`] then opts the block out, as mdBook and rustdoc
-/// do.
+/// compiled. `no_run` and `should_panic` are run-time options; with `ignore`
+/// among them rustdoc does not run the block at all, whatever else is there
+/// ([`ORACLE_IGNORE`]), and [`decide`] follows.
 const ALLOWED_RUST_ATTRS: &[&str] = &[
     "ignore",
     "no_run",
@@ -216,6 +260,14 @@ const ORACLE: &[(&str, &str)] = &[
     ("text,should_panic", "no doctest ran"),
     ("text,no_run", "no doctest ran"),
     ("text,edition2024", "no doctest ran"),
+];
+
+/// The same, for `ignore`: with that token anywhere among a `rust` block's
+/// attributes rustdoc reports the block ignored and runs nothing —
+/// `mdbook-runnable` does not override it for `mdbook test` (Round 6).
+const ORACLE_IGNORE: &[(&str, &str)] = &[
+    ("rust,ignore", "one doctest, ignored"),
+    ("rust,ignore,mdbook-runnable", "one doctest, ignored"),
 ];
 
 /// First tokens that are certainly not Rust, so their bodies are skipped —
@@ -240,10 +292,12 @@ fn decide(kind: &Kind) -> Decision {
             if !rest.iter().all(|t| ALLOWED_RUST_ATTRS.contains(t)) {
                 return Decision::Refuse;
             }
-            match (rest.contains(&"ignore"), rest.contains(&"mdbook-runnable")) {
-                // mdBook: `mdbook-runnable` overrides `ignore`.
-                (true, false) => Decision::Skip,
-                _ => Decision::Compile,
+            // `ignore` among the tokens is enough for rustdoc, whatever else
+            // is there (`ORACLE_IGNORE`).
+            if rest.contains(&"ignore") {
+                Decision::Ignore
+            } else {
+                Decision::Compile
             }
         }
         Some(lang) if NON_RUST.contains(&lang) => {
@@ -252,7 +306,7 @@ fn decide(kind: &Kind) -> Decision {
             // some of them (`text,rust`, see [`ORACLE`]) — so refuse, never
             // skip on the first token alone.
             if tokens.all(|t| t.is_empty()) {
-                Decision::Skip
+                Decision::NotRust
             } else {
                 Decision::Refuse
             }
@@ -262,8 +316,8 @@ fn decide(kind: &Kind) -> Decision {
     }
 }
 
-/// The blocks of `md` to compile, with the decision for each. `Err` names the
-/// first refused block.
+/// The blocks of `md`, with the decision for each. `Err` names the first
+/// refused block.
 fn decisions(md: &str, chapter: &str) -> Result<Vec<(usize, Decision, String)>, String> {
     let mut out = Vec::new();
     for block in blocks(md)? {
@@ -284,6 +338,10 @@ fn decisions(md: &str, chapter: &str) -> Result<Vec<(usize, Decision, String)>, 
     Ok(out)
 }
 
+// ---------------------------------------------------------------------------
+// The guard
+// ---------------------------------------------------------------------------
+
 /// What rustdoc did with one block: its chapter line and its outcome.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Outcome {
@@ -295,11 +353,37 @@ enum Outcome {
 /// The doctests rustdoc ran for one chapter.
 #[derive(Debug)]
 struct RustdocRun {
-    /// (chapter line of the block, outcome), in rustdoc's order.
+    /// (chapter line of the block, outcome), in rustdoc's order — which is
+    /// completion order, not chapter order.
     tests: Vec<(usize, Outcome)>,
     /// Whether `cargo test --doc` exited successfully.
     passed: bool,
     output: String,
+}
+
+/// What `cargo test` did with one block built as a crate.
+#[derive(Debug)]
+struct CrateRun {
+    /// Whether it exited successfully.
+    passed: bool,
+    /// How many tests passed, summed over the test binaries.
+    passed_tests: usize,
+    output: String,
+}
+
+/// One chapter to check.
+struct Chapter<'a> {
+    /// Its label in [`EXPECTED`].
+    label: &'a str,
+    /// Its path relative to the repository root, for messages.
+    rel: &'a str,
+    text: String,
+    /// Its absolute path, for rustdoc — which keeps chapter line numbers.
+    path: PathBuf,
+    /// The edition its book configures ([`book_edition`]).
+    edition: String,
+    /// How many blocks the policy must find to compile, when pinned.
+    expected: Option<usize>,
 }
 
 #[test]
@@ -309,90 +393,18 @@ fn every_rust_block_in_the_guarded_chapters_passes_rustdoc() {
         eprintln!("skipping: the crate is not inside the Karpal source checkout");
         return;
     };
-    let (scratch, cache) = scratch_dirs();
-    let ws = manifest.parent().unwrap().canonicalize().unwrap();
-    let deps = [
-        ("karpal-proof", ws.join("karpal-proof")),
-        ("karpal-core", ws.join("karpal-core")),
-        ("karpal-algebra", ws.join("karpal-algebra")),
-        ("karpal-verify", ws.join("karpal-verify")),
-        ("karpal-diagram", ws.join("karpal-diagram")),
-        ("karpal-arrow", ws.join("karpal-arrow")),
-    ];
-    let deps: Vec<_> = deps.iter().map(|(n, p)| (*n, p.as_path())).collect();
-
+    let deps = book_deps(manifest.parent().unwrap());
+    let scratch = Scratch::new(AREA);
     let mut problems = Vec::new();
     for (label, rel) in CHAPTERS {
-        let chapter = root.join(rel);
-        let text = std::fs::read_to_string(&chapter)
-            .unwrap_or_else(|e| panic!("the chapter {rel} is missing: {e}"));
-        let blocks = decisions(&text, rel)
-            .unwrap_or_else(|e| panic!("the book guard refuses a block:\n{e}"));
-        let mut compile = Vec::new();
-        let mut skip = Vec::new();
-        for (line, d, _) in &blocks {
-            match d {
-                Decision::Compile => compile.push(*line),
-                Decision::Skip => skip.push(*line),
-                Decision::Refuse => unreachable!("refused above"),
-            }
-        }
         let expected = EXPECTED
             .iter()
             .find(|(l, _)| l == label)
             .map(|(_, n)| *n)
             .unwrap_or_else(|| panic!("no expected count for chapter {label}"));
-        if compile.len() != expected {
-            problems.push(format!(
-                "{rel}: {} code blocks to compile, expected {expected}; extend EXPECTED and read the new example",
-                compile.len()
-            ));
-        }
-
-        // The tool decides: the chapter, as a crate's documentation, through
-        // rustdoc, with every crate the examples import.
-        let run = rustdoc_tests(label, &chapter, &deps, &scratch, &cache);
-        if !run.passed {
-            problems.push(format!("{rel}: rustdoc did not pass:\n{}", run.output));
-        }
-        // By line: rustdoc's tested lines are exactly the policy's compiled
-        // and `ignore`d ones — no block rustdoc runs that the policy skipped,
-        // none the policy compiles that rustdoc ignores.
-        let tested: Vec<usize> = run.tests.iter().map(|(l, _)| *l).collect();
-        let mut policy = compile.clone();
-        policy.extend(skip.iter().copied());
-        policy.sort_unstable();
-        let mut rustdoc = tested.clone();
-        rustdoc.sort_unstable();
-        if rustdoc != policy {
-            let only_rustdoc: Vec<_> = rustdoc.iter().filter(|l| !policy.contains(l)).collect();
-            let only_policy: Vec<_> = policy.iter().filter(|l| !rustdoc.contains(l)).collect();
-            problems.push(format!(
-                "{rel}: rustdoc and the policy disagree on which blocks are Rust — \
-                 rustdoc tests lines {only_rustdoc:?} the policy does not compile; \
-                 the policy compiles/skips lines {only_policy:?} rustdoc does not test:\n{}",
-                run.output
-            ));
-        }
-        for (line, outcome) in &run.tests {
-            let should_be_ok = compile.contains(line);
-            match (should_be_ok, outcome) {
-                (true, Outcome::Ok) => {}
-                (false, Outcome::Ignored) => {}
-                (true, Outcome::Ignored) => problems.push(format!(
-                    "{rel}:{line}: rustdoc ignored a block the policy compiles"
-                )),
-                (true, Outcome::Failed) | (false, Outcome::Ok) | (false, Outcome::Failed) => {
-                    problems.push(format!(
-                        "{rel}:{line}: rustdoc reports {outcome:?} for a block the policy says to {}",
-                        if should_be_ok { "compile and run" } else { "skip" }
-                    ))
-                }
-            }
-        }
+        let chapter = load(&root, label, rel, expected);
+        problems.extend(check_chapter(&chapter, &deps, &scratch));
     }
-    // Only this invocation's own directory is removed; the shared cache stays.
-    let _ = std::fs::remove_dir_all(&scratch);
     assert!(
         problems.is_empty(),
         "book examples under rustdoc:\n{}",
@@ -400,46 +412,222 @@ fn every_rust_block_in_the_guarded_chapters_passes_rustdoc() {
     );
 }
 
+/// Read a guarded chapter and the edition its book configures for it.
+fn load(root: &Path, label: &'static str, rel: &'static str, expected: usize) -> Chapter<'static> {
+    let path = root.join(rel);
+    let text = std::fs::read_to_string(&path)
+        .unwrap_or_else(|e| panic!("the chapter {rel} is missing: {e}"));
+    let edition = book_edition(&path)
+        .unwrap_or_else(|e| panic!("cannot tell which edition `{rel}` is written in: {e}"));
+    Chapter {
+        label,
+        rel,
+        text,
+        path,
+        edition,
+        expected: Some(expected),
+    }
+}
+
+/// Check one chapter; every string returned is a problem, none is a panic, so
+/// one bad chapter neither hides another nor interrupts cleanup.
+fn check_chapter(
+    chapter: &Chapter<'_>,
+    deps: &[(&str, PathBuf)],
+    scratch: &Scratch,
+) -> Vec<String> {
+    let mut problems = Vec::new();
+    let blocks = match decisions(&chapter.text, chapter.rel) {
+        Ok(blocks) => blocks,
+        Err(refused) => return vec![refused],
+    };
+    let mut compile = Vec::new();
+    let mut ignore = Vec::new();
+    for (line, decision, _) in &blocks {
+        match decision {
+            Decision::Compile => compile.push(*line),
+            Decision::Ignore => ignore.push(*line),
+            Decision::NotRust | Decision::Refuse => {}
+        }
+    }
+    if chapter
+        .expected
+        .is_some_and(|expected| compile.len() != expected)
+    {
+        problems.push(format!(
+            "{}: {} code blocks to compile, expected {}; extend EXPECTED and read the new example",
+            chapter.rel,
+            compile.len(),
+            chapter.expected.unwrap_or_default()
+        ));
+    }
+
+    // The tool decides: the chapter, as a crate's documentation, through
+    // rustdoc, in the book's edition, with every crate the examples import.
+    let run = rustdoc_tests(
+        chapter.label,
+        &chapter.path,
+        &chapter.edition,
+        deps,
+        scratch,
+    );
+    // By line: rustdoc's tested lines are exactly the policy's compiled and
+    // ignored ones — a block rustdoc tests that the policy did not compile or
+    // ignore, or one it did not test that the policy compiled, is a problem.
+    let mut rustdoc: Vec<usize> = run.tests.iter().map(|(line, _)| *line).collect();
+    rustdoc.sort_unstable();
+    let mut policy = compile.clone();
+    policy.extend(ignore.iter().copied());
+    policy.sort_unstable();
+    let mut failures = Vec::new();
+    if rustdoc != policy {
+        let only_rustdoc: Vec<_> = rustdoc.iter().filter(|l| !policy.contains(l)).collect();
+        let only_policy: Vec<_> = policy.iter().filter(|l| !rustdoc.contains(l)).collect();
+        failures.push(format!(
+            "rustdoc and the policy disagree on which blocks are Rust — \
+             rustdoc tests lines {only_rustdoc:?} the policy does not compile or ignore; \
+             the policy expects lines {only_policy:?} rustdoc does not test:\n{}",
+            run.output
+        ));
+    }
+    for (line, outcome) in &run.tests {
+        if compile.contains(line) {
+            if *outcome != Outcome::Ok {
+                failures.push(format!(
+                    "{line}: rustdoc reports {outcome:?} for a block the policy says to compile and run"
+                ));
+            }
+        } else if ignore.contains(line) && *outcome != Outcome::Ignored {
+            failures.push(format!(
+                "{line}: rustdoc reports {outcome:?} for a block the policy says to ignore"
+            ));
+        }
+    }
+    if !run.passed {
+        if failures.is_empty() {
+            // Failed outside any named test — a dependency that did not build.
+            failures.push(format!("rustdoc did not pass:\n{}", run.output));
+        } else if !failures[0].contains(&run.output) {
+            failures[0].push_str(&format!("\n{}", run.output));
+        }
+    }
+    problems.extend(
+        failures
+            .into_iter()
+            .map(|failure| format!("{}:{failure}", chapter.rel)),
+    );
+
+    // What rustdoc cannot run: the law tests a derive generates into a
+    // `#[cfg(test)]` module. Built as a crate, they run.
+    for (line, _, body) in blocks.iter().filter(|(_, _, body)| is_derive_example(body)) {
+        let run = crate_tests(chapter.label, *line, body, &chapter.edition, deps, scratch);
+        if !(run.passed && run.passed_tests > 0) {
+            problems.push(format!(
+                "{}:{line}: the derive example's generated law tests did not pass as a crate \
+                 ({} tests passed, exit {}):\n{}",
+                chapter.rel,
+                run.passed_tests,
+                if run.passed { "success" } else { "failure" },
+                run.output
+            ));
+        }
+    }
+    problems
+}
+
+/// The crates the guarded examples import, by path from the workspace root.
+fn book_deps(ws: &Path) -> Vec<(&'static str, PathBuf)> {
+    [
+        "karpal-proof",
+        "karpal-core",
+        "karpal-algebra",
+        "karpal-verify",
+        "karpal-diagram",
+        "karpal-arrow",
+    ]
+    .into_iter()
+    .map(|name| (name, ws.join(name)))
+    .collect()
+}
+
+/// A block that derives a `Verify*` macro. Its generated law tests live in a
+/// `#[cfg(test)]` module a doctest never runs (Round 6 R6-5); such a block is
+/// items only, so it is also valid as the root of a real crate.
+fn is_derive_example(body: &str) -> bool {
+    body.lines().any(|line| {
+        let line = line.trim_start();
+        line.starts_with("#[derive(") && line.contains("Verify")
+    })
+}
+
+/// The edition `mdbook test` would give this chapter's doctests: the one its
+/// book configures, under `[rust] edition` in the nearest `book.toml`; when
+/// the book configures none, mdBook passes no `--edition` and rustdoc assumes
+/// 2015 (mdBook 0.4.40, read off rustdoc's own stderr). The chapter must lie
+/// under the book's `src`, or it is not clear which book it belongs to.
+fn book_edition(chapter: &Path) -> Result<String, String> {
+    let root = chapter
+        .ancestors()
+        .skip(1)
+        .find(|dir| dir.join("book.toml").is_file())
+        .ok_or_else(|| format!("no book.toml at or above {}", chapter.display()))?;
+    let config = root.join("book.toml");
+    let text =
+        std::fs::read_to_string(&config).map_err(|e| format!("{}: {e}", config.display()))?;
+    let value: toml::Value = toml::from_str(&text).map_err(|e| {
+        format!(
+            "{}: not a valid mdBook configuration: {e}",
+            config.display()
+        )
+    })?;
+    let src = value
+        .get("book")
+        .and_then(|book| book.get("src"))
+        .and_then(toml::Value::as_str)
+        .unwrap_or("src");
+    if !chapter.starts_with(root.join(src)) {
+        return Err(format!(
+            "{} is not under `{}` (`[book] src` of {})",
+            chapter.display(),
+            root.join(src).display(),
+            config.display()
+        ));
+    }
+    match value.get("rust").and_then(|rust| rust.get("edition")) {
+        None => Ok("2015".to_string()),
+        Some(toml::Value::String(edition)) => Ok(edition.clone()),
+        Some(other) => Err(format!(
+            "{}: `[rust] edition` must be a string, as mdBook reads it; got {other}",
+            config.display()
+        )),
+    }
+}
+
 /// Run `chapter` through rustdoc: a throwaway crate whose entire documentation
 /// is the chapter file (`#![doc = include_str!(…)]`, which keeps chapter line
-/// numbers in rustdoc's test names), depending on `deps`, tested with
-/// `cargo test --doc`. That is what `mdbook test` does, minus mdBook's
-/// preprocessors, which these books do not configure.
+/// numbers in rustdoc's test names), written in `edition`, depending on
+/// `deps`, tested with `cargo test --doc`. That is what `mdbook test` does,
+/// minus mdBook's preprocessors, which these books do not configure.
 fn rustdoc_tests(
     label: &str,
     chapter: &Path,
-    deps: &[(&str, &Path)],
-    scratch: &Path,
-    cache: &Path,
+    edition: &str,
+    deps: &[(&str, PathBuf)],
+    scratch: &Scratch,
 ) -> RustdocRun {
-    let dir = scratch.join(label);
-    std::fs::create_dir_all(dir.join("src")).unwrap();
-    std::fs::write(
-        dir.join("Cargo.toml"),
-        format!(
-            "[package]\nname = \"karpal-book-{label}\"\nedition = \"2024\"\npublish = false\n\n[workspace]\n\n[dependencies]\n{}",
-            deps.iter()
-                .map(|(name, path)| format!("{name} = {{ path = {:?} }}\n", path))
-                .collect::<String>()
-        ),
-    )
-    .unwrap();
-    std::fs::write(
-        dir.join("src/lib.rs"),
-        format!("#![doc = include_str!({:?})]\n", chapter),
-    )
-    .unwrap();
-    let out = Command::new(env!("CARGO"))
-        .current_dir(&dir)
-        .env("CARGO_TARGET_DIR", cache)
-        .args(["test", "--offline", "--doc"])
-        .output()
-        .unwrap_or_else(|e| panic!("spawn cargo test --doc: {e}"));
-    let output = format!(
-        "{}{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
+    // The package's name carries the hash of the chapter too, since that is
+    // what rustdoc reads (`common`: a name determines a build).
+    let dir = scratch.package(
+        label,
+        &format!("karpal-book-{label}"),
+        edition,
+        deps,
+        &[],
+        &format!("#![doc = include_str!({:?})]\n", chapter),
+        &std::fs::read_to_string(chapter).unwrap_or_default(),
     );
+    let finished = scratch.cargo(&dir, &["test", "--offline", "--doc"]);
+    let output = finished.output();
     let mut tests = Vec::new();
     for line in output.lines() {
         let Some(rest) = line.strip_prefix("test ") else {
@@ -469,7 +657,41 @@ fn rustdoc_tests(
     }
     RustdocRun {
         tests,
-        passed: out.status.success(),
+        passed: finished.success,
+        output,
+    }
+}
+
+/// Build `body` as the root of a real package and test it with `cargo test`:
+/// the `#[cfg(test)]` law tests a derive generates compile and run here.
+fn crate_tests(
+    label: &str,
+    line: usize,
+    body: &str,
+    edition: &str,
+    deps: &[(&str, PathBuf)],
+    scratch: &Scratch,
+) -> CrateRun {
+    let dir = scratch.package(
+        &format!("{label}-derive-{line}"),
+        &format!("karpal-book-{label}-derive-{line}"),
+        edition,
+        deps,
+        &[("proptest", "1")],
+        body,
+        "",
+    );
+    let finished = scratch.cargo(&dir, &["test", "--offline"]);
+    let output = finished.output();
+    let passed_tests = output
+        .lines()
+        .filter_map(|line| line.strip_prefix("test result: ok. "))
+        .filter_map(|rest| rest.split(' ').next())
+        .filter_map(|count| count.parse::<usize>().ok())
+        .sum();
+    CrateRun {
+        passed: finished.success,
+        passed_tests,
         output,
     }
 }
@@ -486,32 +708,28 @@ fn source_checkout(manifest: &Path) -> Option<PathBuf> {
         .find_map(|dir| dir.join(CHAPTERS[0].1).is_file().then(|| dir.to_path_buf()))
 }
 
-/// This invocation's throwaway package directory and the shared cargo cache,
-/// both under `target/`.
-///
-/// The package directory is unique per process and instant (Round 4 R4-3: a
-/// fixed name, deleted at start, made two concurrent invocations delete each
-/// other's crates). The cache is never deleted by the guard; cargo's own
-/// build-directory lock serializes concurrent use of it.
-fn scratch_dirs() -> (PathBuf, PathBuf) {
-    let base = book_target();
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let scratch = base.join(format!("run-{}-{nanos}", std::process::id()));
-    std::fs::create_dir_all(&scratch).unwrap();
-    let cache = base.join("cache");
-    (scratch, cache)
+// ---------------------------------------------------------------------------
+// Fixtures for the oracle tests
+// ---------------------------------------------------------------------------
+
+/// `md` under a two-line title, written as `chapter.md` in `scratch`: a
+/// chapter with no dependencies, whose fences are at body line plus two.
+fn oracle_chapter(scratch: &Scratch, md: &str, edition: &str) -> Chapter<'static> {
+    let path = scratch.dir.join("chapter.md");
+    let text = format!("# t\n\n{md}\n");
+    std::fs::write(&path, &text).unwrap();
+    Chapter {
+        label: "oracle",
+        rel: "chapter.md",
+        text,
+        path,
+        edition: edition.to_string(),
+        expected: None,
+    }
 }
 
-/// `target/karpal-proof-book`, wherever this test's target directory is.
-fn book_target() -> PathBuf {
-    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let target = std::env::var_os("CARGO_TARGET_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| manifest.join("..").join("target"));
-    target.join("karpal-proof-book")
+fn fence(info: &str, body: &str) -> String {
+    format!("```{info}\n{body}\n```")
 }
 
 mod policy {
@@ -572,14 +790,19 @@ mod policy {
     }
 
     #[test]
-    fn ignore_is_skipped() {
-        let d = decisions("```rust,ignore\nlet x = 1;\n```\n", "c.md").unwrap();
-        assert_eq!(d.len(), 1);
-        assert_eq!(d[0].1, Decision::Skip);
+    fn ignore_is_ignored_whatever_else_is_there() {
+        for (info, _) in ORACLE_IGNORE {
+            let d = decisions(&format!("```{info}\nlet x = 1;\n```\n"), "c.md").unwrap();
+            assert_eq!(d.len(), 1);
+            assert_eq!(d[0].1, Decision::Ignore, "{info}");
+        }
     }
 
     #[test]
-    fn non_rust_language_is_skipped() {
+    fn non_rust_language_is_not_rust() {
+        let d = decisions("```text\nnot rust\n```\n", "c.md").unwrap();
+        assert_eq!(d.len(), 1);
+        assert_eq!(d[0].1, Decision::NotRust);
         assert_eq!(compiled("```text\nnot rust\n```\n"), Vec::<usize>::new());
     }
 
@@ -614,26 +837,37 @@ mod policy {
 }
 
 // ---------------------------------------------------------------------------
-// The adapter, pinned against rustdoc (Round 5 R5-1: a hand-written wrapper
-// rejected a legal `?`-returning body). Each case is a one-block chapter run
-// through the same `rustdoc_tests` the guard uses, with no dependencies.
+// The adapter and the by-line check, pinned against rustdoc on
+// dependency-free chapters (Round 5 R5-1: a hand-written wrapper rejected a
+// legal `?`-returning body; Round 6 R6-1, R6-2, R6-4). `run` asks rustdoc what
+// it did with a chapter; `problems` runs the whole guard over one.
 // ---------------------------------------------------------------------------
 
 mod rustdoc_oracle {
     use super::*;
 
-    fn run(body_md: &str) -> RustdocRun {
-        let (scratch, cache) = scratch_dirs();
-        let chapter = scratch.join("chapter.md");
-        std::fs::write(&chapter, format!("# t\n\n{body_md}\n")).unwrap();
-        let r = rustdoc_tests("oracle", &chapter, &[], &scratch, &cache);
-        let _ = std::fs::remove_dir_all(&scratch);
-        r
+    fn run(md: &str) -> RustdocRun {
+        let scratch = Scratch::new(AREA);
+        rustdoc_tests(
+            "oracle",
+            &oracle_chapter(&scratch, md, "2021").path,
+            "2021",
+            &[],
+            &scratch,
+        )
     }
 
-    fn fence(info: &str, body: &str) -> String {
-        format!("```{info}\n{body}\n```")
+    fn problems(md: &str, edition: &str) -> Vec<String> {
+        let scratch = Scratch::new(AREA);
+        check_chapter(&oracle_chapter(&scratch, md, edition), &[], &scratch)
     }
+
+    fn sorted(mut tests: Vec<(usize, Outcome)>) -> Vec<(usize, Outcome)> {
+        tests.sort_by_key(|(line, _)| *line);
+        tests
+    }
+
+    // --- what rustdoc does with a body ------------------------------------
 
     #[test]
     fn a_question_mark_body_with_a_result_tail_passes() {
@@ -643,7 +877,7 @@ mod rustdoc_oracle {
             "let x: Result<(), std::io::Error> = Ok(());\nx?;\nOk::<(), std::io::Error>(())",
         ));
         assert!(r.passed, "{}", r.output);
-        assert_eq!(r.tests, vec![(3, Outcome::Ok)]);
+        assert_eq!(sorted(r.tests), vec![(3, Outcome::Ok)]);
     }
 
     #[test]
@@ -653,7 +887,7 @@ mod rustdoc_oracle {
             "fn main() -> Result<(), std::io::Error> { Ok(()) }",
         ));
         assert!(r.passed, "{}", r.output);
-        assert_eq!(r.tests, vec![(3, Outcome::Ok)]);
+        assert_eq!(sorted(r.tests), vec![(3, Outcome::Ok)]);
     }
 
     #[test]
@@ -663,23 +897,29 @@ mod rustdoc_oracle {
             "# fn helper() -> i32 { 1 }\nassert_eq!(helper(), 1);",
         ));
         assert!(r.passed, "{}", r.output);
-        assert_eq!(r.tests, vec![(3, Outcome::Ok)]);
+        assert_eq!(sorted(r.tests), vec![(3, Outcome::Ok)]);
     }
 
     #[test]
-    fn ignore_is_ignored_and_no_run_compiles() {
-        assert_eq!(
-            run(&fence("rust,ignore", "let bad: () = 123;")).tests,
-            vec![(3, Outcome::Ignored)]
-        );
+    fn ignore_is_ignored() {
+        let r = run(&fence("rust,ignore", "let bad: () = 123;"));
+        assert!(r.passed, "{}", r.output);
+        assert_eq!(sorted(r.tests), vec![(3, Outcome::Ignored)]);
+    }
+
+    #[test]
+    fn no_run_is_compiled_and_not_run() {
         let r = run(&fence("rust,no_run", "fn main() { panic!() }"));
         assert!(r.passed, "{}", r.output);
-        assert_eq!(r.tests, vec![(3, Outcome::Ok)]);
+        assert_eq!(sorted(r.tests), vec![(3, Outcome::Ok)]);
     }
 
     #[test]
     fn an_unlabelled_fence_is_rust_and_text_is_not() {
-        assert_eq!(run(&fence("", "let x = 1;")).tests, vec![(3, Outcome::Ok)]);
+        assert_eq!(
+            sorted(run(&fence("", "let x = 1;")).tests),
+            vec![(3, Outcome::Ok)]
+        );
         let r = run(&fence("text", "let bad: () = 123;"));
         assert!(r.passed, "{}", r.output);
         assert!(r.tests.is_empty(), "{}", r.output);
@@ -689,16 +929,323 @@ mod rustdoc_oracle {
     fn the_examples_are_run_not_only_compiled() {
         let r = run(&fence("rust", "assert_eq!(1, 2);"));
         assert!(!r.passed, "{}", r.output);
-        assert_eq!(r.tests, vec![(3, Outcome::Failed)]);
+        assert_eq!(sorted(r.tests), vec![(3, Outcome::Failed)]);
     }
 
     #[test]
     fn the_line_in_rustdoc_s_name_is_the_chapter_line() {
-        // `run` adds a two-line title, so these fences open at chapter lines 5
-        // and 9. rustdoc lists tests in completion order; the guard sorts.
+        // `oracle_chapter` adds a two-line title, so these fences open at
+        // chapter lines 5 and 9. rustdoc lists tests in completion order.
         let r = run("# h\n\n```rust\nlet a = 1;\n```\n\n```rust\nlet bad: () = 123;\n```\n");
-        let mut tests = r.tests;
-        tests.sort_by_key(|(line, _)| *line);
-        assert_eq!(tests, vec![(5, Outcome::Ok), (9, Outcome::Failed)]);
+        assert_eq!(
+            sorted(r.tests),
+            vec![(5, Outcome::Ok), (9, Outcome::Failed)]
+        );
+    }
+
+    #[test]
+    fn ignore_wins_over_mdbook_runnable() {
+        // The policy once read `mdbook-runnable` as overriding `ignore`. For
+        // `mdbook test` — rustdoc — it does not (`ORACLE`).
+        let r = run(&fence("rust,ignore,mdbook-runnable", "let bad: () = 123;"));
+        assert!(r.passed, "{}", r.output);
+        assert_eq!(sorted(r.tests), vec![(3, Outcome::Ignored)]);
+    }
+
+    // --- the by-line check ------------------------------------------------
+
+    #[test]
+    fn compiled_ignored_and_non_rust_blocks_agree_in_one_chapter() {
+        // Round 6 R6-1: a `text` block is not a test rustdoc skipped; it is
+        // no test at all, and must not be demanded of rustdoc.
+        let problems = problems(
+            &format!(
+                "{}\n\n{}\n\n{}",
+                fence("rust", "assert_eq!(1, 1);"),
+                fence("rust,ignore", "let bad: () = 123;"),
+                fence("text", "This is not Rust."),
+            ),
+            "2021",
+        );
+        assert!(problems.is_empty(), "{problems:#?}");
+    }
+
+    #[test]
+    fn a_failing_assertion_is_reported_by_its_chapter_line() {
+        let problems = problems(&fence("rust", "assert_eq!(1, 2);"), "2021");
+        assert_eq!(problems.len(), 1, "{problems:#?}");
+        assert!(problems[0].contains("chapter.md:3:"), "{problems:#?}");
+        assert!(problems[0].contains("Failed"), "{problems:#?}");
+    }
+
+    #[test]
+    fn a_block_rustdoc_does_not_see_is_a_disagreement() {
+        // pulldown-cmark splits on non-ASCII whitespace; rustdoc does not, so
+        // for rustdoc `rust<NBSP>no_run` is one unknown language. The policy
+        // compiles it; the guard must say so rather than pass.
+        let problems = problems("```rust\u{a0}no_run\nassert_eq!(1, 2);\n```\n", "2021");
+        assert!(
+            problems.iter().any(|p| p.contains("disagree")),
+            "{problems:#?}"
+        );
+    }
+
+    #[test]
+    fn a_refused_block_is_one_problem_and_nothing_is_run() {
+        let scratch = Scratch::new(AREA);
+        let chapter = oracle_chapter(
+            &scratch,
+            &format!(
+                "{}\n\n{}",
+                fence("rust", "assert_eq!(1, 2);"),
+                fence("rust,compile_fail", "fn f() {}")
+            ),
+            "2021",
+        );
+        let problems = check_chapter(&chapter, &[], &scratch);
+        assert_eq!(problems.len(), 1, "{problems:#?}");
+        assert!(problems[0].contains("`rust,compile_fail`"), "{problems:#?}");
+        assert!(problems[0].contains("chapter.md:7"), "{problems:#?}");
+        // Nothing was handed to rustdoc: no package was written.
+        let written: Vec<_> = std::fs::read_dir(&scratch.dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(
+            written,
+            vec![std::ffi::OsString::from("chapter.md")],
+            "the guard wrote a package for a refused chapter"
+        );
+    }
+
+    #[test]
+    fn the_count_of_blocks_to_compile_is_checked() {
+        let scratch = Scratch::new(AREA);
+        let mut chapter = oracle_chapter(
+            &scratch,
+            &format!(
+                "{}\n\n{}",
+                fence("rust", "let a = 1;"),
+                fence("rust", "let b = 2;")
+            ),
+            "2021",
+        );
+        chapter.expected = Some(1);
+        let problems = check_chapter(&chapter, &[], &scratch);
+        assert!(
+            problems
+                .iter()
+                .any(|p| p.contains("2 code blocks to compile, expected 1")),
+            "{problems:#?}"
+        );
+    }
+
+    // --- the edition ------------------------------------------------------
+
+    #[test]
+    fn without_a_configured_edition_examples_are_rust_2015() {
+        // mdBook passes no `--edition` when the book configures none, and
+        // `async fn` is not Rust 2015.
+        let body = fence("rust", "async fn demo() {}");
+        let at_2015 = problems(&body, "2015");
+        assert_eq!(at_2015.len(), 1, "{at_2015:#?}");
+        assert!(at_2015[0].contains("E0670"), "{at_2015:#?}");
+        assert!(problems(&body, "2018").is_empty());
+        assert!(problems(&body, "2024").is_empty());
+    }
+
+    #[test]
+    fn the_edition_comes_from_the_book_configuration() {
+        let scratch = Scratch::new(AREA);
+        let book = |name: &str, config: &str, chapter: &str| {
+            let root = scratch.dir.join(name);
+            std::fs::create_dir_all(root.join("src")).unwrap();
+            std::fs::write(root.join("book.toml"), config).unwrap();
+            std::fs::write(root.join(chapter), "# c\n").unwrap();
+            root.join(chapter)
+        };
+        assert_eq!(
+            book_edition(&book("none", "[book]\nsrc = \"src\"\n", "src/ch.md")).unwrap(),
+            "2015"
+        );
+        assert_eq!(
+            book_edition(&book(
+                "configured",
+                "[book]\nsrc = \"src\"\n\n[rust]\nedition = \"2021\"\n",
+                "src/ch.md"
+            ))
+            .unwrap(),
+            "2021"
+        );
+        // mdBook reads the edition as a string; so must the guard.
+        let not_a_string = book_edition(&book(
+            "integer",
+            "[book]\nsrc = \"src\"\n\n[rust]\nedition = 2024\n",
+            "src/ch.md",
+        ))
+        .unwrap_err();
+        assert!(not_a_string.contains("must be a string"), "{not_a_string}");
+        // A chapter outside the book's `src` belongs to no book this guard can name.
+        let outside =
+            book_edition(&book("elsewhere", "[book]\nsrc = \"other\"\n", "src/ch.md")).unwrap_err();
+        assert!(outside.contains("is not under"), "{outside}");
+        // `src` defaults to `src`, as in mdBook.
+        assert_eq!(
+            book_edition(&book("default_src", "[book]\ntitle = \"t\"\n", "src/ch.md")).unwrap(),
+            "2015"
+        );
+        // No book at all above the chapter (a relative path resolves against
+        // the crate directory, which has no book.toml).
+        let no_book = book_edition(Path::new("nowhere/ch.md")).unwrap_err();
+        assert!(no_book.starts_with("no book.toml at or above"), "{no_book}");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The book's derive example, as a crate (Round 6 R6-5). rustdoc runs a block's
+// own statements but never the law tests a `Verify*` derive generates into a
+// `#[cfg(test)]` module; the guard builds such a block as a real crate and
+// tests it. Pinned on the example itself, with its identity made wrong.
+// ---------------------------------------------------------------------------
+
+mod derive_oracle {
+    use super::*;
+
+    /// The first block of the English `proof-verification` chapter that
+    /// derives a `Verify*` macro: (chapter line, body). `None` outside the
+    /// source checkout.
+    fn derive_block() -> Option<(usize, String)> {
+        let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let root = source_checkout(manifest)?;
+        let text = std::fs::read_to_string(root.join(CHAPTERS[0].1)).unwrap();
+        decisions(&text, CHAPTERS[0].1)
+            .unwrap()
+            .into_iter()
+            .find(|(_, _, body)| is_derive_example(body))
+            .map(|(line, _, body)| (line, body))
+    }
+
+    fn problems_for(body: &str) -> Vec<String> {
+        let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let deps = book_deps(manifest.parent().unwrap());
+        let scratch = Scratch::new(AREA);
+        check_chapter(
+            &oracle_chapter(&scratch, &fence("rust", body), "2021"),
+            &deps,
+            &scratch,
+        )
+    }
+
+    #[test]
+    fn the_books_derive_example_passes_as_a_crate() {
+        let Some((line, body)) = derive_block() else {
+            eprintln!("skipping: the crate is not inside the Karpal source checkout");
+            return;
+        };
+        let problems = problems_for(&body);
+        assert!(
+            problems.is_empty(),
+            "the block at line {line}: {problems:#?}"
+        );
+    }
+
+    #[test]
+    fn a_wrong_identity_in_the_derive_example_fails_the_generated_law_tests() {
+        let Some((line, body)) = derive_block() else {
+            eprintln!("skipping: the crate is not inside the Karpal source checkout");
+            return;
+        };
+        // The reviewer's mutation: `Monoid::empty` returns the identity 1.
+        assert!(
+            body.contains("SumI32(0)") && !body.contains("SumI32(1)"),
+            "the example at line {line} no longer has `SumI32(0)` as its identity; update this oracle"
+        );
+        let problems = problems_for(&body.replace("SumI32(0)", "SumI32(1)"));
+        assert!(
+            problems
+                .iter()
+                .any(|p| p.contains("chapter.md:3:")
+                    && p.contains("generated law tests did not pass")),
+            "{problems:#?}"
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Cleanup, proven by child processes (Round 6 R6-4: an early refusal left the
+// invocation directory behind). Each child is made to fail — a refusal, a
+// failing assertion, a missing chapter — so the parent proves the directory is
+// removed on a failed assertion and on a panic too, not only on success.
+// ---------------------------------------------------------------------------
+
+mod children {
+    use super::*;
+
+    /// What the child prints before it is made to fail: its invocation directory.
+    const DIR_MARKER: &str = "KARPAL_BOOK_CHILD_DIR=";
+
+    /// Child half of `a_refused_failing_or_missing_chapter_leaves_no_directory_behind`.
+    /// Runs only when the parent sets `KARPAL_BOOK_CHILD`.
+    #[test]
+    fn book_child() {
+        let Ok(mode) = std::env::var("KARPAL_BOOK_CHILD") else {
+            return;
+        };
+        let scratch = Scratch::new(AREA);
+        println!("{}{}", DIR_MARKER, scratch.dir.display());
+        let problems = match mode.as_str() {
+            "refuse" => check_chapter(
+                &oracle_chapter(&scratch, &fence("rust,compile_fail", "fn f() {}"), "2021"),
+                &[],
+                &scratch,
+            ),
+            "assert" => check_chapter(
+                &oracle_chapter(&scratch, &fence("rust", "assert_eq!(1, 2);"), "2021"),
+                &[],
+                &scratch,
+            ),
+            "missing" => {
+                let root = scratch.dir.join("root");
+                std::fs::create_dir_all(&root).unwrap();
+                load(&root, "en", "book/src/reference/nowhere.md", 0);
+                unreachable!("`load` must panic on a missing chapter")
+            }
+            other => panic!("unknown KARPAL_BOOK_CHILD {other}"),
+        };
+        assert!(
+            problems.is_empty(),
+            "the child was meant to fail:\n{}",
+            problems.join("\n")
+        );
+    }
+
+    #[test]
+    fn a_refused_failing_or_missing_chapter_leaves_no_directory_behind() {
+        let exe = std::env::current_exe().unwrap();
+        for mode in ["refuse", "assert", "missing"] {
+            let out = Command::new(&exe)
+                .args(["--exact", "children::book_child", "--nocapture"])
+                .env("KARPAL_BOOK_CHILD", mode)
+                .output()
+                .unwrap_or_else(|e| panic!("spawn the test binary for {mode}: {e}"));
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert_eq!(
+                out.status.code(),
+                Some(101),
+                "{mode}: the child must fail its assertion\n{stdout}\n{stderr}"
+            );
+            let dir = stdout
+                .split(DIR_MARKER)
+                .nth(1)
+                .and_then(|rest| rest.lines().next())
+                .unwrap_or_else(|| {
+                    panic!("{mode}: the child did not name its directory\n{stdout}\n{stderr}")
+                });
+            assert!(
+                !Path::new(dir).exists(),
+                "{mode}: the child left {dir} behind"
+            );
+        }
     }
 }
