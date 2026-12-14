@@ -67,10 +67,10 @@ let p = Positive::<i32>::try_new(42).expect("value is positive");
 `karpal-proof-derive` は `VerifySemigroup`、`VerifyMonoid`、`VerifyGroup`、`VerifySemiring`、`VerifyLattice` のようなマクロを提供します。これらの derive ヘルパは型の関連する代数法則を行使するテストを生成します。
 
 ``` rust
-use karpal_proof::VerifyMonoid;
+use karpal_proof::{VerifyMonoid, VerifySemigroup};
 use karpal_core::{Monoid, Semigroup};
 
-#[derive(Clone, Debug, PartialEq, Eq, VerifyMonoid)]
+#[derive(Clone, Debug, PartialEq, Eq, VerifySemigroup, VerifyMonoid)]
 #[verify(strategy = "(-100i32..100).prop_map(SumI32)")]
 struct SumI32(i32);
 
@@ -86,6 +86,8 @@ impl Monoid for SumI32 {
     }
 }
 ```
+
+`VerifyMonoid` は単位元の 2 つの法則をチェックします。モノイドは同時に半群でもあるので、この例では結合性をチェックする `VerifySemigroup` も derive しています。生成されるテストは*あなたの*クレートの `#[cfg(test)]` モジュールに置かれ、そこで `cargo test` として実行されます。プレイグラウンドやこのページでは実行されません。
 
 これは Rust ネイティブのテスト指向ワークフローです: 継続的チェックと回帰防止に優れていますが、定理証明器の結果をインポートすることとは異なります。
 

@@ -67,10 +67,10 @@ Rewrites capture law-guided transformations such as associativity, commutativity
 `karpal-proof-derive` provides macros like `VerifySemigroup`, `VerifyMonoid`, `VerifyGroup`, `VerifySemiring`, and `VerifyLattice`. These derive helpers generate tests that exercise the relevant algebraic laws for your type.
 
 ``` rust
-use karpal_proof::VerifyMonoid;
+use karpal_proof::{VerifyMonoid, VerifySemigroup};
 use karpal_core::{Monoid, Semigroup};
 
-#[derive(Clone, Debug, PartialEq, Eq, VerifyMonoid)]
+#[derive(Clone, Debug, PartialEq, Eq, VerifySemigroup, VerifyMonoid)]
 #[verify(strategy = "(-100i32..100).prop_map(SumI32)")]
 struct SumI32(i32);
 
@@ -86,6 +86,8 @@ impl Monoid for SumI32 {
     }
 }
 ```
+
+`VerifyMonoid` checks the two identity laws. A monoid is also a semigroup, so the example derives `VerifySemigroup` as well, which checks associativity. The generated tests live in a `#[cfg(test)]` module of *your* crate: they run under `cargo test` there, not in the playground or on this page.
 
 This remains a Rust-native, test-oriented workflow: it is excellent for continuous checking and regression prevention, but it is distinct from importing a theorem prover result.
 
