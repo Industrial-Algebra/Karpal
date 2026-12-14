@@ -589,7 +589,10 @@ fn check_chapter(
                     chapter.rel
                 ));
             }
-            DeriveBlock::Crate(source) => {
+            DeriveBlock::Crate {
+                source,
+                laws_expected,
+            } => {
                 let run = crate_tests(
                     chapter.label,
                     *line,
@@ -598,7 +601,14 @@ fn check_chapter(
                     deps,
                     scratch,
                 );
-                if !(run.passed && run.passed_tests > 0) {
+                let laws_ran = run.passed_tests > 0;
+                if run.passed && !laws_ran && laws_expected {
+                    problems.push(format!(
+                        "{}:{line}: no law test ran for the derive example (a `Verify*` derive \
+                         generates at least one):\n{}",
+                        chapter.rel, run.output
+                    ));
+                } else if !(run.passed && (laws_ran || !laws_expected)) {
                     problems.push(format!(
                         "{}:{line}: the derive example's generated law tests did not pass as a crate \
                          ({} tests passed, exit {}):\n{}",
@@ -661,59 +671,67 @@ fn unhide_rustdoc_lines(body: &str) -> String {
 
 /// Classification of a compiled Rust block for generated-law crate testing.
 enum DeriveBlock {
-    /// No `Verify*` derive present.
+    /// No derive at module scope.
     None,
-    /// Valid crate `lib.rs` source containing a `Verify*` derive.
-    Crate(String),
-    /// Could not parse a block that mentions `Verify` — fail closed.
+    /// Valid crate `lib.rs` source with a derive at module scope: build it and
+    /// run its unit tests. `laws_expected` says a `Verify*` macro was
+    /// recognized among the derives, so at least one generated law test must
+    /// run.
+    Crate { source: String, laws_expected: bool },
+    /// A placement or spelling whose generated law tests could not be run —
+    /// fail closed.
     Refuse(String),
 }
 
-/// Classify a block for `Verify*` derive law testing.
+/// Classify a block for derive law testing.
 ///
-/// Unhides rustdoc lines first, then traverses the full parsed AST via
-/// `syn::visit::Visit` (either `syn::File` or, when top-level statements are
-/// present, `syn::Block`). Recognizes both `#[derive(...)]` and
-/// `#[cfg_attr(..., derive(...))]` (Round 8 R8-1). Any `Verify*` derive inside
-/// a non-module scope (function, block, expression, doctest body) or macro
-/// invocation mentioning `Verify` is refused fail-closed (Rounds 8–10).
+/// Unhides rustdoc lines first, then traverses the full parsed AST with
+/// `syn::visit::Visit` (`syn::File`, or `syn::Block` when the block has
+/// top-level statements).
+///
+/// **Which blocks are built does not depend on names (Round 12).** Any
+/// `derive` attribute — plain or under `cfg_attr` — on an item at module scope
+/// makes the block a crate whose `#[cfg(test)]` tests run. Recognizing
+/// *whether* a `Verify*` macro is among the derives only decides whether law
+/// tests are *required*: a `Verify` prefix, or a local import rename reachable
+/// from one through any chain of renames (to a fixed point), with `r#`
+/// normalized. A name that resolution cannot follow still gets its generated
+/// tests executed. Fail closed: a `Verify*` derive nested in a function,
+/// block, or expression; any derive nested in a block whose text mentions
+/// `Verify`; a macro invocation mentioning `Verify`; or an unparseable block
+/// mentioning `Verify` is refused (Rounds 8–12).
 fn classify_derive_example(body: &str) -> DeriveBlock {
     use syn::visit::Visit;
 
     let source = unhide_rustdoc_lines(body);
     if let Ok(file) = syn::parse_file(&source) {
-        let mut alias_collector = CollectVerifyAliases::default();
-        alias_collector.visit_file(&file);
-        let mut visitor = DeriveVisitor::new(&alias_collector.aliases);
+        let mut renames = CollectRenames::default();
+        renames.visit_file(&file);
+        let names = verify_names(&renames.edges);
+        let mut visitor = DeriveVisitor::new(&names, source.contains("Verify"));
         visitor.visit_file(&file);
-        if visitor.found_nested || visitor.found_macro_with_verify {
-            return DeriveBlock::Refuse(
-                "derive example is nested inside a function, expression, or macro; move it to \
-                 module scope so generated #[cfg(test)] law tests can run as a crate"
-                    .to_string(),
-            );
+        if let Some(reason) = visitor.refusal() {
+            return DeriveBlock::Refuse(reason);
         }
-        return if visitor.found_module_scope {
-            DeriveBlock::Crate(source)
+        return if visitor.found_module_derive {
+            DeriveBlock::Crate {
+                source,
+                laws_expected: visitor.found_module_verify,
+            }
         } else {
             DeriveBlock::None
         };
     }
     if let Ok(block) = syn::parse_str::<syn::Block>(&format!("{{ {source} }}")) {
-        let mut alias_collector = CollectVerifyAliases::default();
-        alias_collector.visit_block(&block);
-        let mut visitor = DeriveVisitor::new(&alias_collector.aliases);
+        let mut renames = CollectRenames::default();
+        renames.visit_block(&block);
+        let names = verify_names(&renames.edges);
+        let mut visitor = DeriveVisitor::new(&names, source.contains("Verify"));
         visitor.visit_block(&block);
-        return if visitor.found_nested || visitor.found_macro_with_verify {
-            DeriveBlock::Refuse(
-                "derive example contains top-level statements or nested expressions; split \
-                 statements into a separate block so generated #[cfg(test)] law tests can run \
-                 at crate root"
-                    .to_string(),
-            )
-        } else {
-            DeriveBlock::None
-        };
+        if let Some(reason) = visitor.refusal() {
+            return DeriveBlock::Refuse(reason);
+        }
+        return DeriveBlock::None;
     }
     if source.contains("Verify") {
         DeriveBlock::Refuse(
@@ -725,116 +743,188 @@ fn classify_derive_example(body: &str) -> DeriveBlock {
     }
 }
 
-/// Whether a block derives a `Verify*` macro (used by test helpers).
-fn is_derive_example(body: &str) -> bool {
-    !matches!(classify_derive_example(body), DeriveBlock::None)
+/// Whether a block has a `Verify*` derive at module scope (used by test
+/// helpers).
+fn is_law_example(body: &str) -> bool {
+    matches!(
+        classify_derive_example(body),
+        DeriveBlock::Crate {
+            laws_expected: true,
+            ..
+        }
+    )
 }
 
+/// An identifier as rustc resolves it: `r#VerifyMonoid` and `VerifyMonoid`
+/// are one name (Round 12 R12-2).
+fn plain_name(ident: &syn::Ident) -> String {
+    use syn::ext::IdentExt;
+    ident.unraw().to_string()
+}
+
+/// Every `use ... as ...` in the block as an edge from the imported name to
+/// the local name, both with `r#` removed.
 #[derive(Default)]
-struct CollectVerifyAliases {
-    aliases: Vec<String>,
+struct CollectRenames {
+    edges: Vec<(String, String)>,
 }
 
-impl<'ast> syn::visit::Visit<'ast> for CollectVerifyAliases {
-    fn visit_use_rename(&mut self, rename: &'ast syn::UseRename) {
-        if rename.ident.to_string().starts_with("Verify") {
-            let alias = rename.rename.to_string();
-            if alias != "_" {
-                self.aliases.push(alias);
-            }
+impl syn::visit::Visit<'_> for CollectRenames {
+    fn visit_use_rename(&mut self, rename: &syn::UseRename) {
+        let local = plain_name(&rename.rename);
+        if local != "_" {
+            self.edges.push((plain_name(&rename.ident), local));
         }
         syn::visit::visit_use_rename(self, rename);
     }
 }
 
-struct DeriveVisitor<'a> {
-    aliases: &'a [String],
-    nested_depth: usize,
-    found_module_scope: bool,
-    found_nested: bool,
-    found_macro_with_verify: bool,
-}
-
-impl<'a> DeriveVisitor<'a> {
-    fn new(aliases: &'a [String]) -> Self {
-        Self {
-            aliases,
-            nested_depth: 0,
-            found_module_scope: false,
-            found_nested: false,
-            found_macro_with_verify: false,
+/// The local names a `Verify*` macro takes in this block: every rename whose
+/// source is a `Verify*` name or itself such a rename, to a fixed point — so
+/// `VerifyMonoid as First` followed by `First as Check` both count, in either
+/// order. Scope-blind, hence an over-approximation: a name counted here that
+/// is not a `Verify*` macro only makes law tests be required, and the crate
+/// build then reports the truth.
+fn verify_names(edges: &[(String, String)]) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    loop {
+        let before = names.len();
+        for (from, to) in edges {
+            let known = from.starts_with("Verify") || names.iter().any(|name| name == from);
+            if known && !names.iter().any(|name| name == to) {
+                names.push(to.clone());
+            }
+        }
+        if names.len() == before {
+            return names;
         }
     }
 }
 
-impl<'ast> syn::visit::Visit<'ast> for DeriveVisitor<'_> {
-    fn visit_attribute(&mut self, attr: &'ast syn::Attribute) {
-        if attr_derives_verify(attr, self.aliases) {
+/// The macro names a `derive(...)` attribute lists, following `cfg_attr`.
+/// Empty when the attribute derives nothing.
+fn derive_names(attr: &syn::Attribute) -> Vec<String> {
+    let mut names = Vec::new();
+    collect_derive_names(&attr.meta, &mut names);
+    names
+}
+
+fn collect_derive_names(meta: &syn::Meta, names: &mut Vec<String>) {
+    let syn::Meta::List(list) = meta else {
+        return;
+    };
+    if list.path.is_ident("derive") {
+        let _ = list.parse_nested_meta(|nested| {
+            if let Some(segment) = nested.path.segments.last() {
+                names.push(plain_name(&segment.ident));
+            }
+            Ok(())
+        });
+    } else if list.path.is_ident("cfg_attr") {
+        // `cfg_attr(predicate, attr1, attr2, ...)`: the predicate first.
+        if let Ok(metas) = list.parse_args_with(
+            syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated,
+        ) {
+            for meta in metas.iter().skip(1) {
+                collect_derive_names(meta, names);
+            }
+        }
+    }
+}
+
+fn is_verify_name(name: &str, names: &[String]) -> bool {
+    name.starts_with("Verify") || names.iter().any(|known| known == name)
+}
+
+struct DeriveVisitor<'a> {
+    names: &'a [String],
+    text_mentions_verify: bool,
+    nested_depth: usize,
+    found_module_derive: bool,
+    found_module_verify: bool,
+    found_nested_derive: bool,
+    found_nested_verify: bool,
+    found_macro_with_verify: bool,
+}
+
+impl<'a> DeriveVisitor<'a> {
+    fn new(names: &'a [String], text_mentions_verify: bool) -> Self {
+        Self {
+            names,
+            text_mentions_verify,
+            nested_depth: 0,
+            found_module_derive: false,
+            found_module_verify: false,
+            found_nested_derive: false,
+            found_nested_verify: false,
+            found_macro_with_verify: false,
+        }
+    }
+
+    /// Why this block's generated law tests cannot be run, if they cannot.
+    fn refusal(&self) -> Option<String> {
+        if self.found_nested_verify {
+            Some(
+                "a `Verify*` derive is nested inside a function, expression, or macro; move it \
+                 to module scope so its generated #[cfg(test)] law tests can run as a crate"
+                    .to_string(),
+            )
+        } else if self.found_nested_derive && self.text_mentions_verify {
+            Some(
+                "a derive nested inside a function, expression, or macro may be a `Verify*` \
+                 macro under a name the guard cannot follow, and the block mentions `Verify`; \
+                 move it to module scope so its generated #[cfg(test)] law tests can run as a \
+                 crate"
+                    .to_string(),
+            )
+        } else if self.found_macro_with_verify {
+            Some(
+                "a macro invocation mentions `Verify`; the law tests it may generate cannot be \
+                 found and run"
+                    .to_string(),
+            )
+        } else {
+            None
+        }
+    }
+}
+
+impl syn::visit::Visit<'_> for DeriveVisitor<'_> {
+    fn visit_attribute(&mut self, attr: &syn::Attribute) {
+        let names = derive_names(attr);
+        if !names.is_empty() {
+            let is_verify = names.iter().any(|name| is_verify_name(name, self.names));
             if self.nested_depth == 0 {
-                self.found_module_scope = true;
+                self.found_module_derive = true;
+                self.found_module_verify |= is_verify;
             } else {
-                self.found_nested = true;
+                self.found_nested_derive = true;
+                self.found_nested_verify |= is_verify;
             }
         }
         syn::visit::visit_attribute(self, attr);
     }
 
-    fn visit_block(&mut self, block: &'ast syn::Block) {
+    fn visit_block(&mut self, block: &syn::Block) {
         self.nested_depth += 1;
         syn::visit::visit_block(self, block);
         self.nested_depth -= 1;
     }
 
-    fn visit_expr(&mut self, expr: &'ast syn::Expr) {
+    fn visit_expr(&mut self, expr: &syn::Expr) {
         self.nested_depth += 1;
         syn::visit::visit_expr(self, expr);
         self.nested_depth -= 1;
     }
 
-    fn visit_macro(&mut self, mac: &'ast syn::Macro) {
+    fn visit_macro(&mut self, mac: &syn::Macro) {
         let tokens = mac.tokens.to_string();
-        if tokens.contains("Verify") || self.aliases.iter().any(|a| tokens.contains(a.as_str())) {
+        if tokens.contains("Verify") || self.names.iter().any(|name| tokens.contains(name.as_str()))
+        {
             self.found_macro_with_verify = true;
         }
         syn::visit::visit_macro(self, mac);
     }
-}
-
-fn attr_derives_verify(attr: &syn::Attribute, aliases: &[String]) -> bool {
-    meta_derives_verify(&attr.meta, aliases)
-}
-
-fn meta_derives_verify(meta: &syn::Meta, aliases: &[String]) -> bool {
-    let syn::Meta::List(list) = meta else {
-        return false;
-    };
-    if list.path.is_ident("derive") {
-        let mut found = false;
-        let _ = list.parse_nested_meta(|nested| {
-            if nested.path.segments.last().is_some_and(|seg| {
-                let name = seg.ident.to_string();
-                name.starts_with("Verify") || aliases.iter().any(|a| a == &name)
-            }) {
-                found = true;
-            }
-            Ok(())
-        });
-        return found;
-    }
-    if list.path.is_ident("cfg_attr") {
-        // `cfg_attr(predicate, attr1, attr2, ...)`: skip the first comma-separated
-        // predicate, then inspect each remaining nested meta recursively.
-        let Ok(metas) = list.parse_args_with(
-            syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated,
-        ) else {
-            return false;
-        };
-        return metas
-            .iter()
-            .skip(1)
-            .any(|m| meta_derives_verify(m, aliases));
-    }
-    false
 }
 
 /// The edition `mdbook test` would give this chapter's doctests: the one its
@@ -1392,8 +1482,12 @@ mod rustdoc_oracle {
 // ---------------------------------------------------------------------------
 // The book's derive example, as a crate (Round 6 R6-5). rustdoc runs a block's
 // own statements but never the law tests a `Verify*` derive generates into a
-// `#[cfg(test)]` module; the guard builds such a block as a real crate and
-// tests it. Pinned on the example itself, with its identity made wrong.
+// `#[cfg(test)]` module; the guard builds every block with a module-scope
+// derive as a real crate and tests it. Pinned on the example itself, with its
+// identity made wrong, and on the spellings and placements Rounds 7–12 showed
+// a name-based detector must not depend on: multiline and `cfg_attr` derives,
+// hidden lines, import renames and chains of them, raw identifiers, and
+// derives nested in functions, expressions, and macro calls.
 // ---------------------------------------------------------------------------
 
 mod derive_oracle {
@@ -1423,7 +1517,7 @@ mod derive_oracle {
         decisions(&text, CHAPTERS[0].1)
             .unwrap()
             .into_iter()
-            .find(|(_, _, body)| is_derive_example(body))
+            .find(|(_, _, body)| is_law_example(body))
             .map(|(line, _, body)| (line, body))
     }
 
@@ -1494,7 +1588,7 @@ impl Semigroup for SubI32 {{
         let leading =
             broken("#[allow(dead_code)] #[derive(Debug, Clone, PartialEq, Eq, VerifySemigroup)]");
         for (label, body) in [("multiline", multiline), ("leading", leading)] {
-            assert!(is_derive_example(&body), "{label} must be detected");
+            assert!(is_law_example(&body), "{label} must be detected");
             let problems = problems_for(&body);
             assert!(
                 problems.iter().any(|p| p.contains("chapter.md:3:")
@@ -1562,7 +1656,7 @@ impl Semigroup for SubI32 {{
                 .replace("SumI32(0)", "SumI32(1)")
                 .replace(BOOK_DERIVE, conditional);
             assert!(wrong.contains("cfg_attr"), "the substitution did not take");
-            assert!(is_derive_example(&wrong), "{conditional}");
+            assert!(is_law_example(&wrong), "{conditional}");
             let problems = problems_for(&wrong);
             assert!(
                 problems.iter().any(|p| p.contains("chapter.md:3:")
@@ -1609,7 +1703,10 @@ impl Semigroup for SubI32 {{
             "{}\nlet _unused = 1;\n",
             body.replace("SumI32(0)", "SumI32(1)")
         );
-        assert!(is_derive_example(&wrong));
+        assert!(matches!(
+            classify_derive_example(&wrong),
+            DeriveBlock::Refuse(_)
+        ));
         let problems = problems_for(&wrong);
         assert!(
             problems
@@ -1678,7 +1775,10 @@ impl Semigroup for SubI32 {{
         let wrong = aliased.replace("SumI32(0)", "SumI32(1)");
         assert!(matches!(
             classify_derive_example(&wrong),
-            DeriveBlock::Crate(_)
+            DeriveBlock::Crate {
+                laws_expected: true,
+                ..
+            }
         ));
         let problems = problems_for(&wrong);
         assert!(
@@ -1704,13 +1804,160 @@ impl Semigroup for SubI32 {{
     }
 
     #[test]
+    fn chained_import_aliases_are_detected_in_any_order() {
+        let Some((_, body)) = derive_block() else {
+            eprintln!("skipping: the crate is not inside the Karpal source checkout");
+            return;
+        };
+        let import = "use karpal_proof::{VerifyMonoid, VerifySemigroup};";
+        assert!(
+            body.contains(import),
+            "the example no longer imports as this oracle expects"
+        );
+        for (label, imports) in [
+            (
+                "in order",
+                "use karpal_proof::VerifySemigroup;\nuse karpal_proof::VerifyMonoid as First;\nuse First as Check;",
+            ),
+            (
+                "reversed",
+                "use First as Check;\nuse karpal_proof::VerifyMonoid as First;\nuse karpal_proof::VerifySemigroup;",
+            ),
+        ] {
+            let aliased = body
+                .replace(import, imports)
+                .replace(BOOK_DERIVE, "#[derive(Clone, Debug, PartialEq, Eq, Check)]");
+            assert!(
+                matches!(
+                    classify_derive_example(&aliased),
+                    DeriveBlock::Crate {
+                        laws_expected: true,
+                        ..
+                    }
+                ),
+                "{label}"
+            );
+            assert!(problems_for(&aliased).is_empty(), "{label}");
+            let wrong = aliased.replace("SumI32(0)", "SumI32(1)");
+            let problems = problems_for(&wrong);
+            assert!(
+                problems.iter().any(|p| p.contains("chapter.md:3:")
+                    && p.contains("generated law tests did not pass")),
+                "{label}: {problems:#?}"
+            );
+            // Nested under a chained alias: still refused.
+            let nested = format!("fn main() {{\n{wrong}\n}}\n");
+            assert!(
+                matches!(classify_derive_example(&nested), DeriveBlock::Refuse(_)),
+                "{label}"
+            );
+        }
+    }
+
+    #[test]
+    fn raw_identifiers_are_detected() {
+        let Some((_, body)) = derive_block() else {
+            eprintln!("skipping: the crate is not inside the Karpal source checkout");
+            return;
+        };
+        let import = "use karpal_proof::{VerifyMonoid, VerifySemigroup};";
+        for (label, spelling) in [
+            (
+                "qualified path",
+                body
+                    .replace(&format!("{import}\n"), "")
+                    .replace(BOOK_DERIVE, "#[derive(Clone, Debug, PartialEq, Eq, karpal_proof::r#VerifySemigroup, karpal_proof::r#VerifyMonoid)]"),
+            ),
+            (
+                "imported raw",
+                body
+                    .replace(import, "use karpal_proof::r#VerifySemigroup;\nuse karpal_proof::r#VerifyMonoid;")
+                    .replace(BOOK_DERIVE, "#[derive(Clone, Debug, PartialEq, Eq, r#VerifySemigroup, r#VerifyMonoid)]"),
+            ),
+        ] {
+            assert!(spelling.contains("r#Verify"), "{label}: the substitution did not take");
+            assert!(
+                matches!(
+                    classify_derive_example(&spelling),
+                    DeriveBlock::Crate {
+                        laws_expected: true,
+                        ..
+                    }
+                ),
+                "{label}"
+            );
+            assert!(problems_for(&spelling).is_empty(), "{label}");
+            let wrong = spelling.replace("SumI32(0)", "SumI32(1)");
+            let problems = problems_for(&wrong);
+            assert!(
+                problems.iter().any(|p| p.contains("chapter.md:3:")
+                    && p.contains("generated law tests did not pass")),
+                "{label}: {problems:#?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_nested_derive_in_a_block_mentioning_verify_is_refused_conservatively() {
+        // The guard cannot follow every name a `Verify*` macro may take, so a
+        // derive nested in executable scope inside a block that mentions
+        // `Verify` is refused rather than guessed about (fail closed) ...
+        let mentioned =
+            "use karpal_proof::VerifyMonoid;\nfn main() {\n    #[derive(Debug)] struct S;\n}";
+        assert!(matches!(
+            classify_derive_example(mentioned),
+            DeriveBlock::Refuse(_)
+        ));
+        let problems = problems_for(mentioned);
+        assert!(
+            problems
+                .iter()
+                .any(|p| p.contains("chapter.md:3:") && p.contains("refused derive-bearing block")),
+            "{problems:#?}"
+        );
+        // ... while a nested plain derive in a block with no such mention is
+        // left to rustdoc.
+        let unmentioned = "fn main() {\n    #[derive(Debug)] struct S;\n}";
+        assert!(matches!(
+            classify_derive_example(unmentioned),
+            DeriveBlock::None
+        ));
+        assert!(problems_for(unmentioned).is_empty());
+    }
+
+    #[test]
+    fn every_module_scope_derive_block_is_built_whatever_it_derives() {
+        // Round 12: which blocks are built no longer depends on the derive's
+        // name. A plain derive is built (and compiles, with no tests) ...
+        let plain = "#[derive(Debug)] struct Plain;";
+        assert!(matches!(
+            classify_derive_example(plain),
+            DeriveBlock::Crate {
+                laws_expected: false,
+                ..
+            }
+        ));
+        assert!(problems_for(plain).is_empty());
+        // ... and a plain derive that does not compile is reported, where a
+        // name-based detector would have skipped the block entirely.
+        let broken = "#[derive(Debug)] struct Plain(NotFound);";
+        let problems = problems_for(broken);
+        assert!(
+            problems
+                .iter()
+                .any(|p| p.contains("chapter.md:3:") && p.contains("did not pass as a crate")),
+            "{problems:#?}"
+        );
+    }
+
+    #[test]
     fn bare_hidden_hash_with_trailing_whitespace_is_restored() {
         let Some((_, body)) = derive_block() else {
             eprintln!("skipping: the crate is not inside the Karpal source checkout");
             return;
         };
         let wrong = format!("#\t\n{}", body.replace("SumI32(0)", "SumI32(1)"));
-        assert!(is_derive_example(&wrong));
+        assert!(is_law_example(&wrong));
         let problems = problems_for(&wrong);
         assert!(
             problems

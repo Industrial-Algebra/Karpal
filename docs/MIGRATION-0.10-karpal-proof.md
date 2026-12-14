@@ -127,13 +127,21 @@ let r: Positive<f64> = p.reciprocal().expect("reciprocal is representable");
     Because 2021 is not the workspace's edition, the guard also checks every
     chapter a second time in the edition of `[workspace.package]` — the dialect
     a reader's crate uses; a `gen` identifier, fine in 2021, fails there.
-  * A block that derives a `Verify*` macro is also built as a real crate and
-    tested with `cargo test`, because rustdoc never runs the law tests a
-    derive generates into a `#[cfg(test)]` module; the `proof-verification`
-    example's generated tests (associativity and the two identity laws) are
-    thereby run, and a wrong identity in it fails the guard. The example now
-    derives `VerifySemigroup` as well as `VerifyMonoid`, and the chapter says
-    which laws each checks.
+  * Every block with a `derive` at module scope is also built as a real crate
+    and tested with `cargo test --lib`, because rustdoc never runs the law
+    tests a derive generates into a `#[cfg(test)]` module; the
+    `proof-verification` example's generated tests (associativity and the two
+    identity laws) are thereby run, and a wrong identity in it fails the
+    guard. Which blocks are built does not depend on the derive's name, so a
+    renamed or raw-identifier `Verify*` macro cannot slip past; when a
+    `Verify*` macro is recognized (by its `Verify` prefix, through any chain
+    of import renames), at least one law test must run. A `Verify*` derive
+    nested inside a function, block, or expression — where its generated tests
+    could not be found — is refused with a diagnostic, as is a nested derive
+    in a block that mentions `Verify` (fail closed: the guard does not guess
+    which names such a derive might take). The example now derives
+    `VerifySemigroup` as well as `VerifyMonoid`, and the chapter says which
+    laws each checks.
 * The compile-fail and book guards keep their throwaway crates in a directory
   unique to each invocation (`tests/common/mod.rs`), removed when the test
   ends — on success, on a failed assertion, on a refusal, on a panic — and
