@@ -30,7 +30,9 @@ A value `T` paired with evidence for property marker `P`.
 ``` rust
 use karpal_proof::{IsMonoid, Proven};
 
-let checked: Proven<IsMonoid, i32> = Proven::from_monoid(5);
+// `assume_*` trusts the trait implementation's laws; it is not a check.
+// For runtime-checked laws use `law_check`; for prover-discharged ones `karpal-verify`.
+let checked: Proven<IsMonoid, i32> = Proven::assume_monoid(5);
 let value: i32 = checked.into_inner();
 ```
 
@@ -46,7 +48,7 @@ Small runtime-checked wrappers for stronger domain invariants.
 use karpal_proof::{NonEmpty, Positive};
 
 let xs = NonEmpty::try_new(vec![1, 2, 3]).expect("vector is non-empty");
-let p = Positive::new(42).expect("value is positive");
+let p = Positive::<i32>::try_new(42).expect("value is positive");
 ```
 
 These wrappers are useful even when you are not doing external verification: they make illegal states unrepresentable after construction.
@@ -65,11 +67,27 @@ Rewrites capture law-guided transformations such as associativity, commutativity
 `karpal-proof-derive` provides macros like `VerifySemigroup`, `VerifyMonoid`, `VerifyGroup`, `VerifySemiring`, and `VerifyLattice`. These derive helpers generate tests that exercise the relevant algebraic laws for your type.
 
 ``` rust
-use karpal_proof::VerifyMonoid;
+use karpal_proof::{VerifyMonoid, VerifySemigroup};
+use karpal_core::{Monoid, Semigroup};
 
-#[derive(Clone, Debug, PartialEq, Eq, VerifyMonoid)]
+#[derive(Clone, Debug, PartialEq, Eq, VerifySemigroup, VerifyMonoid)]
+#[verify(strategy = "(-100i32..100).prop_map(SumI32)")]
 struct SumI32(i32);
+
+impl Semigroup for SumI32 {
+    fn combine(self, other: Self) -> Self {
+        SumI32(self.0 + other.0)
+    }
+}
+
+impl Monoid for SumI32 {
+    fn empty() -> Self {
+        SumI32(0)
+    }
+}
 ```
+
+`VerifyMonoid` checks the two identity laws. A monoid is also a semigroup, so the example derives `VerifySemigroup` as well, which checks associativity. The generated tests live in a `#[cfg(test)]` module of *your* crate: they run under `cargo test` there, not in the playground or on this page.
 
 This remains a Rust-native, test-oriented workflow: it is excellent for continuous checking and regression prevention, but it is distinct from importing a theorem prover result.
 
@@ -123,7 +141,16 @@ The same obligation bundle can be exported to different backends:
 - **Lean 4** via `Lean4`, `export_lean_bundle(...)`, and the structured Lean export APIs
 
 ``` rust
-use karpal_verify::{export_smt_bundle, export_lean_bundle};
+use karpal_verify::{
+    export_lean_bundle, export_smt_bundle, AlgebraicSignature, ObligationBundle, Origin, Sort,
+};
+
+// The same bundle as above, built here so the example stands on its own.
+let bundle = ObligationBundle::semigroup(
+    "sum_semigroup",
+    Origin::new("karpal-core", "Semigroup for Sum<i32>"),
+    &AlgebraicSignature::semigroup(Sort::Int, "combine"),
+);
 
 let smt_scripts = export_smt_bundle(&bundle);
 let lean_module = export_lean_bundle("KarpalVerify", &bundle);

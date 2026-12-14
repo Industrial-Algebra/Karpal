@@ -18,7 +18,7 @@ It is usually consumed through `karpal-proof`'s default `derive` feature, but it
 use karpal_proof_derive::VerifySemigroup;
 
 #[derive(Clone, Debug, PartialEq, VerifySemigroup)]
-#[verify(strategy = "0u32..100")]
+#[verify(strategy = "(0u32..100).prop_map(MyWrapper)")]
 struct MyWrapper(u32);
 ```
 

@@ -12,10 +12,10 @@ String diagrams, monoidal categories, coherence witnesses, and verification — 
 | `Tensor`   | `Arrow`     | `tensor(left, right)`, associator, left/right unitors |
 | `Braiding` | `Tensor`    | `braid<A,B>()` — swap tensor factors                  |
 | `Symmetry` | `Braiding`  | `braid ∘ braid = id`                                  |
-| `Trace`    | `Tensor`    | `trace(morphism)` — close a feedback wire             |
+| `Trace`    | `Tensor`    | `trace(morphism)` — one pass over a feedback wire, seeded by `D::default()` |
 
 ``` rust
-use karpal_arrow::FnA;
+use karpal_arrow::{Arrow, FnA};
 use karpal_diagram::{Braiding, Tensor, Trace};
 
 // Tensor product
@@ -26,13 +26,22 @@ let parallel = FnA::tensor(
 assert_eq!(parallel((3, 4)), (6, 5));
 
 // Braiding
-let swap = FnA::braid::();
+let swap = FnA::braid::<i32, bool>();
 assert_eq!(swap((7, true)), (true, 7));
 
-// Trace (close feedback)
-let traced = FnA::trace::(FnA::arr(|(a, d)| (a + d, d)));
+// Trace: one pass, with `i32::default()` as the feedback seed
+let traced = FnA::trace(FnA::arr(|(a, d): (i32, i32)| (a + d, d)));
 assert_eq!(traced(7), 7);
 ```
+
+`FnA`'s `Trace` is a **seeded single pass**, not a general categorical trace:
+the morphism runs once with `D::default()` as the feedback value, so nothing
+is iterated to a fixed point. The example holds because `7 + 0` is `7`; it
+does not witness the yanking axiom, which `FnA` does not satisfy —
+`FnA::trace(FnA::arr(|(a, d): (i32, i32)| (d, a)))` sends `7` to `0`. The
+abstract diagrammatic reasoning further down is a separate, checked matter:
+the compact-closed cup/cap yanking that `prove_yanking` verifies is about
+string diagrams, not about this operation.
 
 
 ## String Diagram DSL
@@ -77,6 +86,8 @@ Diagrams normalize to a canonical form using these rewrite rules:
 | `YankCupCap`                 | (cup ⊗ id) ; (id ⊗ cap) → id            |
 
 ``` rust
+use karpal_diagram::{Diagram, NormalizationRule};
+
 let yanked = Diagram::cup(1)
     .parallel(Diagram::identity(1))
     .then(Diagram::identity(1).parallel(Diagram::cap(1)));
@@ -102,29 +113,35 @@ Monoidal coherence laws are encoded as `karpal-proof::Justifies` witnesses:
 | `HexagonIdentity`  | braid ; α⁻¹ ; braid ; α⁻¹ = α ; braid |
 
 ``` rust
-use karpal_diagram::coherence::verify_hexagon;
+use karpal_diagram::coherence::{HexagonIdentity, verify_hexagon};
 use karpal_proof::rewrite::Rewrite;
 
-let _proof: Rewrite<((i32, u8), bool), ((u8, bool), i32), _> =
-    verify_hexagon::();
+let _proof: Rewrite<((i32, u8), bool), ((u8, bool), i32), HexagonIdentity> =
+    verify_hexagon();
 ```
 
 
 ## Diagrammatic Rewriting Bridge
 
-Runtime diagram normalization connects to type-level proofs via `ByNormalization` and `ByYanking`:
+Runtime diagram normalization yields proofs of its own, `ByNormalization` and
+`ByYanking`. They are not `Rewrite`s: a `Rewrite` is justified by a *law* and
+is zero-sized, whereas a check that ran is evidence, so these carry it in a
+private field and only the checking function can construct one.
 
 ``` rust
-use karpal_diagram::coherence::{equivalent_proved, prove_yanking, ByYanking};
-use karpal_proof::rewrite::Rewrite;
+use karpal_diagram::coherence::{ByNormalization, ByYanking, equivalent_proved, prove_yanking};
+use karpal_diagram::Diagram;
 
-// Prove equivalence via normalization
 let a = Diagram::swap(1, 2).then(Diagram::swap(2, 1));
-let witness: Rewrite<_, _, _> =
+let witness: ByNormalization<(), ()> =
     equivalent_proved::<(), ()>(&a, &Diagram::identity(3)).unwrap();
+// the evidence is the normal form both diagrams reduced to
+let _: &Diagram = witness.evidence();
 
 // Prove yanking
-let yank_proof: Rewrite<_, _, ByYanking> = prove_yanking::<(), ()>(2);
+let yank_proof: ByYanking<(), ()> = prove_yanking::<(), ()>(2);
+// the evidence is the arity whose two yanking equations were checked
+let _: usize = yank_proof.evidence();
 ```
 
 

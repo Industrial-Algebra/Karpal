@@ -6,7 +6,7 @@ Monoidal categories and string diagrams for the Karpal ecosystem.
 
 - monoidal category traits: `Tensor`, `Braiding`, `Symmetry`, `Trace`
 - coherence law witnesses: `PentagonIdentity`, `TriangleIdentity`, `HexagonIdentity`
-- diagrammatic rewriting: `ByNormalization`, `ByYanking`, `equivalent_proved()`, `prove_yanking()`
+- diagrammatic rewriting: `ByNormalization`, `ByYanking`, `equivalent_proved()`, `prove_yanking()` — proofs that carry their runtime evidence in a private field, so only the checking function can construct one
 - verification integration: `CoherenceCertificate`, `coherence_certificates()`
 - a small string-diagram DSL
 - compact-closed cup/cap nodes with basic yanking normalization

@@ -30,7 +30,9 @@ Karpal は法則について推論するための相補的な層を持つよう�
 ``` rust
 use karpal_proof::{IsMonoid, Proven};
 
-let checked: Proven<IsMonoid, i32> = Proven::from_monoid(5);
+// `assume_*` trusts the trait implementation's laws; it is not a check.
+// For runtime-checked laws use `law_check`; for prover-discharged ones `karpal-verify`.
+let checked: Proven<IsMonoid, i32> = Proven::assume_monoid(5);
 let value: i32 = checked.into_inner();
 ```
 
@@ -46,7 +48,7 @@ let value: i32 = checked.into_inner();
 use karpal_proof::{NonEmpty, Positive};
 
 let xs = NonEmpty::try_new(vec![1, 2, 3]).expect("vector is non-empty");
-let p = Positive::new(42).expect("value is positive");
+let p = Positive::<i32>::try_new(42).expect("value is positive");
 ```
 
 外部検証をしていなくてもこれらのラッパは有用です: 構築後に不正な状態を表現不可能にします。
@@ -65,11 +67,27 @@ let p = Positive::new(42).expect("value is positive");
 `karpal-proof-derive` は `VerifySemigroup`、`VerifyMonoid`、`VerifyGroup`、`VerifySemiring`、`VerifyLattice` のようなマクロを提供します。これらの derive ヘルパは型の関連する代数法則を行使するテストを生成します。
 
 ``` rust
-use karpal_proof::VerifyMonoid;
+use karpal_proof::{VerifyMonoid, VerifySemigroup};
+use karpal_core::{Monoid, Semigroup};
 
-#[derive(Clone, Debug, PartialEq, Eq, VerifyMonoid)]
+#[derive(Clone, Debug, PartialEq, Eq, VerifySemigroup, VerifyMonoid)]
+#[verify(strategy = "(-100i32..100).prop_map(SumI32)")]
 struct SumI32(i32);
+
+impl Semigroup for SumI32 {
+    fn combine(self, other: Self) -> Self {
+        SumI32(self.0 + other.0)
+    }
+}
+
+impl Monoid for SumI32 {
+    fn empty() -> Self {
+        SumI32(0)
+    }
+}
 ```
+
+`VerifyMonoid` は単位元の 2 つの法則をチェックします。モノイドは同時に半群でもあるので、この例では結合性をチェックする `VerifySemigroup` も derive しています。生成されるテストは*あなたの*クレートの `#[cfg(test)]` モジュールに置かれ、そこで `cargo test` として実行されます。プレイグラウンドやこのページでは実行されません。
 
 これは Rust ネイティブのテスト指向ワークフローです: 継続的チェックと回帰防止に優れていますが、定理証明器の結果をインポートすることとは異なります。
 
@@ -123,7 +141,16 @@ assert_eq!(bundle.obligations().len(), 5);
 - **Lean 4** は `Lean4`、`export_lean_bundle(...)`、構造化 Lean エクスポート API 経由
 
 ``` rust
-use karpal_verify::{export_smt_bundle, export_lean_bundle};
+use karpal_verify::{
+    export_lean_bundle, export_smt_bundle, AlgebraicSignature, ObligationBundle, Origin, Sort,
+};
+
+// The same bundle as above, built here so the example stands on its own.
+let bundle = ObligationBundle::semigroup(
+    "sum_semigroup",
+    Origin::new("karpal-core", "Semigroup for Sum<i32>"),
+    &AlgebraicSignature::semigroup(Sort::Int, "combine"),
+);
 
 let smt_scripts = export_smt_bundle(&bundle);
 let lean_module = export_lean_bundle("KarpalVerify", &bundle);

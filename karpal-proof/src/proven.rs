@@ -3,22 +3,33 @@
 
 use core::marker::PhantomData;
 
-use karpal_algebra::{
-    AbelianGroup, BoundedLattice, Field, Group, Lattice, Module, Ring, Semiring, VectorSpace,
-};
+use karpal_algebra::{AbelianGroup, BoundedLattice, Field, Group, Lattice, Ring, Semiring};
 use karpal_core::{Monoid, Semigroup};
 
 use crate::property::*;
 
-/// A value of type `T` accompanied by a compile-time witness
-/// that property `P` holds for `T`.
+/// A value of type `T` accompanied by a type-level marker that property `P`
+/// is asserted for `T`.
 ///
-/// Construction is deliberately restricted: safe constructors
-/// require the relevant trait bound (e.g., `from_semigroup` requires
-/// `T: Semigroup`). The trait implementation *is* the proof.
+/// Three kinds of evidence can put a `P` here, and they are named apart:
 ///
-/// For properties verified externally (proptest, SMT solver, inspection),
-/// use the unsafe [`Proven::axiom`] constructor.
+/// - **Assumed** — [`Proven::assume_semigroup`] and the other `assume_*`
+///   constructors trust that `T`'s operational trait implementation satisfies
+///   the laws. A trait impl supplies *operations*, not a proof: `f64: Field`
+///   is approximate IEEE-754 arithmetic. Use these for their name, not as a
+///   checked result.
+/// - **Checked at runtime** — `karpal_proof::law_check` (with the `std` or
+///   `alloc` feature) runs a law on sampled values and returns
+///   `Result<(), LawViolation>`; it does not produce a `Proven`, because
+///   finitely many samples do not establish a law.
+/// - **Discharged externally** — `karpal-verify` bridges to SMT/Lean and
+///   records a certificate; import the result with [`Proven::axiom`], which
+///   is `unsafe` because the compiler cannot check the prover's output.
+///
+/// Only binary operations (`Semigroup::combine`, `Lattice::meet`/`join`) are
+/// forwarded to `Proven<P, T>`: they preserve an existing witness. Nullary
+/// constructors (`empty`, `zero`, `top`, …) are deliberately not, since they
+/// would mint a witness for an arbitrary `P` from nothing.
 pub struct Proven<P, T> {
     value: T,
     _property: PhantomData<P>,
@@ -128,12 +139,19 @@ impl<P, Q, T> Proven<And<P, Q>, T> {
 }
 
 // ---------------------------------------------------------------------------
-// Safe constructors: trait bound IS the proof
+// Unchecked operational-trait constructors
 // ---------------------------------------------------------------------------
+//
+// Rust trait implementations provide operations, not proofs that the
+// algebraic laws hold (for example, `f64: Field` is approximate IEEE-754
+// arithmetic, not an exact field). These constructors therefore make the
+// trust boundary explicit in their names (`assume_*`). For runtime-checked
+// witnesses, use `crate::law_check`; for external prover discharge, use
+// `karpal-verify`.
 
 impl<T: Semigroup> Proven<IsAssociative, T> {
-    /// Witness associativity from a `Semigroup` implementation.
-    pub fn from_semigroup(value: T) -> Self {
+    /// Assume associativity from a `Semigroup` implementation without checking laws.
+    pub fn assume_semigroup(value: T) -> Self {
         Proven {
             value,
             _property: PhantomData,
@@ -142,8 +160,8 @@ impl<T: Semigroup> Proven<IsAssociative, T> {
 }
 
 impl<T: Monoid> Proven<IsMonoid, T> {
-    /// Witness monoid laws from a `Monoid` implementation.
-    pub fn from_monoid(value: T) -> Self {
+    /// Assume monoid laws from a `Monoid` implementation without checking laws.
+    pub fn assume_monoid(value: T) -> Self {
         Proven {
             value,
             _property: PhantomData,
@@ -152,8 +170,8 @@ impl<T: Monoid> Proven<IsMonoid, T> {
 }
 
 impl<T: Group> Proven<IsGroup, T> {
-    /// Witness group laws from a `Group` implementation.
-    pub fn from_group(value: T) -> Self {
+    /// Assume group laws from a `Group` implementation without checking laws.
+    pub fn assume_group(value: T) -> Self {
         Proven {
             value,
             _property: PhantomData,
@@ -162,8 +180,8 @@ impl<T: Group> Proven<IsGroup, T> {
 }
 
 impl<T: AbelianGroup> Proven<IsAbelianGroup, T> {
-    /// Witness abelian group from an `AbelianGroup` implementation.
-    pub fn from_abelian(value: T) -> Self {
+    /// Assume abelian group laws from an `AbelianGroup` implementation without checking laws.
+    pub fn assume_abelian(value: T) -> Self {
         Proven {
             value,
             _property: PhantomData,
@@ -172,7 +190,8 @@ impl<T: AbelianGroup> Proven<IsAbelianGroup, T> {
 }
 
 impl<T: Semiring> Proven<IsSemiring, T> {
-    pub fn from_semiring(value: T) -> Self {
+    /// Assume semiring laws from a `Semiring` implementation without checking laws.
+    pub fn assume_semiring(value: T) -> Self {
         Proven {
             value,
             _property: PhantomData,
@@ -181,7 +200,8 @@ impl<T: Semiring> Proven<IsSemiring, T> {
 }
 
 impl<T: Ring> Proven<IsRing, T> {
-    pub fn from_ring(value: T) -> Self {
+    /// Assume ring laws from a `Ring` implementation without checking laws.
+    pub fn assume_ring(value: T) -> Self {
         Proven {
             value,
             _property: PhantomData,
@@ -190,7 +210,12 @@ impl<T: Ring> Proven<IsRing, T> {
 }
 
 impl<T: Field> Proven<IsField, T> {
-    pub fn from_field(value: T) -> Self {
+    /// Assume field laws from a `Field` implementation without checking laws.
+    ///
+    /// Note that IEEE-754 floating-point types (`f32`, `f64`) only satisfy
+    /// field laws approximately; do not use this to certify exact field laws
+    /// for floats.
+    pub fn assume_field(value: T) -> Self {
         Proven {
             value,
             _property: PhantomData,
@@ -199,7 +224,8 @@ impl<T: Field> Proven<IsField, T> {
 }
 
 impl<T: Lattice> Proven<IsLattice, T> {
-    pub fn from_lattice(value: T) -> Self {
+    /// Assume lattice laws from a `Lattice` implementation without checking laws.
+    pub fn assume_lattice(value: T) -> Self {
         Proven {
             value,
             _property: PhantomData,
@@ -208,7 +234,8 @@ impl<T: Lattice> Proven<IsLattice, T> {
 }
 
 impl<T: BoundedLattice> Proven<IsBoundedLattice, T> {
-    pub fn from_bounded_lattice(value: T) -> Self {
+    /// Assume bounded lattice laws from a `BoundedLattice` implementation without checking laws.
+    pub fn assume_bounded_lattice(value: T) -> Self {
         Proven {
             value,
             _property: PhantomData,
@@ -217,8 +244,13 @@ impl<T: BoundedLattice> Proven<IsBoundedLattice, T> {
 }
 
 // ---------------------------------------------------------------------------
-// Trait forwarding: Proven<P, T> inherits T's algebraic structure
+// Trait forwarding: binary operations that preserve existing witnesses
 // ---------------------------------------------------------------------------
+//
+// Nullary identity constructors (`Monoid::empty`, `Semiring::zero`/`one`,
+// `BoundedLattice::top`/`bottom`) are intentionally NOT forwarded for
+// arbitrary `P`, because a nullary constructor would mint `Proven<P, T>`
+// without any input witness.
 
 impl<P, T: Semigroup> Semigroup for Proven<P, T> {
     fn combine(self, other: Self) -> Self {
@@ -228,26 +260,6 @@ impl<P, T: Semigroup> Semigroup for Proven<P, T> {
         }
     }
 }
-
-impl<P, T: Monoid> Monoid for Proven<P, T> {
-    fn empty() -> Self {
-        Proven {
-            value: T::empty(),
-            _property: PhantomData,
-        }
-    }
-}
-
-impl<P, T: Group> Group for Proven<P, T> {
-    fn invert(self) -> Self {
-        Proven {
-            value: self.value.invert(),
-            _property: PhantomData,
-        }
-    }
-}
-
-impl<P, T: AbelianGroup> AbelianGroup for Proven<P, T> {}
 
 impl<P, T: Lattice> Lattice for Proven<P, T> {
     fn meet(self, other: Self) -> Self {
@@ -265,113 +277,38 @@ impl<P, T: Lattice> Lattice for Proven<P, T> {
     }
 }
 
-impl<P, T: BoundedLattice> BoundedLattice for Proven<P, T> {
-    fn top() -> Self {
-        Proven {
-            value: T::top(),
-            _property: PhantomData,
-        }
-    }
-
-    fn bottom() -> Self {
-        Proven {
-            value: T::bottom(),
-            _property: PhantomData,
-        }
-    }
-}
-
-impl<P, T: Semiring> Semiring for Proven<P, T> {
-    fn add(self, other: Self) -> Self {
-        Proven {
-            value: self.value.add(other.value),
-            _property: PhantomData,
-        }
-    }
-
-    fn mul(self, other: Self) -> Self {
-        Proven {
-            value: self.value.mul(other.value),
-            _property: PhantomData,
-        }
-    }
-
-    fn zero() -> Self {
-        Proven {
-            value: T::zero(),
-            _property: PhantomData,
-        }
-    }
-
-    fn one() -> Self {
-        Proven {
-            value: T::one(),
-            _property: PhantomData,
-        }
-    }
-}
-
-impl<P, T: Ring> Ring for Proven<P, T> {
-    fn negate(self) -> Self {
-        Proven {
-            value: self.value.negate(),
-            _property: PhantomData,
-        }
-    }
-}
-
-impl<P, T: Field> Field for Proven<P, T> {
-    fn reciprocal(self) -> Self {
-        Proven {
-            value: self.value.reciprocal(),
-            _property: PhantomData,
-        }
-    }
-}
-
-impl<P, R: Ring, T: Module<R>> Module<R> for Proven<P, T> {
-    fn scale(self, scalar: R) -> Self {
-        Proven {
-            value: self.value.scale(scalar),
-            _property: PhantomData,
-        }
-    }
-}
-
-impl<P, F: Field, T: VectorSpace<F>> VectorSpace<F> for Proven<P, T> {}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn from_semigroup_and_access() {
-        let p = Proven::<IsAssociative, i32>::from_semigroup(42);
+    fn assume_semigroup_and_access() {
+        let p = Proven::<IsAssociative, i32>::assume_semigroup(42);
         assert_eq!(*p.value(), 42);
         assert_eq!(p.into_inner(), 42);
     }
 
     #[test]
-    fn from_monoid() {
-        let p = Proven::<IsMonoid, i32>::from_monoid(10);
+    fn assume_monoid() {
+        let p = Proven::<IsMonoid, i32>::assume_monoid(10);
         assert_eq!(*p.value(), 10);
     }
 
     #[test]
-    fn from_group() {
-        let p = Proven::<IsGroup, i32>::from_group(-5);
+    fn assume_group() {
+        let p = Proven::<IsGroup, i32>::assume_group(-5);
         assert_eq!(*p.value(), -5);
     }
 
     #[test]
-    fn from_abelian() {
-        let p = Proven::<IsAbelianGroup, i32>::from_abelian(7);
+    fn assume_abelian() {
+        let p = Proven::<IsAbelianGroup, i32>::assume_abelian(7);
         assert_eq!(*p.value(), 7);
     }
 
     #[test]
     fn derive_weaker_property() {
-        let group_proof = Proven::<IsGroup, i32>::from_group(3);
+        let group_proof = Proven::<IsGroup, i32>::assume_group(3);
         let monoid_proof: Proven<IsMonoid, i32> = group_proof.derive();
         assert_eq!(*monoid_proof.value(), 3);
 
@@ -381,13 +318,13 @@ mod tests {
 
     #[test]
     fn derive_abelian_chain() {
-        let abelian = Proven::<IsAbelianGroup, i32>::from_abelian(5);
+        let abelian = Proven::<IsAbelianGroup, i32>::assume_abelian(5);
         let _commutative: Proven<IsCommutative, i32> = abelian.derive();
     }
 
     #[test]
     fn and_conjunction() {
-        let assoc = Proven::<IsAssociative, i32>::from_semigroup(1);
+        let assoc = Proven::<IsAssociative, i32>::assume_semigroup(1);
         // Safety: i32 addition is commutative (verified by proptest elsewhere)
         let comm: Proven<IsCommutative, i32> = unsafe { Proven::axiom(1) };
         let both = assoc.and(comm);
@@ -396,50 +333,17 @@ mod tests {
 
     #[test]
     fn semigroup_forwarding() {
-        let a = Proven::<IsAssociative, i32>::from_semigroup(3);
-        let b = Proven::<IsAssociative, i32>::from_semigroup(4);
+        let a = Proven::<IsAssociative, i32>::assume_semigroup(3);
+        let b = Proven::<IsAssociative, i32>::assume_semigroup(4);
         let c = a.combine(b);
         assert_eq!(*c.value(), 7);
     }
 
     #[test]
-    fn monoid_forwarding() {
-        let e = Proven::<IsMonoid, i32>::empty();
-        assert_eq!(*e.value(), 0);
-    }
-
-    #[test]
-    fn group_forwarding() {
-        let p = Proven::<IsGroup, i32>::from_group(5);
-        let inv = p.invert();
-        assert_eq!(*inv.value(), -5);
-    }
-
-    #[test]
     fn lattice_forwarding() {
-        let a = Proven::<IsLattice, bool>::from_lattice(true);
-        let b = Proven::<IsLattice, bool>::from_lattice(false);
-        assert_eq!(*a.meet(b).value(), false);
-    }
-
-    #[test]
-    fn semiring_forwarding() {
-        let a = Proven::<IsSemiring, i32>::from_semiring(3);
-        let b = Proven::<IsSemiring, i32>::from_semiring(4);
-        assert_eq!(*a.add(b).value(), 7);
-    }
-
-    #[test]
-    fn ring_forwarding() {
-        let a = Proven::<IsRing, i32>::from_ring(5);
-        assert_eq!(*a.negate().value(), -5);
-    }
-
-    #[test]
-    fn field_forwarding() {
-        let a = Proven::<IsField, f64>::from_field(4.0);
-        let r = a.reciprocal();
-        assert!((r.value() - 0.25).abs() < 1e-10);
+        let a = Proven::<IsLattice, bool>::assume_lattice(true);
+        let b = Proven::<IsLattice, bool>::assume_lattice(false);
+        assert!(!*a.meet(b).value());
     }
 
     #[test]
@@ -449,38 +353,38 @@ mod tests {
     }
 
     #[test]
-    fn from_semiring() {
-        let p = Proven::<IsSemiring, i32>::from_semiring(10);
+    fn assume_semiring() {
+        let p = Proven::<IsSemiring, i32>::assume_semiring(10);
         assert_eq!(*p.value(), 10);
     }
 
     #[test]
-    fn from_ring() {
-        let p = Proven::<IsRing, i32>::from_ring(10);
+    fn assume_ring() {
+        let p = Proven::<IsRing, i32>::assume_ring(10);
         assert_eq!(*p.value(), 10);
     }
 
     #[test]
-    fn from_field() {
-        let p = Proven::<IsField, f64>::from_field(2.5);
+    fn assume_field() {
+        let p = Proven::<IsField, f64>::assume_field(2.5);
         assert!((p.value() - 2.5).abs() < 1e-10);
     }
 
     #[test]
-    fn from_lattice() {
-        let p = Proven::<IsLattice, bool>::from_lattice(true);
-        assert_eq!(*p.value(), true);
+    fn assume_lattice() {
+        let p = Proven::<IsLattice, bool>::assume_lattice(true);
+        assert!(*p.value());
     }
 
     #[test]
-    fn from_bounded_lattice() {
-        let p = Proven::<IsBoundedLattice, bool>::from_bounded_lattice(false);
-        assert_eq!(*p.value(), false);
+    fn assume_bounded_lattice() {
+        let p = Proven::<IsBoundedLattice, bool>::assume_bounded_lattice(false);
+        assert!(!*p.value());
     }
 
     #[test]
     fn derive_second_from_and() {
-        let assoc = Proven::<IsAssociative, i32>::from_semigroup(10);
+        let assoc = Proven::<IsAssociative, i32>::assume_semigroup(10);
         let comm: Proven<IsCommutative, i32> = unsafe { Proven::axiom(10) };
         let both = assoc.and(comm);
         let extracted: Proven<IsCommutative, i32> = both.derive_second();
@@ -489,22 +393,22 @@ mod tests {
 
     #[test]
     fn proven_preserves_equality() {
-        let a = Proven::<IsMonoid, i32>::from_monoid(5);
-        let b = Proven::<IsMonoid, i32>::from_monoid(5);
-        let c = Proven::<IsMonoid, i32>::from_monoid(6);
+        let a = Proven::<IsMonoid, i32>::assume_monoid(5);
+        let b = Proven::<IsMonoid, i32>::assume_monoid(5);
+        let c = Proven::<IsMonoid, i32>::assume_monoid(6);
         assert_eq!(a, b);
         assert_ne!(a, c);
     }
 
     #[test]
     fn proven_preserves_ordering() {
-        let a = Proven::<IsMonoid, i32>::from_monoid(3);
-        let b = Proven::<IsMonoid, i32>::from_monoid(5);
+        let a = Proven::<IsMonoid, i32>::assume_monoid(3);
+        let b = Proven::<IsMonoid, i32>::assume_monoid(5);
         assert!(a < b);
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(feature = "std", feature = "alloc")))]
 mod law_tests {
     use super::*;
     use crate::law_check;
@@ -513,33 +417,15 @@ mod law_tests {
     proptest! {
         #[test]
         fn proven_semigroup_associativity(a in -100i16..100i16, b in -100i16..100i16, c in -100i16..100i16) {
-            let pa = Proven::<IsAssociative, i16>::from_semigroup(a);
-            let pb = Proven::<IsAssociative, i16>::from_semigroup(b);
-            let pc = Proven::<IsAssociative, i16>::from_semigroup(c);
+            let pa = Proven::<IsAssociative, i16>::assume_semigroup(a);
+            let pb = Proven::<IsAssociative, i16>::assume_semigroup(b);
+            let pc = Proven::<IsAssociative, i16>::assume_semigroup(c);
             let left = pa.combine(pb).combine(pc);
-            let pa2 = Proven::<IsAssociative, i16>::from_semigroup(a);
-            let pb2 = Proven::<IsAssociative, i16>::from_semigroup(b);
-            let pc2 = Proven::<IsAssociative, i16>::from_semigroup(c);
+            let pa2 = Proven::<IsAssociative, i16>::assume_semigroup(a);
+            let pb2 = Proven::<IsAssociative, i16>::assume_semigroup(b);
+            let pc2 = Proven::<IsAssociative, i16>::assume_semigroup(c);
             let right = pa2.combine(pb2.combine(pc2));
             prop_assert_eq!(left, right);
-        }
-
-        #[test]
-        fn proven_monoid_identity(a in -100i16..100i16) {
-            let pa = Proven::<IsMonoid, i16>::from_monoid(a);
-            let e = Proven::<IsMonoid, i16>::empty();
-            prop_assert_eq!(pa.combine(e), Proven::from_monoid(a));
-            let pa2 = Proven::<IsMonoid, i16>::from_monoid(a);
-            let e2 = Proven::<IsMonoid, i16>::empty();
-            prop_assert_eq!(e2.combine(pa2), Proven::from_monoid(a));
-        }
-
-        #[test]
-        fn proven_group_inverse(a in -100i16..100i16) {
-            let pa = Proven::<IsGroup, i16>::from_group(a);
-            let inv = pa.clone().invert();
-            let result = pa.combine(inv);
-            prop_assert_eq!(result, Proven::from_group(0));
         }
 
         #[test]

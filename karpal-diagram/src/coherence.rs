@@ -9,7 +9,17 @@
 //! These are *axioms* of the `Tensor` and `Braiding` traits — the
 //! `Justifies` impls declare them true, and the `verify_*` functions
 //! produce type-level `Rewrite` witnesses.
+//!
+//! Runtime-checked proofs (`ByNormalization`, `ByYanking`, available under
+//! `std` or `alloc`) are not `Rewrite`s at all. A `Rewrite` is zero-sized
+//! because its justification is a *law* that holds for every instantiation; a
+//! check that ran is evidence, a value. So those two are proof types holding
+//! their evidence in a private field: the only way to obtain one is the
+//! function that ran the check, and there is no `Justifies` impl, `witness()`,
+//! `new()`, `Default` or conversion by which another crate could mint one.
 
+#[cfg(any(feature = "std", feature = "alloc"))]
+use core::marker::PhantomData;
 use karpal_proof::rewrite::Justifies;
 #[cfg(any(feature = "std", feature = "alloc"))]
 use karpal_proof::rewrite::Rewrite;
@@ -24,7 +34,8 @@ use karpal_proof::rewrite::Rewrite;
 /// - **lower** path: `α ; α`
 pub struct PentagonIdentity;
 
-impl<A, B, C, D> Justifies<(((A, B), C), D), (A, (B, (C, D)))> for PentagonIdentity {}
+// SAFETY: Mac Lane's pentagon, a theorem of every monoidal category.
+unsafe impl<A, B, C, D> Justifies<(((A, B), C), D), (A, (B, (C, D)))> for PentagonIdentity {}
 
 /// Construct a pentagon identity witness.
 ///
@@ -46,7 +57,8 @@ pub fn verify_pentagon<A, B, C, D>() -> Rewrite<(((A, B), C), D), (A, (B, (C, D)
 /// - **right** path: `α_{A,I,B} ; (id_A ⊗ λ_B)`
 pub struct TriangleIdentity;
 
-impl<A, B> Justifies<((A, ()), B), (A, B)> for TriangleIdentity {}
+// SAFETY: Mac Lane's triangle, a theorem of every monoidal category.
+unsafe impl<A, B> Justifies<((A, ()), B), (A, B)> for TriangleIdentity {}
 
 /// Construct a triangle identity witness.
 ///
@@ -65,9 +77,18 @@ pub fn verify_triangle<A, B>() -> Rewrite<((A, ()), B), (A, B), TriangleIdentity
 ///
 /// - **upper** path: `braid ; α⁻¹ ; braid ; α⁻¹`
 /// - **lower** path: `α ; braid`
+///
+/// This is the **symmetric** hexagon: both paths have permutation `BCA`, but
+/// their braid words have different writhe (4 vs 2), so they agree
+/// precisely when the braiding is its own inverse — a symmetric monoidal
+/// category, which is what [`crate::Braiding`] for `FnA` models (`swap`).
+/// The braided hexagon uses component braidings with alternating
+/// orientation and is a different identity.
 pub struct HexagonIdentity;
 
-impl<A, B, C> Justifies<((A, B), C), ((B, C), A)> for HexagonIdentity {}
+// SAFETY: a theorem of every symmetric monoidal category: both paths are the
+// permutation `BCA` and the braiding is involutive, so writhe is immaterial.
+unsafe impl<A, B, C> Justifies<((A, B), C), ((B, C), A)> for HexagonIdentity {}
 
 /// Construct a hexagon identity witness.
 ///
@@ -82,59 +103,89 @@ pub fn verify_hexagon<A, B, C>() -> Rewrite<((A, B), C), ((B, C), A), HexagonIde
 // Diagrammatic rewriting bridge
 // ---------------------------------------------------------------------------
 
-/// Justification: diagram equivalence established by runtime normalization.
+/// Proof that two diagrams are equivalent, established by runtime normalization.
 ///
-/// This bridges the runtime `Diagram::equivalent_to` check with the
-/// `karpal-proof` type-level `Justifies`/`Rewrite` framework. Any two
-/// types `A` and `B` can serve as phantom markers — the real evidence
-/// comes from normalizing the two diagrams and checking they match.
-pub struct ByNormalization;
+/// This is the sound form of the diagrammatic rewriting bridge: the runtime
+/// `Diagram::equivalent_to` check yields a value that carries its own
+/// evidence — the normal form both diagrams reduced to — in a private field.
+/// `A` and `B` are phantom markers by which callers tell proof instances apart.
+///
+/// It is deliberately **not** a [`Rewrite`] justified by this type. A `Rewrite`
+/// is zero-sized: its justification is a law, and `Rewrite::witness()` needs
+/// only the rule's *type*. A check is not a law. A blanket `Justifies<A, B>`
+/// here would let anyone mint a normalization "proof" for any two types with
+/// no diagram ever checked, and a safe public constructor in another crate
+/// could not be restricted to the checking function. So the type lives where
+/// the check runs, and [`equivalent_proved`] is its only constructor.
+#[cfg(any(feature = "std", feature = "alloc"))]
+pub struct ByNormalization<A, B> {
+    /// The common normal form: the evidence.
+    normalized: crate::Diagram,
+    _markers: PhantomData<(A, B)>,
+}
 
-impl<A, B> Justifies<A, B> for ByNormalization {}
+#[cfg(any(feature = "std", feature = "alloc"))]
+impl<A, B> ByNormalization<A, B> {
+    /// The normal form both diagrams reduced to — the evidence carried.
+    pub fn evidence(&self) -> &crate::Diagram {
+        &self.normalized
+    }
+}
 
 /// Prove two diagrams are equivalent via normalization.
 ///
-/// Normalizes both diagrams and, if they match, returns a type-level
-/// `Rewrite` witness. The type parameters `A` and `B` are phantom markers
-/// that let callers distinguish different proof instances.
-///
-/// Returns `None` when the diagrams differ after normalization.
+/// Returns `None` when the diagrams have different normal forms; otherwise a
+/// [`ByNormalization`] holding the common normal form. This function is the
+/// only way to obtain one.
 #[cfg(any(feature = "std", feature = "alloc"))]
 pub fn equivalent_proved<A, B>(
     a: &crate::Diagram,
     b: &crate::Diagram,
-) -> Option<Rewrite<A, B, ByNormalization>> {
-    if a.equivalent_to(b) {
-        Some(Rewrite::witness())
-    } else {
-        None
-    }
+) -> Option<ByNormalization<A, B>> {
+    let normalized = a.normalize();
+    (normalized == b.normalize()).then_some(ByNormalization {
+        normalized,
+        _markers: PhantomData,
+    })
 }
 
 // ---------------------------------------------------------------------------
 // Compact-closed / yanking witnesses
 // ---------------------------------------------------------------------------
 
-/// Justification: cup/cap yanking equation verified by normalization.
+/// Proof of the yanking equation for a given arity, established by runtime
+/// normalization.
 ///
-/// The yanking equation `(cup ⊗ id) ; (id ⊗ cap) = id` is a defining
-/// axiom of compact-closed categories. This witness asserts it holds
-/// for the given diagram arity.
-pub struct ByYanking;
+/// The yanking equation `(cup ⊗ id) ; (id ⊗ cap) = id` and its mirror are
+/// defining axioms of compact-closed categories. The evidence — the arity
+/// whose two yanking diagrams were checked — sits in a private field, so
+/// [`prove_yanking`] is the only constructor. See [`ByNormalization`] for why
+/// this is not a [`Rewrite`].
+#[cfg(any(feature = "std", feature = "alloc"))]
+pub struct ByYanking<A, B> {
+    arity: usize,
+    _markers: PhantomData<(A, B)>,
+}
 
-impl<A, B> Justifies<A, B> for ByYanking {}
+#[cfg(any(feature = "std", feature = "alloc"))]
+impl<A, B> ByYanking<A, B> {
+    /// The arity whose left and right yanking equations were checked.
+    pub fn evidence(&self) -> usize {
+        self.arity
+    }
+}
 
 /// Prove the yanking equation for the given arity.
 ///
 /// Builds both left and right yanking diagrams, verifies they normalize
-/// to identity, and returns a type-level `Rewrite` witness.
+/// to identity, and returns a [`ByYanking`] carrying that arity.
 ///
 /// # Panics
 ///
 /// Panics if the yanking diagram fails to normalize to identity —
 /// this should never happen for a correct monoidal diagram implementation.
 #[cfg(any(feature = "std", feature = "alloc"))]
-pub fn prove_yanking<A, B>(arity: usize) -> Rewrite<A, B, ByYanking> {
+pub fn prove_yanking<A, B>(arity: usize) -> ByYanking<A, B> {
     let left_yank = crate::Diagram::cup(arity)
         .parallel(crate::Diagram::identity(arity))
         .then(crate::Diagram::identity(arity).parallel(crate::Diagram::cap(arity)));
@@ -152,7 +203,11 @@ pub fn prove_yanking<A, B>(arity: usize) -> Rewrite<A, B, ByYanking> {
         "right yanking equation failed for arity {arity}"
     );
 
-    Rewrite::witness()
+    // The evidence is the arity whose two yanking equations were just checked.
+    ByYanking {
+        arity,
+        _markers: PhantomData,
+    }
 }
 
 // ---------------------------------------------------------------------------

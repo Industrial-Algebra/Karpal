@@ -4,33 +4,56 @@
 //! Derive macros for automatic algebraic law verification.
 //!
 //! These macros generate `#[cfg(test)]` modules containing proptest-based
-//! property tests that verify algebraic laws for user-defined types.
+//! property tests that verify algebraic laws for concrete user-defined types.
 //!
 //! # Usage
 //!
 //! ```ignore
-//! use karpal_proof_derive::VerifySemigroup;
+//! use karpal_proof::VerifySemigroup;
 //!
 //! #[derive(Clone, Debug, PartialEq, VerifySemigroup)]
-//! #[verify(strategy = "0u32..100")]
+//! #[verify(strategy = "(0u32..100).prop_map(MyWrapper)")]
 //! struct MyWrapper(u32);
 //! ```
 //!
 //! # Attributes
 //!
 //! - `#[verify(strategy = "...")]` — **Required**. A proptest strategy expression
-//!   that generates values of the annotated type. Examples:
-//!   - `"0u32..100"` for numeric ranges
-//!   - `"any::<MyType>()"` for types implementing `Arbitrary`
+//!   that generates values of the **annotated concrete type** (mismatched strategy
+//!   types fail to compile). Examples:
 //!   - `"(0i32..50).prop_map(MyWrapper)"` for newtype wrappers
+//!   - `"any::<MyType>()"` for types implementing `Arbitrary`
 //!
 //! - `#[verify(epsilon = "1e-10")]` — Optional. Use approximate floating-point
 //!   comparison instead of exact `PartialEq`. The generated tests will use
 //!   `(left - right).abs() < epsilon` instead of `prop_assert_eq!`.
+//!
+//! # Restrictions
+//!
+//! Generic type parameters are not supported; derive on a concrete type or
+//! newtype wrapper.
+//!
+//! Every tested operation is emitted as a fully-qualified trait call
+//! (`<T as Trait>::method`) so that an inherent method of the same name
+//! cannot shadow the operation under test.
 
 use proc_macro::TokenStream;
 use quote::{format_ident, quote};
 use syn::{DeriveInput, Expr, parse_macro_input};
+
+/// Reject generic types with a clear compile error.
+fn check_no_generics(input: &DeriveInput) -> Option<proc_macro2::TokenStream> {
+    if !input.generics.params.is_empty() {
+        return Some(
+            syn::Error::new_spanned(
+                &input.generics,
+                "karpal-proof-derive macros do not support generic types; derive on a concrete type or newtype wrapper",
+            )
+            .to_compile_error(),
+        );
+    }
+    None
+}
 
 /// Extract a string-valued attribute from `#[verify(key = "...")]`.
 fn extract_verify_attr(input: &DeriveInput, key: &str) -> Option<proc_macro2::TokenStream> {
@@ -80,12 +103,19 @@ fn make_assert(
     right: proc_macro2::TokenStream,
 ) -> proc_macro2::TokenStream {
     if let Some(eps) = epsilon {
-        // For types that support subtraction and abs (floats)
+        // `Sub` consumes the operands on non-`Copy` types: subtract clones and
+        // keep the originals for the diagnostic message.
         quote! {
+            #[allow(unused_variables)]
             let __left = #left;
+            #[allow(unused_variables)]
             let __right = #right;
+            let __diff = ::core::ops::Sub::sub(
+                ::core::clone::Clone::clone(&__left),
+                ::core::clone::Clone::clone(&__right),
+            );
             prop_assert!(
-                (__left - __right).abs() < #eps,
+                __diff.abs() < #eps,
                 "expected {:?} ≈ {:?} (epsilon {})", __left, __right, #eps
             );
         }
@@ -96,33 +126,66 @@ fn make_assert(
     }
 }
 
-/// Derive `VerifySemigroup`: generates proptest for associativity of `combine`.
+/// The common prologue of every generated test module: support crates
+/// resolve through `karpal_proof::__private`, so consumers only depend on
+/// `karpal-proof` (plus `proptest`).
+fn support_prelude(algebra: bool) -> proc_macro2::TokenStream {
+    if algebra {
+        quote! {
+            use ::karpal_proof::__private::karpal_algebra as __karpal_algebra;
+            use ::karpal_proof::__private::karpal_core as __karpal_core;
+        }
+    } else {
+        quote! {
+            use ::karpal_proof::__private::karpal_core as __karpal_core;
+        }
+    }
+}
+
+/// Derive `VerifySemigroup`: generates proptest for associativity of `Semigroup::combine`.
 ///
 /// Requires: `T: Semigroup + Clone + Debug + PartialEq`
 #[proc_macro_derive(VerifySemigroup, attributes(verify))]
 pub fn derive_verify_semigroup(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
+    if let Some(err) = check_no_generics(&input) {
+        return err.into();
+    }
     let name = &input.ident;
     let strategy = extract_strategy(&input);
     let epsilon = extract_epsilon(&input);
     let mod_name = format_ident!("verify_semigroup_{}", name.to_string().to_lowercase());
+    let prelude = support_prelude(false);
 
     let assert_assoc = make_assert(
         &epsilon,
-        quote! { a.clone().combine(b.clone()).combine(c.clone()) },
-        quote! { a.combine(b.combine(c)) },
+        quote! {
+            <#name as __karpal_core::Semigroup>::combine(
+                <#name as __karpal_core::Semigroup>::combine(<#name as ::core::clone::Clone>::clone(&a), <#name as ::core::clone::Clone>::clone(&b)),
+                <#name as ::core::clone::Clone>::clone(&c),
+            )
+        },
+        quote! {
+            <#name as __karpal_core::Semigroup>::combine(
+                a,
+                <#name as __karpal_core::Semigroup>::combine(b, c),
+            )
+        },
     );
 
     let output = quote! {
         #[cfg(test)]
         mod #mod_name {
             use super::*;
-            use karpal_core::Semigroup;
+            #prelude
             use proptest::prelude::*;
 
             proptest! {
                 #[test]
                 fn associativity(a in #strategy, b in #strategy, c in #strategy) {
+                    let a: #name = a;
+                    let b: #name = b;
+                    let c: #name = c;
                     #assert_assoc
                 }
             }
@@ -131,26 +194,40 @@ pub fn derive_verify_semigroup(input: TokenStream) -> TokenStream {
     output.into()
 }
 
-/// Derive `VerifyMonoid`: generates proptest for left/right identity of `empty`.
+/// Derive `VerifyMonoid`: generates proptest for left/right identity of `Monoid::empty`.
 ///
 /// Requires: `T: Monoid + Clone + Debug + PartialEq`
 #[proc_macro_derive(VerifyMonoid, attributes(verify))]
 pub fn derive_verify_monoid(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
+    if let Some(err) = check_no_generics(&input) {
+        return err.into();
+    }
     let name = &input.ident;
     let strategy = extract_strategy(&input);
     let epsilon = extract_epsilon(&input);
     let mod_name = format_ident!("verify_monoid_{}", name.to_string().to_lowercase());
+    let prelude = support_prelude(false);
 
     let assert_left = make_assert(
         &epsilon,
-        quote! { <#name as Monoid>::empty().combine(a.clone()) },
+        quote! {
+            <#name as __karpal_core::Semigroup>::combine(
+                <#name as __karpal_core::Monoid>::empty(),
+                <#name as ::core::clone::Clone>::clone(&a),
+            )
+        },
         quote! { a },
     );
 
     let assert_right = make_assert(
         &epsilon,
-        quote! { a.clone().combine(<#name as Monoid>::empty()) },
+        quote! {
+            <#name as __karpal_core::Semigroup>::combine(
+                <#name as ::core::clone::Clone>::clone(&a),
+                <#name as __karpal_core::Monoid>::empty(),
+            )
+        },
         quote! { a },
     );
 
@@ -158,17 +235,19 @@ pub fn derive_verify_monoid(input: TokenStream) -> TokenStream {
         #[cfg(test)]
         mod #mod_name {
             use super::*;
-            use karpal_core::{Semigroup, Monoid};
+            #prelude
             use proptest::prelude::*;
 
             proptest! {
                 #[test]
                 fn left_identity(a in #strategy) {
+                    let a: #name = a;
                     #assert_left
                 }
 
                 #[test]
                 fn right_identity(a in #strategy) {
+                    let a: #name = a;
                     #assert_right
                 }
             }
@@ -177,45 +256,60 @@ pub fn derive_verify_monoid(input: TokenStream) -> TokenStream {
     output.into()
 }
 
-/// Derive `VerifyGroup`: generates proptest for left/right inverse.
+/// Derive `VerifyGroup`: generates proptest for left/right inverse of `Group::invert`.
 ///
 /// Requires: `T: Group + Clone + Debug + PartialEq`
 #[proc_macro_derive(VerifyGroup, attributes(verify))]
 pub fn derive_verify_group(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
+    if let Some(err) = check_no_generics(&input) {
+        return err.into();
+    }
     let name = &input.ident;
     let strategy = extract_strategy(&input);
     let epsilon = extract_epsilon(&input);
     let mod_name = format_ident!("verify_group_{}", name.to_string().to_lowercase());
+    let prelude = support_prelude(true);
 
     let assert_left = make_assert(
         &epsilon,
-        quote! { a.clone().invert().combine(a.clone()) },
-        quote! { <#name as Monoid>::empty() },
+        quote! {
+            <#name as __karpal_core::Semigroup>::combine(
+                <#name as __karpal_algebra::Group>::invert(<#name as ::core::clone::Clone>::clone(&a)),
+                a,
+            )
+        },
+        quote! { <#name as __karpal_core::Monoid>::empty() },
     );
 
     let assert_right = make_assert(
         &epsilon,
-        quote! { a.clone().combine(a.clone().invert()) },
-        quote! { <#name as Monoid>::empty() },
+        quote! {
+            <#name as __karpal_core::Semigroup>::combine(
+                <#name as ::core::clone::Clone>::clone(&a),
+                <#name as __karpal_algebra::Group>::invert(a),
+            )
+        },
+        quote! { <#name as __karpal_core::Monoid>::empty() },
     );
 
     let output = quote! {
         #[cfg(test)]
         mod #mod_name {
             use super::*;
-            use karpal_core::{Semigroup, Monoid};
-            use karpal_algebra::Group;
+            #prelude
             use proptest::prelude::*;
 
             proptest! {
                 #[test]
                 fn left_inverse(a in #strategy) {
+                    let a: #name = a;
                     #assert_left
                 }
 
                 #[test]
                 fn right_inverse(a in #strategy) {
+                    let a: #name = a;
                     #assert_right
                 }
             }
@@ -224,33 +318,41 @@ pub fn derive_verify_group(input: TokenStream) -> TokenStream {
     output.into()
 }
 
-/// Derive `VerifyCommutative`: generates proptest for commutativity of `combine`.
+/// Derive `VerifyCommutative`: generates proptest for commutativity of `Semigroup::combine`.
 ///
 /// Requires: `T: Semigroup + Clone + Debug + PartialEq`
 #[proc_macro_derive(VerifyCommutative, attributes(verify))]
 pub fn derive_verify_commutative(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
+    if let Some(err) = check_no_generics(&input) {
+        return err.into();
+    }
     let name = &input.ident;
     let strategy = extract_strategy(&input);
     let epsilon = extract_epsilon(&input);
     let mod_name = format_ident!("verify_commutative_{}", name.to_string().to_lowercase());
+    let prelude = support_prelude(false);
 
     let assert_comm = make_assert(
         &epsilon,
-        quote! { a.clone().combine(b.clone()) },
-        quote! { b.combine(a) },
+        quote! {
+            <#name as __karpal_core::Semigroup>::combine(<#name as ::core::clone::Clone>::clone(&a), <#name as ::core::clone::Clone>::clone(&b))
+        },
+        quote! { <#name as __karpal_core::Semigroup>::combine(b, a) },
     );
 
     let output = quote! {
         #[cfg(test)]
         mod #mod_name {
             use super::*;
-            use karpal_core::Semigroup;
+            #prelude
             use proptest::prelude::*;
 
             proptest! {
                 #[test]
                 fn commutativity(a in #strategy, b in #strategy) {
+                    let a: #name = a;
+                    let b: #name = b;
                     #assert_comm
                 }
             }
@@ -259,137 +361,214 @@ pub fn derive_verify_commutative(input: TokenStream) -> TokenStream {
     output.into()
 }
 
-/// Derive `VerifySemiring`: generates proptests for additive monoid,
-/// multiplicative monoid, distributivity, and zero annihilation.
+/// Derive `VerifySemiring`: generates proptests for all semiring laws.
 ///
 /// Requires: `T: Semiring + Clone + Debug + PartialEq`
 #[proc_macro_derive(VerifySemiring, attributes(verify))]
 pub fn derive_verify_semiring(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
+    if let Some(err) = check_no_generics(&input) {
+        return err.into();
+    }
     let name = &input.ident;
     let strategy = extract_strategy(&input);
     let epsilon = extract_epsilon(&input);
     let mod_name = format_ident!("verify_semiring_{}", name.to_string().to_lowercase());
+    let prelude = support_prelude(true);
 
     let assert_add_assoc = make_assert(
         &epsilon,
-        quote! { a.clone().add(b.clone()).add(c.clone()) },
-        quote! { a.clone().add(b.clone().add(c.clone())) },
+        quote! {
+            <#name as __karpal_algebra::Semiring>::add(
+                <#name as __karpal_algebra::Semiring>::add(<#name as ::core::clone::Clone>::clone(&a), <#name as ::core::clone::Clone>::clone(&b)),
+                <#name as ::core::clone::Clone>::clone(&c),
+            )
+        },
+        quote! {
+            <#name as __karpal_algebra::Semiring>::add(
+                a,
+                <#name as __karpal_algebra::Semiring>::add(b, c),
+            )
+        },
     );
-
     let assert_add_comm = make_assert(
         &epsilon,
-        quote! { a.clone().add(b.clone()) },
-        quote! { b.clone().add(a.clone()) },
+        quote! {
+            <#name as __karpal_algebra::Semiring>::add(<#name as ::core::clone::Clone>::clone(&a), <#name as ::core::clone::Clone>::clone(&b))
+        },
+        quote! { <#name as __karpal_algebra::Semiring>::add(b, a) },
     );
-
-    let assert_add_left_id = make_assert(
+    let assert_add_id = make_assert(
         &epsilon,
-        quote! { <#name as Semiring>::zero().add(a.clone()) },
-        quote! { a.clone() },
+        quote! {
+            <#name as __karpal_algebra::Semiring>::add(
+                <#name as ::core::clone::Clone>::clone(&a),
+                <#name as __karpal_algebra::Semiring>::zero(),
+            )
+        },
+        quote! { a },
     );
-
-    let assert_add_right_id = make_assert(
-        &epsilon,
-        quote! { a.clone().add(<#name as Semiring>::zero()) },
-        quote! { a.clone() },
-    );
-
     let assert_mul_assoc = make_assert(
         &epsilon,
-        quote! { a.clone().mul(b.clone()).mul(c.clone()) },
-        quote! { a.clone().mul(b.clone().mul(c.clone())) },
+        quote! {
+            <#name as __karpal_algebra::Semiring>::mul(
+                <#name as __karpal_algebra::Semiring>::mul(<#name as ::core::clone::Clone>::clone(&a), <#name as ::core::clone::Clone>::clone(&b)),
+                <#name as ::core::clone::Clone>::clone(&c),
+            )
+        },
+        quote! {
+            <#name as __karpal_algebra::Semiring>::mul(
+                a,
+                <#name as __karpal_algebra::Semiring>::mul(b, c),
+            )
+        },
     );
-
-    let assert_mul_left_id = make_assert(
+    let assert_mul_id_l = make_assert(
         &epsilon,
-        quote! { <#name as Semiring>::one().mul(a.clone()) },
-        quote! { a.clone() },
+        quote! {
+            <#name as __karpal_algebra::Semiring>::mul(
+                <#name as __karpal_algebra::Semiring>::one(),
+                <#name as ::core::clone::Clone>::clone(&a),
+            )
+        },
+        quote! { a },
     );
-
-    let assert_mul_right_id = make_assert(
+    let assert_mul_id_r = make_assert(
         &epsilon,
-        quote! { a.clone().mul(<#name as Semiring>::one()) },
-        quote! { a.clone() },
+        quote! {
+            <#name as __karpal_algebra::Semiring>::mul(
+                <#name as ::core::clone::Clone>::clone(&a),
+                <#name as __karpal_algebra::Semiring>::one(),
+            )
+        },
+        quote! { a },
     );
-
-    let assert_left_dist = make_assert(
+    let assert_dist_l = make_assert(
         &epsilon,
-        quote! { a.clone().mul(b.clone().add(c.clone())) },
-        quote! { a.clone().mul(b.clone()).add(a.clone().mul(c.clone())) },
+        quote! {
+            <#name as __karpal_algebra::Semiring>::mul(
+                <#name as ::core::clone::Clone>::clone(&a),
+                <#name as __karpal_algebra::Semiring>::add(<#name as ::core::clone::Clone>::clone(&b), <#name as ::core::clone::Clone>::clone(&c)),
+            )
+        },
+        quote! {
+            <#name as __karpal_algebra::Semiring>::add(
+                <#name as __karpal_algebra::Semiring>::mul(<#name as ::core::clone::Clone>::clone(&a), b),
+                <#name as __karpal_algebra::Semiring>::mul(a, c),
+            )
+        },
     );
-
-    let assert_right_dist = make_assert(
+    let assert_dist_r = make_assert(
         &epsilon,
-        quote! { a.clone().add(b.clone()).mul(c.clone()) },
-        quote! { a.clone().mul(c.clone()).add(b.clone().mul(c.clone())) },
+        quote! {
+            <#name as __karpal_algebra::Semiring>::mul(
+                <#name as __karpal_algebra::Semiring>::add(<#name as ::core::clone::Clone>::clone(&a), <#name as ::core::clone::Clone>::clone(&b)),
+                <#name as ::core::clone::Clone>::clone(&c),
+            )
+        },
+        quote! {
+            <#name as __karpal_algebra::Semiring>::add(
+                <#name as __karpal_algebra::Semiring>::mul(a, <#name as ::core::clone::Clone>::clone(&c)),
+                <#name as __karpal_algebra::Semiring>::mul(b, c),
+            )
+        },
     );
-
-    let assert_zero_left = make_assert(
+    let assert_annih_l = make_assert(
         &epsilon,
-        quote! { <#name as Semiring>::zero().mul(a.clone()) },
-        quote! { <#name as Semiring>::zero() },
+        quote! {
+            <#name as __karpal_algebra::Semiring>::mul(
+                <#name as __karpal_algebra::Semiring>::zero(),
+                a,
+            )
+        },
+        quote! { <#name as __karpal_algebra::Semiring>::zero() },
     );
-
-    let assert_zero_right = make_assert(
+    let assert_annih_r = make_assert(
         &epsilon,
-        quote! { a.clone().mul(<#name as Semiring>::zero()) },
-        quote! { <#name as Semiring>::zero() },
+        quote! {
+            <#name as __karpal_algebra::Semiring>::mul(
+                a,
+                <#name as __karpal_algebra::Semiring>::zero(),
+            )
+        },
+        quote! { <#name as __karpal_algebra::Semiring>::zero() },
     );
 
     let output = quote! {
         #[cfg(test)]
         mod #mod_name {
             use super::*;
-            use karpal_algebra::Semiring;
+            #prelude
             use proptest::prelude::*;
 
             proptest! {
-                // Additive commutative monoid
                 #[test]
                 fn add_associativity(a in #strategy, b in #strategy, c in #strategy) {
+                    let a: #name = a;
+                    let b: #name = b;
+                    let c: #name = c;
                     #assert_add_assoc
                 }
 
                 #[test]
                 fn add_commutativity(a in #strategy, b in #strategy) {
+                    let a: #name = a;
+                    let b: #name = b;
                     #assert_add_comm
                 }
 
                 #[test]
                 fn add_identity(a in #strategy) {
-                    #assert_add_left_id
-                    #assert_add_right_id
+                    let a: #name = a;
+                    #assert_add_id
                 }
 
-                // Multiplicative monoid
                 #[test]
                 fn mul_associativity(a in #strategy, b in #strategy, c in #strategy) {
+                    let a: #name = a;
+                    let b: #name = b;
+                    let c: #name = c;
                     #assert_mul_assoc
                 }
 
                 #[test]
-                fn mul_identity(a in #strategy) {
-                    #assert_mul_left_id
-                    #assert_mul_right_id
+                fn mul_left_identity(a in #strategy) {
+                    let a: #name = a;
+                    #assert_mul_id_l
                 }
 
-                // Distributivity
+                #[test]
+                fn mul_right_identity(a in #strategy) {
+                    let a: #name = a;
+                    #assert_mul_id_r
+                }
+
                 #[test]
                 fn left_distributivity(a in #strategy, b in #strategy, c in #strategy) {
-                    #assert_left_dist
+                    let a: #name = a;
+                    let b: #name = b;
+                    let c: #name = c;
+                    #assert_dist_l
                 }
 
                 #[test]
                 fn right_distributivity(a in #strategy, b in #strategy, c in #strategy) {
-                    #assert_right_dist
+                    let a: #name = a;
+                    let b: #name = b;
+                    let c: #name = c;
+                    #assert_dist_r
                 }
 
-                // Zero annihilation
                 #[test]
-                fn zero_annihilation(a in #strategy) {
-                    #assert_zero_left
-                    #assert_zero_right
+                fn left_annihilation(a in #strategy) {
+                    let a: #name = a;
+                    #assert_annih_l
+                }
+
+                #[test]
+                fn right_annihilation(a in #strategy) {
+                    let a: #name = a;
+                    #assert_annih_r
                 }
             }
         }
@@ -397,45 +576,61 @@ pub fn derive_verify_semiring(input: TokenStream) -> TokenStream {
     output.into()
 }
 
-/// Derive `VerifyRing`: generates proptest for additive inverse (negate).
+/// Derive `VerifyRing`: generates proptest for additive inverse (`a + (-a) == 0`).
 ///
 /// Requires: `T: Ring + Clone + Debug + PartialEq`
 #[proc_macro_derive(VerifyRing, attributes(verify))]
 pub fn derive_verify_ring(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
+    if let Some(err) = check_no_generics(&input) {
+        return err.into();
+    }
     let name = &input.ident;
     let strategy = extract_strategy(&input);
     let epsilon = extract_epsilon(&input);
     let mod_name = format_ident!("verify_ring_{}", name.to_string().to_lowercase());
+    let prelude = support_prelude(true);
 
-    let assert_left = make_assert(
+    let assert_neg_l = make_assert(
         &epsilon,
-        quote! { a.clone().negate().add(a.clone()) },
-        quote! { <#name as Semiring>::zero() },
+        quote! {
+            <#name as __karpal_algebra::Semiring>::add(
+                <#name as __karpal_algebra::Ring>::negate(<#name as ::core::clone::Clone>::clone(&a)),
+                a,
+            )
+        },
+        quote! { <#name as __karpal_algebra::Semiring>::zero() },
     );
 
-    let assert_right = make_assert(
+    let assert_neg_r = make_assert(
         &epsilon,
-        quote! { a.clone().add(a.clone().negate()) },
-        quote! { <#name as Semiring>::zero() },
+        quote! {
+            <#name as __karpal_algebra::Semiring>::add(
+                <#name as ::core::clone::Clone>::clone(&a),
+                <#name as __karpal_algebra::Ring>::negate(a),
+            )
+        },
+        quote! { <#name as __karpal_algebra::Semiring>::zero() },
     );
 
     let output = quote! {
         #[cfg(test)]
         mod #mod_name {
             use super::*;
-            use karpal_algebra::{Semiring, Ring};
+            #prelude
             use proptest::prelude::*;
 
             proptest! {
                 #[test]
-                fn left_additive_inverse(a in #strategy) {
-                    #assert_left
+                fn left_negate(a in #strategy) {
+                    let a: #name = a;
+                    #assert_neg_l
                 }
 
                 #[test]
-                fn right_additive_inverse(a in #strategy) {
-                    #assert_right
+                fn right_negate(a in #strategy) {
+                    let a: #name = a;
+                    #assert_neg_r
                 }
             }
         }
@@ -443,74 +638,125 @@ pub fn derive_verify_ring(input: TokenStream) -> TokenStream {
     output.into()
 }
 
-/// Derive `VerifyLattice`: generates proptests for associativity, commutativity,
-/// idempotency, and absorption of `meet`/`join`.
+/// Derive `VerifyLattice`: generates proptests for lattice laws
+/// (commutativity, associativity, idempotence, absorption for meet/join).
 ///
 /// Requires: `T: Lattice + Clone + Debug + PartialEq`
 #[proc_macro_derive(VerifyLattice, attributes(verify))]
 pub fn derive_verify_lattice(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
+    if let Some(err) = check_no_generics(&input) {
+        return err.into();
+    }
     let name = &input.ident;
     let strategy = extract_strategy(&input);
     let mod_name = format_ident!("verify_lattice_{}", name.to_string().to_lowercase());
+    let prelude = support_prelude(true);
 
-    // Lattice laws don't use epsilon — meet/join should be exact
     let output = quote! {
         #[cfg(test)]
         mod #mod_name {
             use super::*;
-            use karpal_algebra::Lattice;
+            #prelude
             use proptest::prelude::*;
 
             proptest! {
-                // Associativity
                 #[test]
-                fn join_associativity(a in #strategy, b in #strategy, c in #strategy) {
+                fn meet_commutativity(a in #strategy, b in #strategy) {
+                    let a: #name = a;
+                    let b: #name = b;
                     prop_assert_eq!(
-                        a.clone().join(b.clone()).join(c.clone()),
-                        a.join(b.join(c))
+                        <#name as __karpal_algebra::Lattice>::meet(<#name as ::core::clone::Clone>::clone(&a), <#name as ::core::clone::Clone>::clone(&b)),
+                        <#name as __karpal_algebra::Lattice>::meet(b, a),
+                    );
+                }
+
+                #[test]
+                fn join_commutativity(a in #strategy, b in #strategy) {
+                    let a: #name = a;
+                    let b: #name = b;
+                    prop_assert_eq!(
+                        <#name as __karpal_algebra::Lattice>::join(<#name as ::core::clone::Clone>::clone(&a), <#name as ::core::clone::Clone>::clone(&b)),
+                        <#name as __karpal_algebra::Lattice>::join(b, a),
                     );
                 }
 
                 #[test]
                 fn meet_associativity(a in #strategy, b in #strategy, c in #strategy) {
+                    let a: #name = a;
+                    let b: #name = b;
+                    let c: #name = c;
                     prop_assert_eq!(
-                        a.clone().meet(b.clone()).meet(c.clone()),
-                        a.meet(b.meet(c))
+                        <#name as __karpal_algebra::Lattice>::meet(
+                            <#name as __karpal_algebra::Lattice>::meet(<#name as ::core::clone::Clone>::clone(&a), <#name as ::core::clone::Clone>::clone(&b)),
+                            <#name as ::core::clone::Clone>::clone(&c),
+                        ),
+                        <#name as __karpal_algebra::Lattice>::meet(
+                            a,
+                            <#name as __karpal_algebra::Lattice>::meet(b, c),
+                        ),
                     );
                 }
 
-                // Commutativity
                 #[test]
-                fn join_commutativity(a in #strategy, b in #strategy) {
-                    prop_assert_eq!(a.clone().join(b.clone()), b.join(a));
+                fn join_associativity(a in #strategy, b in #strategy, c in #strategy) {
+                    let a: #name = a;
+                    let b: #name = b;
+                    let c: #name = c;
+                    prop_assert_eq!(
+                        <#name as __karpal_algebra::Lattice>::join(
+                            <#name as __karpal_algebra::Lattice>::join(<#name as ::core::clone::Clone>::clone(&a), <#name as ::core::clone::Clone>::clone(&b)),
+                            <#name as ::core::clone::Clone>::clone(&c),
+                        ),
+                        <#name as __karpal_algebra::Lattice>::join(
+                            a,
+                            <#name as __karpal_algebra::Lattice>::join(b, c),
+                        ),
+                    );
                 }
 
                 #[test]
-                fn meet_commutativity(a in #strategy, b in #strategy) {
-                    prop_assert_eq!(a.clone().meet(b.clone()), b.meet(a));
-                }
-
-                // Idempotency
-                #[test]
-                fn join_idempotency(a in #strategy) {
-                    prop_assert_eq!(a.clone().join(a.clone()), a);
+                fn meet_idempotence(a in #strategy) {
+                    let a: #name = a;
+                    prop_assert_eq!(
+                        <#name as __karpal_algebra::Lattice>::meet(<#name as ::core::clone::Clone>::clone(&a), <#name as ::core::clone::Clone>::clone(&a)),
+                        a,
+                    );
                 }
 
                 #[test]
-                fn meet_idempotency(a in #strategy) {
-                    prop_assert_eq!(a.clone().meet(a.clone()), a);
-                }
-
-                // Absorption
-                #[test]
-                fn absorption_join_meet(a in #strategy, b in #strategy) {
-                    prop_assert_eq!(a.clone().join(a.clone().meet(b)), a);
+                fn join_idempotence(a in #strategy) {
+                    let a: #name = a;
+                    prop_assert_eq!(
+                        <#name as __karpal_algebra::Lattice>::join(<#name as ::core::clone::Clone>::clone(&a), <#name as ::core::clone::Clone>::clone(&a)),
+                        a,
+                    );
                 }
 
                 #[test]
                 fn absorption_meet_join(a in #strategy, b in #strategy) {
-                    prop_assert_eq!(a.clone().meet(a.clone().join(b)), a);
+                    let a: #name = a;
+                    let b: #name = b;
+                    prop_assert_eq!(
+                        <#name as __karpal_algebra::Lattice>::meet(
+                            <#name as ::core::clone::Clone>::clone(&a),
+                            <#name as __karpal_algebra::Lattice>::join(<#name as ::core::clone::Clone>::clone(&a), b),
+                        ),
+                        a,
+                    );
+                }
+
+                #[test]
+                fn absorption_join_meet(a in #strategy, b in #strategy) {
+                    let a: #name = a;
+                    let b: #name = b;
+                    prop_assert_eq!(
+                        <#name as __karpal_algebra::Lattice>::join(
+                            <#name as ::core::clone::Clone>::clone(&a),
+                            <#name as __karpal_algebra::Lattice>::meet(<#name as ::core::clone::Clone>::clone(&a), b),
+                        ),
+                        a,
+                    );
                 }
             }
         }

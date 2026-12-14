@@ -12,8 +12,14 @@ pub trait Property {
     const NAME: &'static str;
 }
 
-/// Property P implies property Q: if P holds, then Q also holds.
-pub trait Implies<Q> {}
+/// Property `P` implies property `Q`: if `P` holds, then `Q` also holds.
+///
+/// # Safety
+///
+/// Implementing `Implies<Q>` for `P` asserts that every type satisfying `P`
+/// mathematically satisfies `Q`. Unsound implementations allow forging
+/// `Proven<Q, T>` witnesses via `Proven::derive`.
+pub unsafe trait Implies<Q> {}
 
 // ---------------------------------------------------------------------------
 // Semigroup / Monoid properties
@@ -44,9 +50,9 @@ impl Property for IsMonoid {
 }
 
 // IsMonoid implies each constituent property
-impl Implies<IsAssociative> for IsMonoid {}
-impl Implies<HasLeftIdentity> for IsMonoid {}
-impl Implies<HasRightIdentity> for IsMonoid {}
+unsafe impl Implies<IsAssociative> for IsMonoid {}
+unsafe impl Implies<HasLeftIdentity> for IsMonoid {}
+unsafe impl Implies<HasRightIdentity> for IsMonoid {}
 
 // ---------------------------------------------------------------------------
 // Group properties
@@ -70,12 +76,12 @@ impl Property for IsGroup {
     const NAME: &'static str = "group";
 }
 
-impl Implies<IsMonoid> for IsGroup {}
-impl Implies<IsAssociative> for IsGroup {}
-impl Implies<HasLeftIdentity> for IsGroup {}
-impl Implies<HasRightIdentity> for IsGroup {}
-impl Implies<HasLeftInverse> for IsGroup {}
-impl Implies<HasRightInverse> for IsGroup {}
+unsafe impl Implies<IsMonoid> for IsGroup {}
+unsafe impl Implies<IsAssociative> for IsGroup {}
+unsafe impl Implies<HasLeftIdentity> for IsGroup {}
+unsafe impl Implies<HasRightIdentity> for IsGroup {}
+unsafe impl Implies<HasLeftInverse> for IsGroup {}
+unsafe impl Implies<HasRightInverse> for IsGroup {}
 
 // ---------------------------------------------------------------------------
 // Commutativity
@@ -93,14 +99,14 @@ impl Property for IsAbelianGroup {
     const NAME: &'static str = "abelian group";
 }
 
-impl Implies<IsGroup> for IsAbelianGroup {}
-impl Implies<IsMonoid> for IsAbelianGroup {}
-impl Implies<IsAssociative> for IsAbelianGroup {}
-impl Implies<IsCommutative> for IsAbelianGroup {}
-impl Implies<HasLeftInverse> for IsAbelianGroup {}
-impl Implies<HasRightInverse> for IsAbelianGroup {}
-impl Implies<HasLeftIdentity> for IsAbelianGroup {}
-impl Implies<HasRightIdentity> for IsAbelianGroup {}
+unsafe impl Implies<IsGroup> for IsAbelianGroup {}
+unsafe impl Implies<IsMonoid> for IsAbelianGroup {}
+unsafe impl Implies<IsAssociative> for IsAbelianGroup {}
+unsafe impl Implies<IsCommutative> for IsAbelianGroup {}
+unsafe impl Implies<HasLeftInverse> for IsAbelianGroup {}
+unsafe impl Implies<HasRightInverse> for IsAbelianGroup {}
+unsafe impl Implies<HasLeftIdentity> for IsAbelianGroup {}
+unsafe impl Implies<HasRightIdentity> for IsAbelianGroup {}
 
 // ---------------------------------------------------------------------------
 // Semiring / Ring / Field properties
@@ -130,9 +136,9 @@ impl Property for IsSemiring {
     const NAME: &'static str = "semiring";
 }
 
-impl Implies<AdditivelyCommutative> for IsSemiring {}
-impl Implies<IsDistributive> for IsSemiring {}
-impl Implies<ZeroAnnihilates> for IsSemiring {}
+unsafe impl Implies<AdditivelyCommutative> for IsSemiring {}
+unsafe impl Implies<IsDistributive> for IsSemiring {}
+unsafe impl Implies<ZeroAnnihilates> for IsSemiring {}
 
 /// The type forms a ring: semiring with additive inverses.
 pub struct IsRing;
@@ -140,9 +146,9 @@ impl Property for IsRing {
     const NAME: &'static str = "ring";
 }
 
-impl Implies<IsSemiring> for IsRing {}
-impl Implies<AdditivelyCommutative> for IsRing {}
-impl Implies<IsDistributive> for IsRing {}
+unsafe impl Implies<IsSemiring> for IsRing {}
+unsafe impl Implies<AdditivelyCommutative> for IsRing {}
+unsafe impl Implies<IsDistributive> for IsRing {}
 
 /// The type forms a field: ring with multiplicative inverses (for nonzero).
 pub struct IsField;
@@ -150,8 +156,8 @@ impl Property for IsField {
     const NAME: &'static str = "field";
 }
 
-impl Implies<IsRing> for IsField {}
-impl Implies<IsSemiring> for IsField {}
+unsafe impl Implies<IsRing> for IsField {}
+unsafe impl Implies<IsSemiring> for IsField {}
 
 // ---------------------------------------------------------------------------
 // Lattice properties
@@ -175,10 +181,10 @@ impl Property for IsLattice {
     const NAME: &'static str = "lattice";
 }
 
-impl Implies<IsIdempotent> for IsLattice {}
-impl Implies<IsAbsorptive> for IsLattice {}
-impl Implies<IsCommutative> for IsLattice {}
-impl Implies<IsAssociative> for IsLattice {}
+unsafe impl Implies<IsIdempotent> for IsLattice {}
+unsafe impl Implies<IsAbsorptive> for IsLattice {}
+unsafe impl Implies<IsCommutative> for IsLattice {}
+unsafe impl Implies<IsAssociative> for IsLattice {}
 
 /// The type forms a bounded lattice: lattice with top and bottom.
 pub struct IsBoundedLattice;
@@ -186,9 +192,9 @@ impl Property for IsBoundedLattice {
     const NAME: &'static str = "bounded lattice";
 }
 
-impl Implies<IsLattice> for IsBoundedLattice {}
-impl Implies<IsIdempotent> for IsBoundedLattice {}
-impl Implies<IsAbsorptive> for IsBoundedLattice {}
+unsafe impl Implies<IsLattice> for IsBoundedLattice {}
+unsafe impl Implies<IsIdempotent> for IsBoundedLattice {}
+unsafe impl Implies<IsAbsorptive> for IsBoundedLattice {}
 
 // ---------------------------------------------------------------------------
 // Functor / Monad properties
@@ -212,8 +218,8 @@ impl Property for IsLawfulFunctor {
     const NAME: &'static str = "lawful functor";
 }
 
-impl Implies<FunctorIdentity> for IsLawfulFunctor {}
-impl Implies<FunctorComposition> for IsLawfulFunctor {}
+unsafe impl Implies<FunctorIdentity> for IsLawfulFunctor {}
+unsafe impl Implies<FunctorComposition> for IsLawfulFunctor {}
 
 /// `pure(a) >>= f == f(a)`.
 pub struct MonadLeftIdentity;
@@ -239,10 +245,10 @@ impl Property for IsLawfulMonad {
     const NAME: &'static str = "lawful monad";
 }
 
-impl Implies<IsLawfulFunctor> for IsLawfulMonad {}
-impl Implies<MonadLeftIdentity> for IsLawfulMonad {}
-impl Implies<MonadRightIdentity> for IsLawfulMonad {}
-impl Implies<MonadAssociativity> for IsLawfulMonad {}
+unsafe impl Implies<IsLawfulFunctor> for IsLawfulMonad {}
+unsafe impl Implies<MonadLeftIdentity> for IsLawfulMonad {}
+unsafe impl Implies<MonadRightIdentity> for IsLawfulMonad {}
+unsafe impl Implies<MonadAssociativity> for IsLawfulMonad {}
 
 // ---------------------------------------------------------------------------
 // Compound property: conjunction of two properties
@@ -262,7 +268,7 @@ impl<P: Property, Q: Property> Property for And<P, Q> {
 }
 
 // Only the first component as a blanket — second would conflict when P=Q.
-impl<P, Q> Implies<P> for And<P, Q> {}
+unsafe impl<P, Q> Implies<P> for And<P, Q> {}
 
 #[cfg(test)]
 mod tests {

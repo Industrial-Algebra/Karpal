@@ -12,10 +12,10 @@
 | `Tensor`   | `Arrow`     | `tensor(left, right)`、結合子、左右の単位子 |
 | `Braiding` | `Tensor`    | `braid<A,B>()` — テンソル因子の入れ替え                  |
 | `Symmetry` | `Braiding`  | `braid ∘ braid = id`                                  |
-| `Trace`    | `Tensor`    | `trace(morphism)` — フィードバックワイヤーを閉じる             |
+| `Trace`    | `Tensor`    | `trace(morphism)` — `D::default()` をシードとするフィードバックワイヤーの 1 パス |
 
 ``` rust
-use karpal_arrow::FnA;
+use karpal_arrow::{Arrow, FnA};
 use karpal_diagram::{Braiding, Tensor, Trace};
 
 // テンソル積
@@ -26,13 +26,22 @@ let parallel = FnA::tensor(
 assert_eq!(parallel((3, 4)), (6, 5));
 
 // 組み紐 (Braiding)
-let swap = FnA::braid::();
+let swap = FnA::braid::<i32, bool>();
 assert_eq!(swap((7, true)), (true, 7));
 
-// トレース (フィードバックを閉じる)
-let traced = FnA::trace::(FnA::arr(|(a, d)| (a + d, d)));
+// トレース: `i32::default()` をフィードバックのシードとする 1 パス
+let traced = FnA::trace(FnA::arr(|(a, d): (i32, i32)| (a + d, d)));
 assert_eq!(traced(7), 7);
 ```
+
+`FnA` の `Trace` は**シード付きの単一パス**であり、一般的な圏論的トレースでは
+ありません。射は `D::default()` をフィードバック値として一度だけ実行され、
+不動点まで反復されることはありません。この例が成り立つのは `7 + 0` が `7`
+だからです。`FnA` はヤンキング公理を満たさず（`FnA::trace(FnA::arr(|(a, d): (i32,
+i32)| (d, a)))` は `7` を `0` に写します）、この例がそれを検証するわけでは
+ありません。後述の抽象的な図式推論は別の、検査済みの事柄です。`prove_yanking`
+が検証するコンパクト閉圏のカップ／キャップによるヤンキングは文字列図に関わる
+ものであり、この操作に関わるものではありません。
 
 
 ## ストリング図式 DSL
@@ -77,6 +86,8 @@ println!("{}", circuit.render_svg());
 | `YankCupCap`                 | (cup ⊗ id) ; (id ⊗ cap) → id            |
 
 ``` rust
+use karpal_diagram::{Diagram, NormalizationRule};
+
 let yanked = Diagram::cup(1)
     .parallel(Diagram::identity(1))
     .then(Diagram::identity(1).parallel(Diagram::cap(1)));
@@ -102,11 +113,11 @@ assert!(a.equivalent_to(&Diagram::identity(3)));
 | `HexagonIdentity`  | braid ; α⁻¹ ; braid ; α⁻¹ = α ; braid |
 
 ``` rust
-use karpal_diagram::coherence::verify_hexagon;
+use karpal_diagram::coherence::{HexagonIdentity, verify_hexagon};
 use karpal_proof::rewrite::Rewrite;
 
-let _proof: Rewrite<((i32, u8), bool), ((u8, bool), i32), _> =
-    verify_hexagon::();
+let _proof: Rewrite<((i32, u8), bool), ((u8, bool), i32), HexagonIdentity> =
+    verify_hexagon();
 ```
 
 
@@ -115,16 +126,20 @@ let _proof: Rewrite<((i32, u8), bool), ((u8, bool), i32), _> =
 実行時の図式正規化は `ByNormalization` と `ByYanking` を介して型レベルの証明に接続します:
 
 ``` rust
-use karpal_diagram::coherence::{equivalent_proved, prove_yanking, ByYanking};
-use karpal_proof::rewrite::Rewrite;
+use karpal_diagram::coherence::{ByNormalization, ByYanking, equivalent_proved, prove_yanking};
+use karpal_diagram::Diagram;
 
 // 正規化で同値性を証明
 let a = Diagram::swap(1, 2).then(Diagram::swap(2, 1));
-let witness: Rewrite<_, _, _> =
+let witness: ByNormalization<(), ()> =
     equivalent_proved::<(), ()>(&a, &Diagram::identity(3)).unwrap();
+// 証拠は両図式が簡約された正規形
+let _: &Diagram = witness.evidence();
 
 // ヤンキングを証明
-let yank_proof: Rewrite<_, _, ByYanking> = prove_yanking::<(), ()>(2);
+let yank_proof: ByYanking<(), ()> = prove_yanking::<(), ()>(2);
+// 証拠は検査されたヤンキング方程式のアリティ
+let _: usize = yank_proof.evidence();
 ```
 
 

@@ -1,6 +1,8 @@
 // Copyright (C) 2026 Industrial Algebra
 // SPDX-License-Identifier: Apache-2.0
 
+#![cfg(feature = "derive")]
+
 //! Integration tests for karpal-proof-derive macros.
 
 use karpal_core::{Monoid, Semigroup};
@@ -143,5 +145,31 @@ impl karpal_algebra::Semiring for WrapRingN {
 impl karpal_algebra::Ring for WrapRingN {
     fn negate(self) -> Self {
         WrapRingN(self.0.wrapping_neg())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Round 2 R2-3: the epsilon path must work for lawful Clone-but-not-Copy
+// carriers. `(__left - __right)` consumed the operands before the diagnostic
+// borrowed them (E0382); the generated code now subtracts `Clone::clone`s.
+// ---------------------------------------------------------------------------
+
+const WOBBLING: f64 = 1e-10;
+
+/// A non-`Copy` newtype over `f64` with an approximate `Semigroup`.
+#[derive(Clone, Debug, PartialEq, VerifySemigroup)]
+#[verify(strategy = "(0f64..10.0).prop_map(Wobbly)", epsilon = "WOBBLING")]
+struct Wobbly(f64);
+
+impl Semigroup for Wobbly {
+    fn combine(self, other: Self) -> Self {
+        Wobbly(self.0 + other.0)
+    }
+}
+
+impl core::ops::Sub for Wobbly {
+    type Output = f64;
+    fn sub(self, other: Self) -> f64 {
+        self.0 - other.0
     }
 }
