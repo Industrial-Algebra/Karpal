@@ -28,6 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed (0.10 audit)
 
+- **`karpal-verify` — trust boundary and proof bridge hardened (U9).** `Certified<B, P, T>` is invariant in both `B` and `P` (`PhantomData<fn(B) -> B>`, `PhantomData<fn(P) -> P>`), so a certificate's property index cannot be widened by safe coercion; the unsafe import contract on `assume`/`into_proven` states the `Proven::axiom` conditions (canonical statement of `P` for `T`, every assumption holding, and `P` holding type-wide); `Certificate::matches_obligation` and `Certified::assume_checked` check statement correspondence at the digest level (returning `TrustError`, re-exported from the crate root); and `ProofBridge::certificate` takes no backend type parameter and mints only `ProofTestCertificate` provenance — test evidence can no longer mint SMT, Lean or Kani certificates through the bridge.
 - **`karpal-verify` — left_inverse/right_inverse: argument order `(op, inverse, identity)` restored; the interim `(op, identity, inverse)` at 0.10.0-alpha never shipped.**
 
 ## [0.9.1] — 2026-09-13

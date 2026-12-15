@@ -123,5 +123,5 @@ pub use smt::{SmtLib2, export_obligation as export_smt_obligation};
 #[cfg(any(feature = "std", feature = "alloc"))]
 pub use trust::{
     Certificate, Certified, ExternalTrust, KaniCertificate, LeanCertificate, ProofTestCertificate,
-    SmtCertificate, VerificationBackend,
+    SmtCertificate, TrustError, VerificationBackend,
 };

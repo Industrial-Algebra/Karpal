@@ -10,8 +10,7 @@
 
 use karpal_verify::{
     CommandKind, ExecutionResult, ExecutionStatus, InvocationPlan, Obligation, ObligationBundle,
-    ObligationReport, Origin, ProofBridge, ProofEvidence, ProofTestCertificate, Term,
-    VerificationReport,
+    ObligationReport, Origin, ProofBridge, ProofEvidence, Term, VerificationReport,
 };
 
 /// Create an obligation bundle for the core Schubert calculus properties.
@@ -66,8 +65,7 @@ pub fn verify_schubert() -> VerificationReport {
         .iter()
         .enumerate()
         .map(|(index, obligation)| {
-            let cert =
-                ProofBridge::certificate::<ProofTestCertificate>(obligation, evidence.clone());
+            let cert = ProofBridge::certificate(obligation, evidence.clone());
             ObligationReport {
                 obligation_id: index,
                 obligation: obligation.clone(),

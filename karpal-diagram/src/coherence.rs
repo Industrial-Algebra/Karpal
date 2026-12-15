@@ -229,7 +229,7 @@ impl karpal_verify::VerificationBackend for CoherenceCertificate {
 /// identities, using the `karpal-proof` test evidence bridge.
 #[cfg(any(feature = "std", feature = "alloc"))]
 pub fn coherence_certificates() -> alloc::vec::Vec<karpal_verify::Certificate> {
-    use karpal_verify::{Obligation, Origin, ProofBridge, ProofEvidence, Term, VerificationTier};
+    use karpal_verify::{Certificate, Obligation, Origin, ProofEvidence, Term, VerificationTier};
 
     let pentagon = Obligation {
         name: "pentagon_coherence".into(),
@@ -265,9 +265,12 @@ pub fn coherence_certificates() -> alloc::vec::Vec<karpal_verify::Certificate> {
         .with_notes("runtime coherence verification via crate test suite");
 
     alloc::vec![
-        ProofBridge::certificate::<CoherenceCertificate>(&pentagon, evidence.clone()),
-        ProofBridge::certificate::<CoherenceCertificate>(&triangle, evidence.clone()),
-        ProofBridge::certificate::<CoherenceCertificate>(&hexagon, evidence),
+        Certificate::from_obligation::<CoherenceCertificate>(&pentagon, evidence.witness_ref())
+            .with_notes(evidence.certificate_notes()),
+        Certificate::from_obligation::<CoherenceCertificate>(&triangle, evidence.witness_ref())
+            .with_notes(evidence.certificate_notes()),
+        Certificate::from_obligation::<CoherenceCertificate>(&hexagon, evidence.witness_ref())
+            .with_notes(evidence.certificate_notes()),
     ]
 }
 
