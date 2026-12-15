@@ -286,14 +286,6 @@ pub struct LocalProcessRunner {
     per_process: Duration,
 }
 
-/// The default runner value (600 s per-process deadline), kept for existing
-/// callers that use `LocalProcessRunner` as a value.
-#[cfg(feature = "std")]
-#[allow(non_upper_case_globals)]
-pub const LocalProcessRunner: LocalProcessRunner = LocalProcessRunner {
-    per_process: Duration::from_secs(600),
-};
-
 #[cfg(feature = "std")]
 impl LocalProcessRunner {
     pub fn new() -> Self {

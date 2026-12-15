@@ -10,7 +10,7 @@ mod sh;
 use karpal_verify::LocalProcessRunner;
 use karpal_verify::{
     CommandKind, ExecutionResult, ExecutionStatus, InvocationPlan, LeanDiagnostic, LeanOutput,
-    SmtVerdict, VerifierRunner, parse_smt_output,
+    SmtVerdict, VerifierRunner, parse_lean_output, parse_smt_output,
 };
 
 #[cfg(unix)]
@@ -218,4 +218,48 @@ fn run_script(kind: CommandKind, script: &str) -> ExecutionResult {
     let tool = sh::sh_tool(script);
     let plan = sh::plan_on(kind, &tool);
     LocalProcessRunner::new().run(&plan)
+}
+
+#[test]
+fn a_status_the_policy_rejects_is_untrusted_even_with_a_clean_transcript() {
+    // Each transcript below is what a trusted run of its kind looks like;
+    // only the stored status is wrong. The policy check alone refuses them.
+    let smt = ExecutionResult {
+        plan: sample_plan(CommandKind::Smt),
+        status: ExecutionStatus::Unknown,
+        stdout: "unsat".into(),
+        stderr: String::new(),
+        exit_code: Some(0),
+        backend_version: None,
+        smt_output: Some(parse_smt_output("unsat", "")),
+        lean_output: None,
+        artifact_digest_at_execution: None,
+    };
+    assert!(!smt.is_trusted_success());
+
+    let lean = ExecutionResult {
+        plan: sample_plan(CommandKind::Lean),
+        status: ExecutionStatus::Failure,
+        stdout: String::new(),
+        stderr: String::new(),
+        exit_code: Some(0),
+        backend_version: None,
+        smt_output: None,
+        lean_output: Some(parse_lean_output("", "")),
+        artifact_digest_at_execution: None,
+    };
+    assert!(!lean.is_trusted_success());
+
+    let kani = ExecutionResult {
+        plan: sample_plan(CommandKind::Kani),
+        status: ExecutionStatus::Unknown,
+        stdout: "VERIFICATION:- SUCCESSFUL\n".into(),
+        stderr: String::new(),
+        exit_code: Some(0),
+        backend_version: None,
+        smt_output: None,
+        lean_output: None,
+        artifact_digest_at_execution: None,
+    };
+    assert!(!kani.is_trusted_success());
 }

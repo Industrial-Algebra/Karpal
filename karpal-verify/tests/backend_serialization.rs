@@ -126,7 +126,30 @@ fn failed_and_unrun_backends_serialize_differently() {
     let failed_obligation_markdown = failed.obligations[0].to_markdown();
     let unrun_obligation_markdown = unrun.obligations[0].to_markdown();
     assert_ne!(failed_obligation_markdown, unrun_obligation_markdown);
-    assert_ne!(failed.to_markdown(), unrun.to_markdown());
+    // The report-level markdown renders the Lean backend line through the
+    // same renderer; a batch without the Lean plan is the `unrun` witness.
+    let mut without_lean = ArtifactBatch {
+        root: artifacts.root.clone(),
+        records: artifacts.records.clone(),
+        plans: artifacts.plans.clone(),
+        lean_export: artifacts.lean_export.clone(),
+        lean_project: artifacts.lean_project.clone(),
+        lean_manifest: artifacts.lean_manifest.clone(),
+    };
+    without_lean
+        .plans
+        .retain(|plan| plan.kind != CommandKind::Lean);
+    let unrun_lean_markdown =
+        execute_report(&bundle, &without_lean, &KaniFailureStub).to_markdown();
+    assert!(
+        unrun_lean_markdown.contains("Lean backend: unrun"),
+        "unexpected markdown: {unrun_lean_markdown}"
+    );
+    assert!(
+        failed.to_markdown().contains("Lean backend: success"),
+        "unexpected markdown: {}",
+        failed.to_markdown()
+    );
 }
 
 #[cfg(feature = "amari")]

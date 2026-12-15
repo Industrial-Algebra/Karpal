@@ -31,7 +31,7 @@ fn run_script(kind: CommandKind, script: &str) -> ExecutionResult {
     let tool = sh::sh_tool(script);
     let plan =
         sh::plan_on(kind, &tool).with_statement_digest(obligation_digest(&test_obligation()));
-    LocalProcessRunner.run(&plan)
+    LocalProcessRunner::new().run(&plan)
 }
 
 #[test]
