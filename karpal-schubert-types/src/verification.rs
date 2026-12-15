@@ -82,6 +82,11 @@ pub fn verify_schubert() -> VerificationReport {
                         working_directory: None,
                         input_files: Vec::new(),
                         obligation_id: Some(index),
+                        // Unbound on purpose: this result is synthetic, so it
+                        // carries no artifact and no statement digest, and
+                        // `is_trusted_success` is false for it.
+                        artifact_digest: None,
+                        statement_digest: None,
                     },
                     status: ExecutionStatus::Success,
                     stdout: String::new(),
@@ -90,6 +95,7 @@ pub fn verify_schubert() -> VerificationReport {
                     backend_version: None,
                     smt_output: None,
                     lean_output: None,
+                    artifact_digest_at_execution: None,
                 }),
                 certificate: Some(cert),
                 kani_result: None,

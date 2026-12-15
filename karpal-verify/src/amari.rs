@@ -269,12 +269,6 @@ impl ThreeTierVerificationReport {
     }
 
     pub fn to_json(&self) -> String {
-        fn esc(s: &str) -> String {
-            s.replace('\\', "\\\\")
-                .replace('"', "\\\"")
-                .replace('\n', "\\n")
-        }
-
         let obligations = self
             .obligations
             .iter()
@@ -295,8 +289,8 @@ impl ThreeTierVerificationReport {
                     .unwrap_or_else(|| "null".into());
                 format!(
                     "{{\"name\":\"{}\",\"summary\":\"{}\",\"declared_tier\":\"{:?}\",\"evidence_tier\":\"{:?}\",\"external_success\":{},\"statistical\":{}}}",
-                    esc(&obligation.obligation_name),
-                    esc(&obligation.summary),
+                    crate::json::escape_string(&obligation.obligation_name),
+                    crate::json::escape_string(&obligation.summary),
                     obligation.declared_tier,
                     obligation.evidence_tier,
                     obligation
@@ -311,7 +305,7 @@ impl ThreeTierVerificationReport {
 
         format!(
             "{{\"bundle_name\":\"{}\",\"impossible_count\":{},\"rare_count\":{},\"emergent_count\":{},\"external_count\":{},\"verified_count\":{},\"obligations\":[{}]}}",
-            esc(&self.bundle_name),
+            crate::json::escape_string(&self.bundle_name),
             self.impossible_count(),
             self.rare_count(),
             self.emergent_count(),
@@ -588,6 +582,8 @@ mod tests {
                         working_directory: None,
                         input_files: vec!["externally_proved.smt2".into()],
                         obligation_id: Some(2),
+                        statement_digest: None,
+                        artifact_digest: None,
                     },
                     status: ExecutionStatus::Unsat,
                     stdout: "unsat".into(),
@@ -604,6 +600,7 @@ mod tests {
                         reason_unknown: None,
                     }),
                     lean_output: None,
+                    artifact_digest_at_execution: None,
                 }),
                 certificate: None,
                 kani_result: None,

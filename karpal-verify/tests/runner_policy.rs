@@ -11,18 +11,27 @@ use std::{path::Path, sync::Mutex};
 use karpal_verify::{
     CommandKind, DryRunner, ExecutionResult, ExecutionStatus, LeanOutput, LocalProcessRunner,
     Obligation, ObligationReport, Origin, SmtOutput, SmtVerdict, Sort, VerificationReport,
-    VerifierRunner,
+    VerifierRunner, hash::sha256_hex,
 };
 
 static SPAWN_LOCK: Mutex<()> = Mutex::new(());
+
+fn test_obligation() -> Obligation {
+    Obligation::associativity("law", Origin::new("crate", "item"), Sort::Int, "op")
+}
+
+fn obligation_digest(obligation: &Obligation) -> String {
+    sha256_hex(obligation.canonical().as_bytes())
+}
 
 fn run_script(kind: CommandKind, script: &str) -> ExecutionResult {
     let _guard = SPAWN_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let tool = sh::sh_tool(script);
-    let plan = sh::plan_on(kind, &tool);
-    LocalProcessRunner.run(&plan)
+    let plan =
+        sh::plan_on(kind, &tool).with_statement_digest(obligation_digest(&test_obligation()));
+    LocalProcessRunner::new().run(&plan)
 }
 
 #[test]
@@ -30,7 +39,12 @@ fn unsat_on_a_failing_process_is_failure_without_certificate() {
     let result = run_script(CommandKind::Smt, "printf 'unsat\\n'\nexit 1\n");
     assert_eq!(result.status, ExecutionStatus::Failure);
     assert_eq!(result.exit_code, Some(1));
-    assert!(result.certificate_for_obligation("test").is_none());
+    assert!(
+        result
+            .certificate_for(&test_obligation())
+            .expect("statement is bound")
+            .is_none()
+    );
 }
 
 #[test]
@@ -109,18 +123,32 @@ fn single_unsat_on_success_is_trusted() {
     let result = run_script(CommandKind::Smt, "printf 'unsat\\n'\nexit 0\n");
     assert_eq!(result.status, ExecutionStatus::Unsat);
     assert!(result.is_trusted_success());
-    assert!(result.certificate_for_obligation("test").is_some());
+    assert!(
+        result
+            .certificate_for(&test_obligation())
+            .expect("statement is bound")
+            .is_some()
+    );
 }
 
 #[test]
 fn sat_and_unknown_are_not_successes_for_an_unsat_policy() {
     let sat = run_script(CommandKind::Smt, "printf 'sat\\n'\nexit 0\n");
     assert_eq!(sat.status, ExecutionStatus::Sat);
-    assert!(sat.certificate_for_obligation("test").is_none());
+    assert!(
+        sat.certificate_for(&test_obligation())
+            .expect("statement is bound")
+            .is_none()
+    );
 
     let unknown = run_script(CommandKind::Smt, "printf 'unknown\\n'\nexit 0\n");
     assert_eq!(unknown.status, ExecutionStatus::Unknown);
-    assert!(unknown.certificate_for_obligation("test").is_none());
+    assert!(
+        unknown
+            .certificate_for(&test_obligation())
+            .expect("statement is bound")
+            .is_none()
+    );
 }
 
 #[test]
@@ -138,7 +166,12 @@ fn lean_sorry_warning_is_failure_without_certificate() {
             .sorry_count,
         1
     );
-    assert!(result.certificate_for_obligation("test").is_none());
+    assert!(
+        result
+            .certificate_for(&test_obligation())
+            .expect("statement is bound")
+            .is_none()
+    );
 }
 
 #[test]
@@ -172,7 +205,7 @@ fn hand_built_result(status: ExecutionStatus, exit_code: Option<i32>) -> Executi
     ExecutionResult {
         plan: sh::plan_on(CommandKind::Smt, Path::new("/nonexistent/solver")),
         status,
-        stdout: String::new(),
+        stdout: "unsat\n".into(),
         stderr: String::new(),
         exit_code,
         backend_version: None,
@@ -184,6 +217,7 @@ fn hand_built_result(status: ExecutionStatus, exit_code: Option<i32>) -> Executi
             reason_unknown: None,
         }),
         lean_output: None,
+        artifact_digest_at_execution: None,
     }
 }
 
@@ -240,8 +274,11 @@ fn a_failed_process_with_a_success_status_never_counts_as_success() {
 /// printed, and trusted once none was.
 #[test]
 fn lean_sorry_count_gates_trust_even_with_a_success_status() {
+    let obligation = test_obligation();
     let mut result = hand_built_result(ExecutionStatus::Success, Some(0));
-    result.plan = sh::plan_on(CommandKind::Lean, Path::new("/nonexistent/lean"));
+    result.plan = sh::plan_on(CommandKind::Lean, Path::new("/nonexistent/lean"))
+        .with_statement_digest(obligation_digest(&obligation));
+    result.stdout.clear();
     result.smt_output = None;
     result.lean_output = Some(LeanOutput {
         diagnostics: Vec::new(),
@@ -249,7 +286,12 @@ fn lean_sorry_count_gates_trust_even_with_a_success_status() {
         sorry_count: 1,
     });
     assert!(!result.is_trusted_success());
-    assert!(result.certificate_for_obligation("law").is_none());
+    assert!(
+        result
+            .certificate_for(&obligation)
+            .expect("statement is bound")
+            .is_none()
+    );
 
     result
         .lean_output
@@ -257,7 +299,12 @@ fn lean_sorry_count_gates_trust_even_with_a_success_status() {
         .expect("lean output")
         .sorry_count = 0;
     assert!(result.is_trusted_success());
-    assert!(result.certificate_for_obligation("law").is_some());
+    assert!(
+        result
+            .certificate_for(&obligation)
+            .expect("statement is bound")
+            .is_some()
+    );
 
     result.lean_output = None;
     assert!(

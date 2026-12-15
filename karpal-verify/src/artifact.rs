@@ -3,7 +3,8 @@
 
 use crate::{
     InvocationPlan, KaniConfig, LeanConfig, LeanExport, LeanProject, ObligationBundle, SmtConfig,
-    export_kani_bundle, export_lean_bundle_structured, export_smt_bundle,
+    export_kani_bundle, export_lean_bundle_structured, export_smt_bundle, hash::sha256_hex,
+    trust::obligation_digest,
 };
 
 #[cfg(not(feature = "std"))]
@@ -15,6 +16,33 @@ use std::{
     string::String,
     vec::Vec,
 };
+
+/// Errors from creating or writing a verification artifact batch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ArtifactError {
+    /// The artifact root is not valid UTF-8; identity-bearing paths are never
+    /// converted lossily, so two distinct roots cannot collide.
+    NonUtf8Root,
+    /// Filesystem failure while writing artifacts.
+    Io(String),
+}
+
+impl core::fmt::Display for ArtifactError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::NonUtf8Root => write!(f, "artifact root is not valid UTF-8"),
+            Self::Io(message) => write!(f, "artifact I/O error: {message}"),
+        }
+    }
+}
+
+impl std::error::Error for ArtifactError {}
+
+impl From<std::io::Error> for ArtifactError {
+    fn from(error: std::io::Error) -> Self {
+        Self::Io(error.to_string())
+    }
+}
 
 /// Schema version for serialized Lean manifest JSON.
 pub const LEAN_MANIFEST_SCHEMA_VERSION: &str = "1";
@@ -285,7 +313,8 @@ pub fn write_bundle_artifacts(
     lean_module_name: &str,
     smt: &SmtConfig,
     lean: &LeanConfig,
-) -> std::io::Result<ArtifactBatch> {
+) -> Result<ArtifactBatch, ArtifactError> {
+    check_root_utf8(layout)?;
     fs::create_dir_all(&layout.smt_dir)?;
     fs::create_dir_all(&layout.lean_dir)?;
     fs::create_dir_all(&layout.kani_dir)?;
@@ -295,9 +324,18 @@ pub fn write_bundle_artifacts(
     let kani = KaniConfig::default();
 
     for (id, (name, script)) in export_smt_bundle(bundle).into_iter().enumerate() {
-        let path = layout.smt_dir.join(format!("{id:04}-{name}.smt2"));
-        fs::write(&path, script)?;
-        plans.push(InvocationPlan::smt(smt, &path).with_obligation_id(id));
+        let sanitized = sanitize_file_name(&name);
+        let path = layout.smt_dir.join(format!("{id:04}-{sanitized}.smt2"));
+        let artifact_digest = sha256_hex(script.as_bytes());
+        fs::write(&path, &script)?;
+        let plan = InvocationPlan::smt(smt, &path)
+            .with_obligation_id(id)
+            .with_artifact_digest(artifact_digest);
+        let plan = match bundle.obligations().get(id) {
+            Some(obligation) => plan.with_statement_digest(obligation_digest(obligation)),
+            None => plan,
+        };
+        plans.push(plan);
         records.push(ArtifactRecord {
             id: Some(id),
             name,
@@ -307,12 +345,18 @@ pub fn write_bundle_artifacts(
     }
 
     for (id, harness) in export_kani_bundle(bundle).into_iter().enumerate() {
-        let path = layout
-            .kani_dir
-            .join(format!("{id:04}-{}.rs", harness.harness_name));
-        fs::write(&path, harness.source)?;
-        plans
-            .push(InvocationPlan::kani(&kani, &path, &harness.harness_name).with_obligation_id(id));
+        let sanitized = sanitize_file_name(&harness.harness_name);
+        let path = layout.kani_dir.join(format!("{id:04}-{sanitized}.rs"));
+        let artifact_digest = sha256_hex(harness.source.as_bytes());
+        fs::write(&path, &harness.source)?;
+        let plan = InvocationPlan::kani(&kani, &path, &harness.harness_name)
+            .with_obligation_id(id)
+            .with_artifact_digest(artifact_digest);
+        let plan = match bundle.obligations().get(id) {
+            Some(obligation) => plan.with_statement_digest(obligation_digest(obligation)),
+            None => plan,
+        };
+        plans.push(plan);
         records.push(ArtifactRecord {
             id: Some(id),
             name: format!("{}_kani", harness.obligation_name),
@@ -380,14 +424,24 @@ pub fn dry_run_bundle_artifacts(
     lean_module_name: &str,
     smt: &SmtConfig,
     lean: &LeanConfig,
-) -> ArtifactBatch {
+) -> Result<ArtifactBatch, ArtifactError> {
+    check_root_utf8(layout)?;
     let mut records = Vec::new();
     let mut plans = Vec::new();
     let kani = KaniConfig::default();
 
-    for (id, (name, _)) in export_smt_bundle(bundle).into_iter().enumerate() {
-        let path = layout.smt_dir.join(format!("{id:04}-{name}.smt2"));
-        plans.push(InvocationPlan::smt(smt, &path).with_obligation_id(id));
+    for (id, (name, script)) in export_smt_bundle(bundle).into_iter().enumerate() {
+        let sanitized = sanitize_file_name(&name);
+        let path = layout.smt_dir.join(format!("{id:04}-{sanitized}.smt2"));
+        let artifact_digest = sha256_hex(script.as_bytes());
+        let plan = InvocationPlan::smt(smt, &path)
+            .with_obligation_id(id)
+            .with_artifact_digest(artifact_digest);
+        let plan = match bundle.obligations().get(id) {
+            Some(obligation) => plan.with_statement_digest(obligation_digest(obligation)),
+            None => plan,
+        };
+        plans.push(plan);
         records.push(ArtifactRecord {
             id: Some(id),
             name,
@@ -397,11 +451,17 @@ pub fn dry_run_bundle_artifacts(
     }
 
     for (id, harness) in export_kani_bundle(bundle).into_iter().enumerate() {
-        let path = layout
-            .kani_dir
-            .join(format!("{id:04}-{}.rs", harness.harness_name));
-        plans
-            .push(InvocationPlan::kani(&kani, &path, &harness.harness_name).with_obligation_id(id));
+        let sanitized = sanitize_file_name(&harness.harness_name);
+        let path = layout.kani_dir.join(format!("{id:04}-{sanitized}.rs"));
+        let artifact_digest = sha256_hex(harness.source.as_bytes());
+        let plan = InvocationPlan::kani(&kani, &path, &harness.harness_name)
+            .with_obligation_id(id)
+            .with_artifact_digest(artifact_digest);
+        let plan = match bundle.obligations().get(id) {
+            Some(obligation) => plan.with_statement_digest(obligation_digest(obligation)),
+            None => plan,
+        };
+        plans.push(plan);
         records.push(ArtifactRecord {
             id: Some(id),
             name: format!("{}_kani", harness.obligation_name),
@@ -448,19 +508,42 @@ pub fn dry_run_bundle_artifacts(
         kind: ArtifactKind::Lean,
     });
 
-    ArtifactBatch {
+    Ok(ArtifactBatch {
         root: path_to_string(&layout.root),
         records,
         plans,
         lean_export: Some(lean_export),
         lean_project: Some(lean_project),
         lean_manifest: Some(lean_manifest),
+    })
+}
+
+#[cfg(feature = "std")]
+fn check_root_utf8(layout: &ArtifactLayout) -> Result<(), ArtifactError> {
+    if layout.root.to_str().is_none() {
+        Err(ArtifactError::NonUtf8Root)
+    } else {
+        Ok(())
     }
+}
+
+fn sanitize_file_name(name: &str) -> String {
+    name.chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || matches!(ch, '_' | '.' | '-') {
+                ch
+            } else {
+                '_'
+            }
+        })
+        .collect()
 }
 
 #[cfg(feature = "std")]
 fn path_to_string(path: &Path) -> String {
-    path.to_string_lossy().into_owned()
+    path.to_str()
+        .expect("artifact path must be UTF-8")
+        .to_string()
 }
 
 #[cfg(test)]
@@ -482,7 +565,8 @@ mod tests {
             "KarpalVerify",
             &SmtConfig::default(),
             &LeanConfig::default().with_driver(crate::LeanDriver::LakeEnv),
-        );
+        )
+        .expect("dry run artifacts should be created");
 
         assert_eq!(batch.records.len(), 10);
         assert_eq!(batch.plans.len(), 7);

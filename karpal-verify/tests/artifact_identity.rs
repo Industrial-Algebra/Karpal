@@ -56,6 +56,7 @@ impl VerifierRunner for FailingBackendsStub {
                     reason_unknown: None,
                 }),
                 lean_output: None,
+                artifact_digest_at_execution: None,
             },
             CommandKind::Lean | CommandKind::Kani => ExecutionResult {
                 plan: plan.clone(),
@@ -66,6 +67,7 @@ impl VerifierRunner for FailingBackendsStub {
                 backend_version: None,
                 smt_output: None,
                 lean_output: None,
+                artifact_digest_at_execution: None,
             },
         }
     }
@@ -91,6 +93,7 @@ impl VerifierRunner for SuccessStub {
                     reason_unknown: None,
                 }),
                 lean_output: None,
+                artifact_digest_at_execution: None,
             },
             CommandKind::Lean => ExecutionResult {
                 plan: plan.clone(),
@@ -105,16 +108,18 @@ impl VerifierRunner for SuccessStub {
                     theorem_hits: Vec::new(),
                     sorry_count: 0,
                 }),
+                artifact_digest_at_execution: None,
             },
             CommandKind::Kani => ExecutionResult {
                 plan: plan.clone(),
                 status: ExecutionStatus::Success,
-                stdout: String::new(),
+                stdout: "VERIFICATION:- SUCCESSFUL".into(),
                 stderr: String::new(),
                 exit_code: Some(0),
                 backend_version: None,
                 smt_output: None,
                 lean_output: None,
+                artifact_digest_at_execution: None,
             },
         }
     }
@@ -140,6 +145,7 @@ impl VerifierRunner for OneSatStub {
                     reason_unknown: None,
                 }),
                 lean_output: None,
+                artifact_digest_at_execution: None,
             }
         } else {
             SuccessStub.run(plan)
@@ -217,7 +223,8 @@ fn plans_carry_their_obligation_id() {
         "KarpalVerify",
         &SmtConfig::default(),
         &LeanConfig::default(),
-    );
+    )
+    .expect("dry run artifacts should be created");
 
     let mut checked_smt_kani = 0usize;
     for plan in &batch.plans {
@@ -253,7 +260,8 @@ fn aggregate_success_requires_every_executed_backend() {
         "KarpalVerify",
         &SmtConfig::default(),
         &LeanConfig::default(),
-    );
+    )
+    .expect("dry run artifacts should be created");
 
     let failed = execute_report(&bundle, &artifacts, &FailingBackendsStub);
     assert!(!failed.is_success());
@@ -290,8 +298,86 @@ fn an_obligation_failure_fails_the_aggregate() {
         "KarpalVerify",
         &SmtConfig::default(),
         &LeanConfig::default(),
-    );
+    )
+    .expect("dry run artifacts should be created");
 
     let report = execute_report(&bundle, &artifacts, &OneSatStub);
     assert!(!report.is_success());
+}
+
+#[test]
+fn a_name_with_a_slash_writes_one_file() {
+    let obligation = Obligation::associativity(
+        "a/b",
+        Origin::new("karpal-verify", "slash name"),
+        karpal_verify::Sort::Int,
+        "combine",
+    );
+    let bundle =
+        ObligationBundle::new("slash", Origin::new("karpal-verify", "slash")).with(obligation);
+    let root =
+        std::env::temp_dir().join(format!("karpal_verify_slash_name_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let layout = ArtifactLayout::new(&root);
+    let batch = write_bundle_artifacts(
+        &bundle,
+        &layout,
+        "KarpalVerify",
+        &SmtConfig::default(),
+        &LeanConfig::default(),
+    )
+    .expect("artifacts should be written");
+
+    let smt_records = batch
+        .records
+        .iter()
+        .filter(|record| record.kind == ArtifactKind::Smt)
+        .collect::<Vec<_>>();
+    assert_eq!(smt_records.len(), 1);
+    assert!(smt_records[0].path.ends_with("0000-a_b.smt2"));
+    assert_eq!(smt_records[0].name, "a/b");
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_non_utf8_root_is_refused() {
+    use std::ffi::OsString;
+    use std::os::unix::ffi::OsStringExt;
+
+    let bundle = ObligationBundle::semigroup(
+        "sum_semigroup",
+        Origin::new("karpal-core", "Semigroup for Sum<i32>"),
+        karpal_verify::Sort::Int,
+        "combine",
+    );
+    let bad_root =
+        std::env::temp_dir().join(OsString::from_vec(b"karpal-verify-non-utf8-\xff".to_vec()));
+    let layout = ArtifactLayout::new(&bad_root);
+    let result = dry_run_bundle_artifacts(
+        &bundle,
+        &layout,
+        "KarpalVerify",
+        &SmtConfig::default(),
+        &LeanConfig::default(),
+    );
+    assert!(matches!(
+        result,
+        Err(karpal_verify::ArtifactError::NonUtf8Root)
+    ));
+
+    let sibling_root = std::env::temp_dir().join("karpal-verify-non-utf8-\u{fffd}");
+    let sibling_layout = ArtifactLayout::new(&sibling_root);
+    assert!(
+        dry_run_bundle_artifacts(
+            &bundle,
+            &sibling_layout,
+            "KarpalVerify",
+            &SmtConfig::default(),
+            &LeanConfig::default(),
+        )
+        .is_ok(),
+        "the valid UTF-8 sibling root is accepted"
+    );
 }
