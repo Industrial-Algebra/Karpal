@@ -42,19 +42,21 @@ fn matches_obligation_rejects_a_digest_mismatch() {
     let a = obligation_a();
     let b = obligation_b();
 
-    let cert_for_a = Certificate::from_obligation::<SmtCertificate>(&a, "w");
+    let cert_for_a = Certificate::from_obligation::<SmtCertificate>(&a, "w")
+        .unwrap_or_else(|error| panic!("valid obligation: {error}"));
     let digest_a = cert_for_a
         .obligation_digest
         .clone()
         .expect("from_obligation sets a digest");
     let digest_b = Certificate::from_obligation::<SmtCertificate>(&b, "w")
+        .unwrap_or_else(|error| panic!("valid obligation: {error}"))
         .obligation_digest
         .expect("from_obligation sets a digest");
 
     assert_eq!(cert_for_a.matches_obligation(&a), Ok(()));
     assert_eq!(
         cert_for_a.matches_obligation(&b),
-        Err(TrustError {
+        Err(TrustError::Mismatch {
             expected: digest_b,
             found: Some(digest_a.clone()),
         })
@@ -63,7 +65,7 @@ fn matches_obligation_rejects_a_digest_mismatch() {
     let cert_without_digest = Certificate::new("smtlib2", "obligation_a", "w");
     assert_eq!(
         cert_without_digest.matches_obligation(&a),
-        Err(TrustError {
+        Err(TrustError::Mismatch {
             expected: digest_a,
             found: None,
         })
@@ -75,13 +77,15 @@ fn assume_checked_checks_the_statement_correspondence() {
     let a = obligation_a();
     let b = obligation_b();
 
-    let cert_for_b = Certificate::from_obligation::<SmtCertificate>(&b, "w");
+    let cert_for_b = Certificate::from_obligation::<SmtCertificate>(&b, "w")
+        .unwrap_or_else(|error| panic!("valid obligation: {error}"));
     let rejected = unsafe {
         Certified::<SmtCertificate, IsAssociative, i32>::assume_checked(&a, 7, cert_for_b)
     };
     assert!(rejected.is_err());
 
-    let cert_for_a = Certificate::from_obligation::<SmtCertificate>(&a, "w");
+    let cert_for_a = Certificate::from_obligation::<SmtCertificate>(&a, "w")
+        .unwrap_or_else(|error| panic!("valid obligation: {error}"));
     let accepted = unsafe {
         Certified::<SmtCertificate, IsAssociative, i32>::assume_checked(&a, 7, cert_for_a)
     }
@@ -139,6 +143,7 @@ fn the_safety_contracts_state_the_axioms_conditions() {
 #[test]
 fn proof_bridge_mints_only_test_provenance() {
     let obligation = obligation_a();
-    let cert = ProofBridge::certificate(&obligation, ProofEvidence::passed_tests("t::a", 8));
+    let cert = ProofBridge::certificate(&obligation, ProofEvidence::passed_tests("t::a", 8))
+        .unwrap_or_else(|error| panic!("valid obligation: {error}"));
     assert_eq!(cert.backend, "karpal-proof");
 }

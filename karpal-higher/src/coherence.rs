@@ -121,16 +121,19 @@ pub fn higher_coherence_certificates() -> Vec<karpal_verify::Certificate> {
             &interchange,
             evidence.witness_ref(),
         )
+        .unwrap_or_else(|error| panic!("higher coherence obligation must be valid: {error}"))
         .with_notes(evidence.certificate_notes()),
         Certificate::from_obligation::<HigherCoherenceCertificate>(
             &pentagon,
             evidence.witness_ref(),
         )
+        .unwrap_or_else(|error| panic!("higher coherence obligation must be valid: {error}"))
         .with_notes(evidence.certificate_notes()),
         Certificate::from_obligation::<HigherCoherenceCertificate>(
             &triangle,
             evidence.witness_ref(),
         )
+        .unwrap_or_else(|error| panic!("higher coherence obligation must be valid: {error}"))
         .with_notes(evidence.certificate_notes()),
     ]
 }

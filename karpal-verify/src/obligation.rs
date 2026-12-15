@@ -635,17 +635,22 @@ impl Obligation {
         total
     }
 
+    /// Validate the obligation and return the SHA-256 digest of its canonical
+    /// encoding. An invalid obligation has no digest.
+    pub fn digest(&self) -> Result<String, ObligationError> {
+        self.validate()?;
+        Ok(crate::hash::sha256_hex(self.canonical().as_bytes()))
+    }
+
     /// Deterministic, tagged, length-prefixed canonical encoding, version 2.
     ///
     /// Every string is written `<len>:<bytes>` (byte length). Variables are
     /// emitted first (in declaration order), then symbols (in declaration
     /// order), then assumptions (in order), then the conclusion. An empty
-    /// parameter list is rendered `()`. An obligation over the term budget
-    /// returns `karpal-obligation 2\nbudget-exceeded\n`.
+    /// parameter list is rendered `()`. The encoding is total: every obligation
+    /// is encoded in full — the term-node budget is a validation rule, not an
+    /// encoding rule.
     pub fn canonical(&self) -> String {
-        if self.total_term_nodes() > TERM_NODE_BUDGET {
-            return "karpal-obligation 2\nbudget-exceeded\n".to_string();
-        }
         let mut out = String::new();
         out.push_str("karpal-obligation 2\n");
         out.push_str("name ");

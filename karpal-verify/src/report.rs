@@ -40,12 +40,28 @@ impl ObligationReport {
     }
 
     /// A trusted success only: the process exited 0, the status is the one the
-    /// policy accepts, and the transcript is unambiguous. A status field alone
-    /// never promotes an obligation (nor the aggregate, nor an evidence tier).
+    /// policy accepts, the transcript is unambiguous, and the result sits in
+    /// the SMT slot at this row's position with a matching statement/artifact.
+    /// A status field alone never promotes an obligation (nor the aggregate,
+    /// nor an evidence tier).
     pub fn succeeded(&self) -> bool {
-        self.result
-            .as_ref()
-            .is_some_and(|result| result.is_trusted_success())
+        self.result.as_ref().is_some_and(|result| {
+            if result.plan.kind != crate::CommandKind::Smt {
+                return false;
+            }
+            if let Some(id) = result.plan.obligation_id
+                && id != self.obligation_id
+            {
+                return false;
+            }
+            if !result.is_trusted_success() {
+                return false;
+            }
+            if result.plan.statement_digest.is_some() || result.plan.artifact_digest.is_some() {
+                return result.certificate_for(&self.obligation).is_ok();
+            }
+            true
+        })
     }
 
     pub fn to_json(&self) -> String {
@@ -417,6 +433,74 @@ fn run_checked(runner: &impl VerifierRunner, plan: &crate::InvocationPlan) -> Ex
     }
 }
 
+fn wrong_subject_result(plan: &crate::InvocationPlan, reason: &str) -> ExecutionResult {
+    ExecutionResult {
+        plan: plan.clone(),
+        status: ExecutionStatus::Failure,
+        stdout: String::new(),
+        stderr: format!("wrong subject: {reason}"),
+        exit_code: None,
+        backend_version: None,
+        smt_output: None,
+        lean_output: None,
+        artifact_digest_at_execution: None,
+    }
+}
+
+fn wrong_slot_plan(
+    artifacts: &ArtifactBatch,
+    kind: crate::CommandKind,
+    id: usize,
+) -> Option<(&crate::InvocationPlan, &'static str)> {
+    if kind == crate::CommandKind::Smt
+        && let Some(plan) = artifacts
+            .plans
+            .iter()
+            .find(|plan| plan.obligation_id == Some(id) && plan.kind != kind)
+    {
+        return Some((plan, "kind"));
+    }
+    if let Some(plan) = artifacts
+        .plans
+        .iter()
+        .find(|plan| plan.kind == kind && plan.obligation_id != Some(id))
+    {
+        return Some((plan, "position"));
+    }
+    None
+}
+
+fn evaluate_slot(
+    result: ExecutionResult,
+    expected_kind: crate::CommandKind,
+    expected_position: Option<usize>,
+    obligation: &Obligation,
+) -> ExecutionResult {
+    if result.plan.kind != expected_kind {
+        return wrong_subject_result(&result.plan, "kind");
+    }
+    if let Some(position) = expected_position
+        && result.plan.obligation_id != Some(position)
+    {
+        return wrong_subject_result(&result.plan, "position");
+    }
+    if matches!(
+        result.status,
+        ExecutionStatus::DryRun | ExecutionStatus::Failure
+    ) {
+        return result;
+    }
+    match result.certificate_for(obligation) {
+        Err(crate::TrustError::Invalid(_)) | Err(crate::TrustError::Mismatch { .. }) => {
+            wrong_subject_result(&result.plan, "statement")
+        }
+        Err(crate::TrustError::ArtifactMismatch { .. }) => {
+            wrong_subject_result(&result.plan, "artifact")
+        }
+        Ok(_) => result,
+    }
+}
+
 /// Execute all plans in an artifact batch and attach results back to obligations.
 pub fn execute_report(
     bundle: &ObligationBundle,
@@ -427,7 +511,7 @@ pub fn execute_report(
         .records
         .iter()
         .find(|record| record.path.ends_with(".lean"));
-    let lean_result = lean_record.and_then(|record| {
+    let mut lean_result = lean_record.and_then(|record| {
         artifacts
             .plans
             .iter()
@@ -444,21 +528,43 @@ pub fn execute_report(
         let artifact_path = artifacts
             .record(crate::ArtifactKind::Smt, id)
             .map(|record| record.path.clone());
-        let result = artifacts
-            .plan(crate::CommandKind::Smt, id)
-            .map(|plan| run_checked(runner, plan));
-        let certificate = result.as_ref().and_then(|result| {
-            certificate_for_obligation(result, obligation, artifact_path.clone())
-        });
+        let (result, certificate) = match artifacts.plan(crate::CommandKind::Smt, id) {
+            Some(plan) => {
+                let raw = run_checked(runner, plan);
+                let checked = evaluate_slot(raw, crate::CommandKind::Smt, Some(id), obligation);
+                let certificate = if checked.status == ExecutionStatus::DryRun {
+                    None
+                } else {
+                    certificate_for_obligation(&checked, obligation, artifact_path.clone())
+                        .unwrap_or(None)
+                };
+                (Some(checked), certificate)
+            }
+            None => match wrong_slot_plan(artifacts, crate::CommandKind::Smt, id) {
+                Some((plan, reason)) => (Some(wrong_subject_result(plan, reason)), None),
+                None => (None, None),
+            },
+        };
         let kani_artifact_path = artifacts
             .record(crate::ArtifactKind::Kani, id)
             .map(|record| record.path.clone());
-        let kani_result = artifacts
-            .plan(crate::CommandKind::Kani, id)
-            .map(|plan| run_checked(runner, plan));
-        let kani_certificate = kani_result.as_ref().and_then(|result| {
-            certificate_for_obligation(result, obligation, kani_artifact_path.clone())
-        });
+        let (kani_result, kani_certificate) = match artifacts.plan(crate::CommandKind::Kani, id) {
+            Some(plan) => {
+                let raw = run_checked(runner, plan);
+                let checked = evaluate_slot(raw, crate::CommandKind::Kani, Some(id), obligation);
+                let certificate = if checked.status == ExecutionStatus::DryRun {
+                    None
+                } else {
+                    certificate_for_obligation(&checked, obligation, kani_artifact_path.clone())
+                        .unwrap_or(None)
+                };
+                (Some(checked), certificate)
+            }
+            None => match wrong_slot_plan(artifacts, crate::CommandKind::Kani, id) {
+                Some((plan, reason)) => (Some(wrong_subject_result(plan, reason)), None),
+                None => (None, None),
+            },
+        };
         let lean_export = artifacts.lean_export.as_ref();
         let lean_theorem = lean_export.and_then(|export| export.theorems.get(id));
         let lean_theorem_ref = lean_export.and_then(|export| {
@@ -477,16 +583,18 @@ pub fn execute_report(
                 })
             })
             .unwrap_or_default();
-        let lean_certificate = lean_result.as_ref().and_then(|result| {
-            lean_theorem_ref.as_ref().and_then(|witness_ref| {
-                certificate_for_witness::<crate::LeanCertificate>(
-                    result,
+        let mut lean_certificate = None;
+        if let Some(result) = lean_result.take() {
+            let checked = evaluate_slot(result, crate::CommandKind::Lean, None, obligation);
+            if checked.status != ExecutionStatus::DryRun {
+                lean_certificate = certificate_for_witness(
+                    &checked,
                     obligation,
-                    witness_ref.clone(),
                     lean_record.map(|record| record.path.clone()),
-                )
-            })
-        });
+                );
+            }
+            lean_result = Some(checked);
+        }
 
         obligations.push(ObligationReport {
             obligation_id: id,
@@ -599,49 +707,35 @@ fn certificate_for_obligation(
     result: &ExecutionResult,
     obligation: &Obligation,
     artifact_path: Option<String>,
-) -> Option<Certificate> {
-    let mut cert = result.certificate_for(obligation).ok().flatten()?;
+) -> Result<Option<Certificate>, crate::TrustError> {
+    let Some(mut cert) = result.certificate_for(obligation)? else {
+        return Ok(None);
+    };
     if cert.artifact_path.is_none()
         && let Some(path) = artifact_path
     {
         cert = cert.with_artifact_path(path);
     }
-    Some(cert)
+    Ok(Some(cert))
 }
 
-fn certificate_for_witness<B: crate::VerificationBackend>(
+fn certificate_for_witness(
     result: &ExecutionResult,
     obligation: &Obligation,
-    witness_ref: String,
     artifact_path: Option<String>,
 ) -> Option<Certificate> {
-    let bound = match result.certificate_for(obligation) {
-        Ok(Some(cert)) => Some(cert),
-        Ok(None) => return None,
-        Err(_) => {
-            // A module-level Lean plan carries no single-statement digest: the
-            // module certificate covers every theorem in it, as before.
-            if result.plan.kind == crate::CommandKind::Lean
-                && result.plan.statement_digest.is_none()
-                && result.is_trusted_success()
-            {
-                None
-            } else {
-                return None;
-            }
-        }
+    let mut cert = match certificate_for_obligation(result, obligation, artifact_path) {
+        Ok(Some(cert)) => cert,
+        Ok(None) | Err(_) => return None,
     };
-
-    let mut cert = Certificate::from_obligation::<B>(obligation, witness_ref);
-
     if let Some(version) = &result.backend_version {
         cert = cert.with_backend_version(version.clone());
     }
-
-    if let Some(path) = artifact_path.or_else(|| bound.and_then(|cert| cert.artifact_path)) {
+    if let Some(path) = result.plan.input_files.first().cloned()
+        && cert.artifact_path.is_none()
+    {
         cert = cert.with_artifact_path(path);
     }
-
     Some(cert)
 }
 
@@ -776,7 +870,7 @@ mod tests {
                             sorry_count: 0,
                         }
                     }),
-                    artifact_digest_at_execution: None,
+                    artifact_digest_at_execution: plan.artifact_digest.clone(),
                 }
             }
         }
@@ -920,7 +1014,7 @@ mod tests {
                             sorry_count: 0,
                         }
                     }),
-                    artifact_digest_at_execution: None,
+                    artifact_digest_at_execution: plan.artifact_digest.clone(),
                 }
             }
         }
@@ -1007,7 +1101,7 @@ mod tests {
                             sorry_count: 0,
                         }
                     }),
-                    artifact_digest_at_execution: None,
+                    artifact_digest_at_execution: plan.artifact_digest.clone(),
                 }
             }
         }

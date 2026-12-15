@@ -66,5 +66,6 @@ pub fn plan_on(kind: CommandKind, tool: &Path) -> InvocationPlan {
         obligation_id: None,
         statement_digest: None,
         artifact_digest: None,
+        theorem_digests: Vec::new(),
     }
 }

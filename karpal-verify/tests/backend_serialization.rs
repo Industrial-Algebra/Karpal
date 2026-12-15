@@ -42,7 +42,7 @@ impl VerifierRunner for KaniFailureStub {
                     reason_unknown: None,
                 }),
                 lean_output: None,
-                artifact_digest_at_execution: None,
+                artifact_digest_at_execution: plan.artifact_digest.clone(),
             },
             CommandKind::Lean => ExecutionResult {
                 plan: plan.clone(),
@@ -57,7 +57,7 @@ impl VerifierRunner for KaniFailureStub {
                     theorem_hits: Vec::new(),
                     sorry_count: 0,
                 }),
-                artifact_digest_at_execution: None,
+                artifact_digest_at_execution: plan.artifact_digest.clone(),
             },
             CommandKind::Kani => ExecutionResult {
                 plan: plan.clone(),
@@ -68,7 +68,7 @@ impl VerifierRunner for KaniFailureStub {
                 backend_version: None,
                 smt_output: None,
                 lean_output: None,
-                artifact_digest_at_execution: None,
+                artifact_digest_at_execution: plan.artifact_digest.clone(),
             },
         }
     }

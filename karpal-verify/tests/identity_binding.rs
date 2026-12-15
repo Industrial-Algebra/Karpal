@@ -1,0 +1,728 @@
+// Copyright (C) 2026 Industrial Algebra
+// SPDX-License-Identifier: Apache-2.0
+
+#![cfg(feature = "std")]
+
+#[path = "common/sh.rs"]
+mod sh;
+
+use std::{fs, path::PathBuf};
+
+use karpal_verify::{
+    ArtifactError, ArtifactKind, ArtifactLayout, Certificate, CommandKind, DryRunner,
+    ExecutionResult, ExecutionStatus, HasIdentity, InvocationPlan, LeanConfig, LeanOutput,
+    LocalProcessRunner, Obligation, ObligationBundle, ObligationError, Origin, ProofBridge,
+    ProofEvidence, SmtCertificate, SmtConfig, Sort, Term, TrustError, VerificationTier,
+    VerifierRunner, dry_run_bundle_artifacts, dry_run_report, execute_report, export_lean_bundle,
+    hash::sha256_hex, parse_lean_output, parse_smt_output, write_bundle_artifacts,
+};
+
+fn origin() -> Origin {
+    Origin::new("karpal-verify-tests", "identity_binding")
+}
+
+fn goal(value: bool) -> Obligation {
+    Obligation::for_property::<HasIdentity>(
+        "same",
+        origin(),
+        VerificationTier::External,
+        Term::bool(value),
+    )
+}
+
+fn named_goal(name: &str, value: bool) -> Obligation {
+    Obligation::for_property::<HasIdentity>(
+        name,
+        origin(),
+        VerificationTier::External,
+        Term::bool(value),
+    )
+}
+
+fn bundle_of(obligation: Obligation) -> ObligationBundle {
+    ObligationBundle::new("bundle", origin()).with(obligation)
+}
+
+fn wide(value: bool, leaves: usize) -> Obligation {
+    let mut terms = Vec::with_capacity(leaves);
+    terms.resize(leaves, Term::bool(value));
+    goal(value).with_conclusion(Term::and(terms))
+}
+
+trait WithConclusion {
+    fn with_conclusion(self, term: Term) -> Self;
+}
+
+impl WithConclusion for Obligation {
+    fn with_conclusion(mut self, term: Term) -> Self {
+        self.conclusion = term;
+        self
+    }
+}
+
+fn temp_dir(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("karpal-verify-u10-{name}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("temporary directory should be created");
+    dir
+}
+
+struct TrustedStub;
+
+impl VerifierRunner for TrustedStub {
+    fn run(&self, plan: &InvocationPlan) -> ExecutionResult {
+        let (status, stdout) = match plan.kind {
+            CommandKind::Smt => (ExecutionStatus::Unsat, "unsat"),
+            CommandKind::Lean => (ExecutionStatus::Success, ""),
+            CommandKind::Kani => (ExecutionStatus::Success, "VERIFICATION:- SUCCESSFUL\n"),
+        };
+        ExecutionResult {
+            plan: plan.clone(),
+            status,
+            stdout: stdout.into(),
+            stderr: String::new(),
+            exit_code: Some(0),
+            backend_version: Some("stub 1.0".into()),
+            smt_output: (plan.kind == CommandKind::Smt).then(|| parse_smt_output("unsat", "")),
+            lean_output: (plan.kind == CommandKind::Lean).then(|| parse_lean_output("", "")),
+            artifact_digest_at_execution: plan.artifact_digest.clone(),
+        }
+    }
+}
+
+fn trusted_lean_result(plan: &InvocationPlan) -> ExecutionResult {
+    ExecutionResult {
+        plan: plan.clone(),
+        status: ExecutionStatus::Success,
+        stdout: String::new(),
+        stderr: String::new(),
+        exit_code: Some(0),
+        backend_version: Some("lean 4".into()),
+        smt_output: None,
+        lean_output: Some(LeanOutput {
+            diagnostics: Vec::new(),
+            theorem_hits: Vec::new(),
+            sorry_count: 0,
+        }),
+        artifact_digest_at_execution: plan.artifact_digest.clone(),
+    }
+}
+
+#[test]
+fn distinct_oversized_obligations_have_distinct_canonical_bytes() {
+    let true_over = wide(true, 65_537);
+    let false_over = wide(false, 65_537);
+    let true_canonical = true_over.canonical();
+    let false_canonical = false_over.canonical();
+    assert_ne!(true_canonical, false_canonical);
+    assert!(true_canonical.starts_with("karpal-obligation 2"));
+    assert!(false_canonical.starts_with("karpal-obligation 2"));
+    assert!(!true_canonical.contains("budget-exceeded"));
+    assert!(!false_canonical.contains("budget-exceeded"));
+}
+
+#[test]
+fn an_invalid_obligation_has_no_digest() {
+    let undeclared = Obligation::for_property::<HasIdentity>(
+        "invalid",
+        origin(),
+        VerificationTier::External,
+        Term::var("undeclared"),
+    );
+    assert!(matches!(
+        undeclared.digest(),
+        Err(ObligationError::UndeclaredVariable { .. })
+    ));
+    let over_budget = wide(true, 65_537);
+    assert_eq!(
+        over_budget.digest().map(|_| ()),
+        Err(ObligationError::TermBudgetExceeded { nodes: 65_537 })
+    );
+}
+
+#[test]
+fn certificates_require_a_validated_obligation() {
+    let invalid = Obligation::for_property::<HasIdentity>(
+        "invalid",
+        origin(),
+        VerificationTier::External,
+        Term::var("undeclared"),
+    );
+    assert!(matches!(
+        Certificate::from_obligation::<SmtCertificate>(&invalid, "w"),
+        Err(ObligationError::UndeclaredVariable { .. })
+    ));
+    assert!(matches!(
+        ProofBridge::certificate(&invalid, ProofEvidence::passed_tests("t::a", 1)),
+        Err(ObligationError::UndeclaredVariable { .. })
+    ));
+
+    let valid = goal(true);
+    assert!(Certificate::from_obligation::<SmtCertificate>(&valid, "w").is_ok());
+    assert!(ProofBridge::certificate(&valid, ProofEvidence::passed_tests("t::a", 1)).is_ok());
+}
+
+#[test]
+fn a_certificate_cannot_be_matched_to_an_invalid_obligation() {
+    let valid = goal(true);
+    let cert = Certificate::from_obligation::<SmtCertificate>(&valid, "w")
+        .unwrap_or_else(|error| panic!("valid obligation: {error}"));
+    assert_eq!(cert.matches_obligation(&valid), Ok(()));
+
+    let invalid = Obligation::for_property::<HasIdentity>(
+        "invalid",
+        origin(),
+        VerificationTier::External,
+        Term::var("undeclared"),
+    );
+    assert!(matches!(
+        cert.matches_obligation(&invalid),
+        Err(TrustError::Invalid(_))
+    ));
+}
+
+#[test]
+fn artifact_batches_refuse_an_invalid_bundle() {
+    let invalid = Obligation::for_property::<HasIdentity>(
+        "invalid",
+        origin(),
+        VerificationTier::External,
+        Term::var("undeclared"),
+    );
+    let invalid_bundle = bundle_of(invalid);
+    let root = temp_dir("artifact_invalid");
+    let layout = ArtifactLayout::new(&root);
+
+    let dry = dry_run_bundle_artifacts(
+        &invalid_bundle,
+        &layout,
+        "Demo",
+        &SmtConfig::default(),
+        &LeanConfig::default(),
+    );
+    assert!(matches!(dry, Err(ArtifactError::Invalid(_))));
+    assert_eq!(fs::read_dir(&root).expect("root readable").count(), 0);
+
+    let written = write_bundle_artifacts(
+        &invalid_bundle,
+        &layout,
+        "Demo",
+        &SmtConfig::default(),
+        &LeanConfig::default(),
+    );
+    assert!(matches!(written, Err(ArtifactError::Invalid(_))));
+    assert_eq!(fs::read_dir(&root).expect("root readable").count(), 0);
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_module_plan_carries_its_module_digest_and_theorem_digests() {
+    let first = Obligation::associativity("zeta", origin(), Sort::Int, "combine");
+    let second = Obligation::associativity("alpha", origin(), Sort::Int, "combine");
+    let mut ordered = [first, second];
+    if ordered[0].digest().expect("valid") < ordered[1].digest().expect("valid") {
+        ordered.reverse();
+    }
+    let digests = [
+        ordered[0].digest().expect("valid"),
+        ordered[1].digest().expect("valid"),
+    ];
+    assert!(digests[0] > digests[1]);
+    let bundle = ObligationBundle::new("two", origin())
+        .with(ordered[0].clone())
+        .with(ordered[1].clone());
+    let root = temp_dir("module_plan");
+    let layout = ArtifactLayout::new(&root);
+    let batch = dry_run_bundle_artifacts(
+        &bundle,
+        &layout,
+        "TwoObligation",
+        &SmtConfig::default(),
+        &LeanConfig::default(),
+    )
+    .expect("dry run artifacts should be created");
+
+    let lean_plan = batch
+        .plans
+        .iter()
+        .find(|plan| plan.kind == CommandKind::Lean)
+        .expect("Lean module plan should exist");
+    let source = &batch
+        .lean_export
+        .as_ref()
+        .expect("lean export should exist")
+        .source;
+    assert_eq!(
+        lean_plan.artifact_digest.as_deref(),
+        Some(sha256_hex(source.as_bytes()).as_str())
+    );
+    assert_eq!(lean_plan.statement_digest, None);
+    assert_eq!(lean_plan.theorem_digests, digests.to_vec());
+
+    for (index, digest) in digests.iter().enumerate() {
+        let smt = batch
+            .plan(CommandKind::Smt, index)
+            .expect("SMT plan for each row");
+        assert_eq!(smt.statement_digest.as_deref(), Some(digest.as_str()));
+        assert!(smt.theorem_digests.is_empty());
+    }
+}
+
+#[test]
+fn a_module_certificate_is_served_only_for_a_theorem_in_the_plan() {
+    let bundle = ObligationBundle::new("two", origin())
+        .with(Obligation::associativity(
+            "one",
+            origin(),
+            Sort::Int,
+            "combine",
+        ))
+        .with(Obligation::associativity(
+            "two",
+            origin(),
+            Sort::Int,
+            "combine",
+        ));
+    let layout = ArtifactLayout::new(temp_dir("module_cert"));
+    let batch = dry_run_bundle_artifacts(
+        &bundle,
+        &layout,
+        "TwoObligation",
+        &SmtConfig::default(),
+        &LeanConfig::default(),
+    )
+    .expect("dry run artifacts should be created");
+    let lean_plan = batch
+        .plans
+        .iter()
+        .find(|plan| plan.kind == CommandKind::Lean)
+        .expect("Lean plan should exist")
+        .clone();
+    let result = trusted_lean_result(&lean_plan);
+    let first = &bundle.obligations()[0];
+    let cert = result
+        .certificate_for(first)
+        .expect("listed theorem should not error")
+        .expect("listed theorem should receive a certificate");
+    assert_eq!(
+        cert.obligation_digest.as_deref(),
+        Some(first.digest().expect("valid").as_str())
+    );
+
+    let other = Obligation::associativity("other", Origin::new("other", "other"), Sort::Int, "op");
+    assert!(matches!(
+        result.certificate_for(&other),
+        Err(TrustError::Mismatch { .. })
+    ));
+}
+
+#[test]
+fn an_observed_digest_mismatch_refuses_the_certificate() {
+    let bundle = bundle_of(named_goal("same", true));
+    let layout = ArtifactLayout::new(temp_dir("observed_digest"));
+    let batch = dry_run_bundle_artifacts(
+        &bundle,
+        &layout,
+        "OneObligation",
+        &SmtConfig::default(),
+        &LeanConfig::default(),
+    )
+    .expect("dry run artifacts should be created");
+    let lean_plan = batch
+        .plans
+        .iter()
+        .find(|plan| plan.kind == CommandKind::Lean)
+        .expect("Lean plan should exist")
+        .clone();
+    let mut result = trusted_lean_result(&lean_plan);
+    let altered = sha256_hex(b"not the module bytes");
+    result.artifact_digest_at_execution = Some(altered.clone());
+    assert!(result.is_trusted_success());
+    match result.certificate_for(&bundle.obligations()[0]) {
+        Err(TrustError::ArtifactMismatch { expected, found }) => {
+            assert_eq!(Some(expected), lean_plan.artifact_digest.clone());
+            assert_eq!(found, Some(altered));
+        }
+        other => panic!("expected ArtifactMismatch, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_statement_mismatch_is_a_wrong_subject_failure() {
+    let true_bundle = ObligationBundle::new("pair", origin())
+        .with(named_goal("first", true))
+        .with(named_goal("second", true));
+    let false_bundle = ObligationBundle::new("pair", origin())
+        .with(named_goal("first", false))
+        .with(named_goal("second", false));
+    let root = temp_dir("statement_mismatch");
+    let layout = ArtifactLayout::new(&root);
+    let artifacts = write_bundle_artifacts(
+        &true_bundle,
+        &layout,
+        "Pair",
+        &SmtConfig::default(),
+        &LeanConfig::default(),
+    )
+    .expect("artifacts should be written");
+
+    let report = execute_report(&false_bundle, &artifacts, &TrustedStub);
+    for row in &report.obligations {
+        assert!(!row.succeeded());
+        assert!(row.certificate.is_none());
+        assert!(row.kani_certificate.is_none());
+        assert!(row.lean_certificate.is_none());
+        let result = row.result.as_ref().expect("row should carry a result");
+        assert_eq!(result.status, ExecutionStatus::Failure);
+        assert!(
+            result.stderr.contains("wrong subject: statement"),
+            "unexpected stderr: {}",
+            result.stderr
+        );
+    }
+    assert!(!report.is_success());
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_result_of_another_kind_in_a_slot_is_a_failure() {
+    let bundle = bundle_of(named_goal("same", true));
+    let layout = ArtifactLayout::new(temp_dir("kind_slot"));
+    let mut artifacts = dry_run_bundle_artifacts(
+        &bundle,
+        &layout,
+        "OneObligation",
+        &SmtConfig::default(),
+        &LeanConfig::default(),
+    )
+    .expect("dry run artifacts should be created");
+    let smt_index = artifacts
+        .plans
+        .iter()
+        .position(|plan| plan.kind == CommandKind::Smt && plan.obligation_id == Some(0))
+        .expect("SMT slot should exist");
+    let kani_plan = artifacts
+        .plans
+        .iter()
+        .find(|plan| plan.kind == CommandKind::Kani && plan.obligation_id == Some(0))
+        .expect("Kani plan should exist")
+        .clone();
+    artifacts.plans[smt_index] = kani_plan;
+
+    let report = execute_report(&bundle, &artifacts, &TrustedStub);
+    let row = &report.obligations[0];
+    let result = row.result.as_ref().expect("row should carry a result");
+    assert_eq!(result.status, ExecutionStatus::Failure);
+    assert!(!row.succeeded());
+    assert!(result.stderr.contains("wrong subject: kind"));
+    assert!(row.certificate.is_none());
+    assert!(!report.is_success());
+
+    // Public report consumption rejects a Kani-kind result sitting in the SMT slot.
+    let normal_batch = dry_run_bundle_artifacts(
+        &bundle,
+        &ArtifactLayout::new(temp_dir("kind_report")),
+        "OneObligation",
+        &SmtConfig::default(),
+        &LeanConfig::default(),
+    )
+    .expect("dry run artifacts should be created");
+    let plan = normal_batch
+        .plan(CommandKind::Smt, 0)
+        .expect("SMT plan should exist")
+        .clone();
+    let mut report = dry_run_report(&bundle, &normal_batch);
+    let mut misplaced = DryRunner.run(&plan);
+    misplaced.plan.kind = CommandKind::Kani;
+    misplaced.status = ExecutionStatus::Success;
+    misplaced.stdout = "VERIFICATION:- SUCCESSFUL".into();
+    misplaced.exit_code = Some(0);
+    report.obligations[0].result = Some(misplaced);
+    report.obligations[0].kani_result = None;
+    report.lean_module = None;
+    assert!(!report.obligations[0].succeeded());
+    assert!(!report.is_success());
+}
+
+#[test]
+fn the_executed_bytes_are_the_hashed_bytes() {
+    let root = temp_dir("hashed_bytes");
+    let input = root.join("input.smt2");
+    let alternative = root.join("alternative.smt2");
+    let marker = root.join("marker");
+    let bytes = b"(assert (not true))\n";
+    fs::write(&input, bytes).expect("input should be written");
+    fs::write(&alternative, b"(assert (not false))\n").expect("alternative should be written");
+    let script = format!("touch '{}'\nprintf 'unsat\\n'\nexit 0\n", marker.display());
+    let tool = sh::sh_tool(&script);
+    let plan = InvocationPlan {
+        kind: CommandKind::Smt,
+        executable: tool.to_str().expect("fixture path UTF-8").into(),
+        args: vec![alternative.to_str().expect("alternative path UTF-8").into()],
+        working_directory: None,
+        input_files: vec![input.to_str().expect("input path UTF-8").into()],
+        obligation_id: Some(0),
+        statement_digest: None,
+        artifact_digest: Some(sha256_hex(bytes)),
+        theorem_digests: Vec::new(),
+    };
+    let result = LocalProcessRunner::new().run(&plan);
+    assert_eq!(result.status, ExecutionStatus::Failure);
+    assert!(
+        result.stderr.contains("plan does not pass its input file"),
+        "unexpected stderr: {}",
+        result.stderr
+    );
+    assert!(!marker.exists(), "the fixture must not have been spawned");
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[cfg(unix)]
+#[test]
+fn the_runner_executes_a_snapshot_of_the_hashed_bytes() {
+    let root = temp_dir("snapshot");
+    let input = root.join("input.smt2");
+    let record = root.join("recorded_path");
+    let original = b"(assert (not true))\n".to_vec();
+    fs::write(&input, &original).expect("input should be written");
+    let script = format!(
+        "if [ \"$1\" = \"--version\" ]; then echo 'fixture 1'; exit 0; fi\n\
+         printf '%s\\n' \"$1\" > '{}'\n\
+         cat \"$1\" > /dev/null\n\
+         printf 'rewritten by solver\\n' > \"$1\"\n\
+         printf 'unsat\\n'\n\
+         exit 0\n",
+        record.display()
+    );
+    let tool = sh::sh_tool(&script);
+    let expected = sha256_hex(&original);
+    let plan = InvocationPlan::smt(
+        &SmtConfig::new(tool.to_str().expect("fixture path UTF-8")),
+        &input,
+    )
+    .with_artifact_digest(expected.clone());
+    let result = LocalProcessRunner::new().run(&plan);
+
+    assert_eq!(result.status, ExecutionStatus::Unsat);
+    assert!(result.is_trusted_success());
+    assert_eq!(
+        result.artifact_digest_at_execution.as_deref(),
+        Some(expected.as_str())
+    );
+    assert_eq!(
+        result.plan.artifact_digest.as_deref(),
+        Some(expected.as_str())
+    );
+    let recorded = fs::read_to_string(&record)
+        .expect("solver should record the path it was given")
+        .trim()
+        .to_string();
+    let original_string = input.to_str().expect("input path UTF-8");
+    assert_ne!(recorded, original_string);
+    assert_eq!(fs::read(&input).expect("original still readable"), original);
+    assert!(!PathBuf::from(&recorded).exists());
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn the_version_probe_cannot_change_the_executed_bytes() {
+    let root = temp_dir("version_window");
+    let layout = ArtifactLayout::new(&root);
+    let true_bundle = bundle_of(named_goal("same", true));
+    let false_bundle = bundle_of(named_goal("same", false));
+
+    let true_batch = write_bundle_artifacts(
+        &true_bundle,
+        &layout,
+        "TrueDemo",
+        &SmtConfig::default(),
+        &LeanConfig::default(),
+    )
+    .expect("true artifacts should be written");
+    let target = true_batch
+        .record(ArtifactKind::Smt, 0)
+        .expect("true SMT record")
+        .path
+        .clone();
+    let true_copy = layout.smt_dir.join("true_copy.smt2");
+    fs::copy(&target, &true_copy).expect("true script copy should succeed");
+
+    let script = format!(
+        "if [ \"$1\" = \"--version\" ]; then cp '{}' '{}'; echo fixture; exit 0; fi\n\
+         if grep -q '(assert (not true))' \"$1\"; then echo unsat; else echo sat; fi\n",
+        true_copy.display(),
+        target
+    );
+    let tool = sh::sh_tool(&script);
+    let smt = SmtConfig::new(tool.to_str().expect("fixture path UTF-8"));
+
+    let mut false_batch = write_bundle_artifacts(
+        &false_bundle,
+        &layout,
+        "FalseDemo",
+        &smt,
+        &LeanConfig::default(),
+    )
+    .expect("false artifacts should be written");
+    false_batch
+        .plans
+        .retain(|plan| plan.kind == CommandKind::Smt);
+    let false_report = execute_report(&false_bundle, &false_batch, &LocalProcessRunner::new());
+    let false_row = &false_report.obligations[0];
+    let false_result = false_row.result.as_ref().expect("false row result");
+    assert!(!false_result.is_trusted_success());
+    assert!(false_row.certificate.is_none());
+    assert!(!false_row.succeeded());
+
+    let mut true_artifacts = write_bundle_artifacts(
+        &true_bundle,
+        &layout,
+        "TrueDemo",
+        &smt,
+        &LeanConfig::default(),
+    )
+    .expect("true artifacts should be written");
+    true_artifacts
+        .plans
+        .retain(|plan| plan.kind == CommandKind::Smt);
+    let true_report = execute_report(&true_bundle, &true_artifacts, &LocalProcessRunner::new());
+    let true_row = &true_report.obligations[0];
+    let true_result = true_row.result.as_ref().expect("true row result");
+    assert!(true_result.is_trusted_success());
+    assert_eq!(
+        true_result.artifact_digest_at_execution,
+        true_result.plan.artifact_digest
+    );
+    let cert = true_row
+        .certificate
+        .as_ref()
+        .expect("true statement should receive a certificate");
+    assert_eq!(
+        cert.obligation_digest.as_deref(),
+        Some(
+            true_bundle.obligations()[0]
+                .digest()
+                .expect("valid")
+                .as_str()
+        )
+    );
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_missing_input_is_a_failure_not_a_run() {
+    let root = temp_dir("missing_input");
+    let missing = root.join("missing.smt2");
+    let marker = root.join("marker");
+    let script = format!("touch '{}'\nprintf 'unsat\\n'\nexit 0\n", marker.display());
+    let tool = sh::sh_tool(&script);
+    let plan = InvocationPlan {
+        kind: CommandKind::Smt,
+        executable: tool.to_str().expect("fixture path UTF-8").into(),
+        args: vec![missing.to_str().expect("missing path UTF-8").into()],
+        working_directory: None,
+        input_files: vec![missing.to_str().expect("missing path UTF-8").into()],
+        obligation_id: Some(0),
+        statement_digest: None,
+        artifact_digest: None,
+        theorem_digests: Vec::new(),
+    };
+    let result = LocalProcessRunner::new().run(&plan);
+    assert_eq!(result.status, ExecutionStatus::Failure);
+    assert!(
+        result.stderr.contains("artifact missing"),
+        "unexpected stderr: {}",
+        result.stderr
+    );
+    assert!(!marker.exists(), "the fixture must not have been spawned");
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_lean_module_name_is_one_path_component() {
+    for (index, name) in ["A/B", "../Other", ".", ""].iter().enumerate() {
+        let root = temp_dir(&format!("module_name_{index}"));
+        let layout = ArtifactLayout::new(&root);
+        let bundle = bundle_of(named_goal("same", true));
+        let result = write_bundle_artifacts(
+            &bundle,
+            &layout,
+            name,
+            &SmtConfig::default(),
+            &LeanConfig::default(),
+        );
+        assert!(
+            matches!(result, Err(ArtifactError::InvalidModuleName(_))),
+            "module name {name:?} should be refused, got {result:?}"
+        );
+        assert!(!root.join("Other.lean").exists());
+        assert_eq!(fs::read_dir(&root).expect("root readable").count(), 0);
+        let _ = fs::remove_dir_all(&root);
+    }
+}
+
+#[test]
+fn the_report_has_no_module_fallback() {
+    let root = temp_dir("module_fallback");
+    let layout = ArtifactLayout::new(&root);
+    let false_bundle = bundle_of(named_goal("same", false));
+    let true_bundle = bundle_of(named_goal("same", true));
+    let tool = sh::sh_tool(
+        "if [ \"$1\" = \"--version\" ]; then echo fixture; exit 0; fi\n\
+         if grep -q ' : True := by' \"$1\"; then exit 0; else echo 'error: false theorem'; exit 1; fi\n",
+    );
+    let lean = LeanConfig::new(tool.to_str().expect("fixture path UTF-8"));
+    let mut batch =
+        write_bundle_artifacts(&false_bundle, &layout, "Demo", &SmtConfig::default(), &lean)
+            .expect("false artifacts should be written");
+    batch.plans.retain(|plan| plan.kind == CommandKind::Lean);
+    let module_path = batch
+        .records
+        .iter()
+        .find(|record| record.path.ends_with("Demo.lean"))
+        .expect("module record should exist")
+        .path
+        .clone();
+
+    let first = execute_report(&false_bundle, &batch, &LocalProcessRunner::new());
+    let first_lean = first
+        .lean_module
+        .as_ref()
+        .and_then(|module| module.result.as_ref())
+        .expect("lean module should have a result");
+    assert_eq!(first_lean.status, ExecutionStatus::Failure);
+    assert!(!first_lean.is_trusted_success());
+    assert!(first.obligations[0].lean_certificate.is_none());
+    assert!(
+        first
+            .lean_module
+            .as_ref()
+            .and_then(|module| module.certificate.as_ref())
+            .is_none()
+    );
+
+    let true_source = export_lean_bundle("Demo", &true_bundle);
+    fs::write(&module_path, true_source).expect("module should be rewritten");
+
+    let second = execute_report(&false_bundle, &batch, &LocalProcessRunner::new());
+    let second_lean = second
+        .lean_module
+        .as_ref()
+        .and_then(|module| module.result.as_ref())
+        .expect("lean module should have a result");
+    assert_eq!(second_lean.status, ExecutionStatus::Failure);
+    assert!(!second_lean.is_trusted_success());
+    assert_ne!(
+        second_lean.artifact_digest_at_execution,
+        second_lean.plan.artifact_digest
+    );
+    assert!(second.obligations[0].lean_certificate.is_none());
+    assert!(
+        second
+            .lean_module
+            .as_ref()
+            .and_then(|module| module.certificate.as_ref())
+            .is_none()
+    );
+    let _ = fs::remove_dir_all(&root);
+}

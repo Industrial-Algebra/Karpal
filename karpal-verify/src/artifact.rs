@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use crate::{
-    InvocationPlan, KaniConfig, LeanConfig, LeanExport, LeanProject, ObligationBundle, SmtConfig,
-    export_kani_bundle, export_lean_bundle_structured, export_smt_bundle, hash::sha256_hex,
-    trust::obligation_digest,
+    InvocationPlan, KaniConfig, LeanConfig, LeanExport, LeanProject, ObligationBundle,
+    ObligationError, SmtConfig, export_kani_bundle, export_lean_bundle_structured,
+    export_smt_bundle, hash::sha256_hex, trust::obligation_digest,
 };
 
 #[cfg(not(feature = "std"))]
@@ -23,6 +23,10 @@ pub enum ArtifactError {
     /// The artifact root is not valid UTF-8; identity-bearing paths are never
     /// converted lossily, so two distinct roots cannot collide.
     NonUtf8Root,
+    /// The obligation bundle failed validation before any artifact was written.
+    Invalid(ObligationError),
+    /// A Lean module name is not exactly one path component.
+    InvalidModuleName(String),
     /// Filesystem failure while writing artifacts.
     Io(String),
 }
@@ -31,6 +35,13 @@ impl core::fmt::Display for ArtifactError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::NonUtf8Root => write!(f, "artifact root is not valid UTF-8"),
+            Self::Invalid(error) => write!(f, "invalid obligation bundle: {error}"),
+            Self::InvalidModuleName(name) => {
+                write!(
+                    f,
+                    "invalid Lean module name `{name}`: expected one path component"
+                )
+            }
             Self::Io(message) => write!(f, "artifact I/O error: {message}"),
         }
     }
@@ -314,7 +325,9 @@ pub fn write_bundle_artifacts(
     smt: &SmtConfig,
     lean: &LeanConfig,
 ) -> Result<ArtifactBatch, ArtifactError> {
+    bundle.validate().map_err(ArtifactError::Invalid)?;
     check_root_utf8(layout)?;
+    validate_lean_module_name(lean_module_name)?;
     fs::create_dir_all(&layout.smt_dir)?;
     fs::create_dir_all(&layout.lean_dir)?;
     fs::create_dir_all(&layout.kani_dir)?;
@@ -370,7 +383,16 @@ pub fn write_bundle_artifacts(
     let lean_manifest = LeanManifest::from_export(&lean_export, &lean_project);
     let lean_path = layout.lean_dir.join(format!("{lean_module_name}.lean"));
     fs::write(&lean_path, &lean_export.source)?;
-    plans.push(InvocationPlan::lean(lean, &lean_path));
+    let theorem_digests = bundle
+        .obligations()
+        .iter()
+        .map(obligation_digest)
+        .collect::<Vec<_>>();
+    plans.push(
+        InvocationPlan::lean(lean, &lean_path)
+            .with_artifact_digest(sha256_hex(lean_export.source.as_bytes()))
+            .with_theorem_digests(theorem_digests),
+    );
     records.push(ArtifactRecord {
         id: None,
         name: lean_module_name.into(),
@@ -425,7 +447,9 @@ pub fn dry_run_bundle_artifacts(
     smt: &SmtConfig,
     lean: &LeanConfig,
 ) -> Result<ArtifactBatch, ArtifactError> {
+    bundle.validate().map_err(ArtifactError::Invalid)?;
     check_root_utf8(layout)?;
+    validate_lean_module_name(lean_module_name)?;
     let mut records = Vec::new();
     let mut plans = Vec::new();
     let kani = KaniConfig::default();
@@ -474,7 +498,16 @@ pub fn dry_run_bundle_artifacts(
     let lean_project = lean_export.project();
     let lean_manifest = LeanManifest::from_export(&lean_export, &lean_project);
     let lean_path = layout.lean_dir.join(format!("{lean_module_name}.lean"));
-    plans.push(InvocationPlan::lean(lean, &lean_path));
+    let theorem_digests = bundle
+        .obligations()
+        .iter()
+        .map(obligation_digest)
+        .collect::<Vec<_>>();
+    plans.push(
+        InvocationPlan::lean(lean, &lean_path)
+            .with_artifact_digest(sha256_hex(lean_export.source.as_bytes()))
+            .with_theorem_digests(theorem_digests),
+    );
     records.push(ArtifactRecord {
         id: None,
         name: lean_module_name.into(),
@@ -516,6 +549,21 @@ pub fn dry_run_bundle_artifacts(
         lean_project: Some(lean_project),
         lean_manifest: Some(lean_manifest),
     })
+}
+
+#[cfg(feature = "std")]
+fn validate_lean_module_name(name: &str) -> Result<(), ArtifactError> {
+    if name.is_empty()
+        || name == "."
+        || name == ".."
+        || name.contains('/')
+        || name.contains('\\')
+        || name.contains(std::path::MAIN_SEPARATOR)
+    {
+        Err(ArtifactError::InvalidModuleName(name.to_string()))
+    } else {
+        Ok(())
+    }
 }
 
 #[cfg(feature = "std")]

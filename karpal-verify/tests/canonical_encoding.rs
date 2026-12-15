@@ -21,25 +21,27 @@ fn literal_true_and_variable_true_have_different_canonical_bytes_and_digests() {
         VerificationTier::External,
         Term::bool(true),
     )
-    .with_variable("true", Sort::Bool);
+    .with_variable("val", Sort::Bool);
     let variable = Obligation::for_property::<IsAssociative>(
         "true_statement",
         origin(),
         VerificationTier::External,
-        Term::var("true"),
+        Term::var("val"),
     )
-    .with_variable("true", Sort::Bool);
+    .with_variable("val", Sort::Bool);
 
     let literal_canonical = literal.canonical();
     let variable_canonical = variable.canonical();
     assert!(literal_canonical.contains("(bool true)"));
-    assert!(variable_canonical.contains("(var 4:true)"));
+    assert!(variable_canonical.contains("(var 3:val)"));
     assert_ne!(literal_canonical, variable_canonical);
 
     let literal_digest = Certificate::from_obligation::<SmtCertificate>(&literal, "w")
+        .unwrap_or_else(|error| panic!("valid obligation: {error}"))
         .obligation_digest
         .expect("digest should be present");
     let variable_digest = Certificate::from_obligation::<SmtCertificate>(&variable, "w")
+        .unwrap_or_else(|error| panic!("valid obligation: {error}"))
         .obligation_digest
         .expect("digest should be present");
     assert_ne!(literal_digest, variable_digest);

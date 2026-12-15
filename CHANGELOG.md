@@ -26,6 +26,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`karpal-free` — the book's Design Notes classify `Yoneda` by representation correctly.** `Yoneda<F, A, B>` keeps `B` visible, so it belongs with `Coyoneda`/`Lan`/`Day`; its boxed closure erases the *function's* type, not `B`. The declared-bound classification is a separate list and still names `Yoneda`: it does declare `A: 'static`, so `YonedaF` still implements neither `HKT` nor `Functor`.
 - **Audit record hygiene** — the round-2, -3 and -4 review contracts carry a supersession banner naming the round that refuted their premises, and round 5's file inventory is corrected (34 files, 12 of them plan files, as of `e38d1d5`).
 
+- **`karpal-verify` — breaking: `Obligation::digest()` is new and validating (U10).**
+- **`karpal-verify` — breaking: `Obligation::canonical()` no longer emits the `budget-exceeded` sentinel and encodes every obligation in full (U10).**
+- **`karpal-verify` — breaking: `Certificate::from_obligation` and `ProofBridge::certificate` return `Result` (U10).**
+- **`karpal-verify` — breaking: `TrustError` is an enum (`Invalid | Mismatch | ArtifactMismatch`) (U10).**
+- **`karpal-verify` — breaking: `ArtifactError` gains `Invalid` and `InvalidModuleName`, and `dry_run_bundle_artifacts`/`write_bundle_artifacts` validate the bundle and module name first (U10).**
+- **`karpal-verify` — breaking: `InvocationPlan::theorem_digests` is a new field (struct-literal break) binding a Lean module plan's ordered theorem digests and module artifact digest (U10).**
+- **`karpal-verify` — breaking: the runner executes a snapshot of the hashed bytes and refuses a plan that does not pass its input file (U10).**
+- **`karpal-verify` — breaking: wrong-subject rows are failures (`wrong subject: kind|position|statement|artifact`) (U10).**
+- **`karpal-verify` — breaking: the Lean module certificate fallback is gone (U10).**
+
 ### Fixed (0.10 audit)
 
 - **`karpal-verify` — trust boundary and proof bridge hardened (U9).** `Certified<B, P, T>` is invariant in both `B` and `P` (`PhantomData<fn(B) -> B>`, `PhantomData<fn(P) -> P>`), so a certificate's property index cannot be widened by safe coercion; the unsafe import contract on `assume`/`into_proven` states the `Proven::axiom` conditions (canonical statement of `P` for `T`, every assumption holding, and `P` holding type-wide); `Certificate::matches_obligation` and `Certified::assume_checked` check statement correspondence at the digest level (returning `TrustError`, re-exported from the crate root); and `ProofBridge::certificate` takes no backend type parameter and mints only `ProofTestCertificate` provenance — test evidence can no longer mint SMT, Lean or Kani certificates through the bridge.
