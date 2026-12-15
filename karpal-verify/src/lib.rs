@@ -19,6 +19,8 @@ pub mod export;
 #[cfg(any(feature = "std", feature = "alloc"))]
 pub mod gpu;
 #[cfg(any(feature = "std", feature = "alloc"))]
+pub mod json;
+#[cfg(any(feature = "std", feature = "alloc"))]
 pub mod kani;
 #[cfg(any(feature = "std", feature = "alloc"))]
 pub mod lean;
@@ -51,9 +53,9 @@ pub use amari::{
 pub use amari_flynn::{ensures_expected, prob_ensures, prob_requires};
 #[cfg(feature = "std")]
 pub use artifact::{
-    ArtifactBatch, ArtifactLayout, ArtifactRecord, LEAN_MANIFEST_SCHEMA_VERSION, LeanManifest,
-    LeanManifestAlias, LeanManifestPrelude, LeanManifestProject, LeanManifestReportFiles,
-    LeanManifestTheorem, dry_run_bundle_artifacts, write_bundle_artifacts,
+    ArtifactBatch, ArtifactKind, ArtifactLayout, ArtifactRecord, LEAN_MANIFEST_SCHEMA_VERSION,
+    LeanManifest, LeanManifestAlias, LeanManifestPrelude, LeanManifestProject,
+    LeanManifestReportFiles, LeanManifestTheorem, dry_run_bundle_artifacts, write_bundle_artifacts,
 };
 #[cfg(any(feature = "std", feature = "alloc"))]
 pub use bundle::ObligationBundle;
@@ -69,6 +71,8 @@ pub use gpu::{
     GpuObligationBundle, IsBufferAlignedTo16, IsDispatchWithinLimits, IsMSLKernelDeterministic,
     IsNumericallyCorrect, IsWorkgroupSizeDivisible,
 };
+#[cfg(any(feature = "std", feature = "alloc"))]
+pub use json::escape_string as escape_json_string;
 #[cfg(any(feature = "std", feature = "alloc"))]
 pub use kani::{Kani, KaniHarness, export_kani_bundle, export_kani_harness};
 #[cfg(feature = "derive")]
@@ -90,7 +94,7 @@ pub use report::{
 #[cfg(feature = "std")]
 pub use runner::{
     DryRunner, ExecutionResult, ExecutionStatus, LeanDiagnostic, LeanOutput, LocalProcessRunner,
-    SmtOutput, VerificationPolicy, VerifierRunner, parse_lean_output, parse_smt_output,
+    SmtOutput, SmtVerdict, VerificationPolicy, VerifierRunner, parse_lean_output, parse_smt_output,
     parse_smt_status,
 };
 #[cfg(feature = "std")]

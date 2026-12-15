@@ -64,10 +64,13 @@ pub fn verify_schubert() -> VerificationReport {
     let obligations: Vec<ObligationReport> = bundle
         .obligations()
         .iter()
-        .map(|obligation| {
+        .enumerate()
+        .map(|(index, obligation)| {
             let cert =
                 ProofBridge::certificate::<ProofTestCertificate>(obligation, evidence.clone());
             ObligationReport {
+                obligation_id: index,
+                obligation: obligation.clone(),
                 obligation_name: obligation.name.clone(),
                 summary: obligation.summary(),
                 artifact_path: None,
@@ -80,6 +83,7 @@ pub fn verify_schubert() -> VerificationReport {
                         args: Vec::new(),
                         working_directory: None,
                         input_files: Vec::new(),
+                        obligation_id: Some(index),
                     },
                     status: ExecutionStatus::Success,
                     stdout: String::new(),

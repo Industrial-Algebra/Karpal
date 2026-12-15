@@ -19,11 +19,21 @@ use std::{
 /// Schema version for serialized Lean manifest JSON.
 pub const LEAN_MANIFEST_SCHEMA_VERSION: &str = "1";
 
+/// Backend kind for a written verification artifact.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ArtifactKind {
+    Smt,
+    Lean,
+    Kani,
+}
+
 /// Written artifact metadata.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ArtifactRecord {
+    pub id: Option<usize>,
     pub name: String,
     pub path: String,
+    pub kind: ArtifactKind,
 }
 
 /// Report file links attached back onto a generated Lean manifest.
@@ -87,6 +97,20 @@ pub struct ArtifactBatch {
     pub lean_export: Option<LeanExport>,
     pub lean_project: Option<LeanProject>,
     pub lean_manifest: Option<LeanManifest>,
+}
+
+impl ArtifactBatch {
+    pub fn record(&self, kind: ArtifactKind, id: usize) -> Option<&ArtifactRecord> {
+        self.records
+            .iter()
+            .find(|record| record.kind == kind && record.id == Some(id))
+    }
+
+    pub fn plan(&self, kind: crate::CommandKind, id: usize) -> Option<&InvocationPlan> {
+        self.plans
+            .iter()
+            .find(|plan| plan.kind == kind && plan.obligation_id == Some(id))
+    }
 }
 
 #[cfg(feature = "std")]
@@ -175,17 +199,11 @@ impl LeanManifest {
     }
 
     pub fn to_json(&self) -> String {
-        fn esc(s: &str) -> String {
-            s.replace('\\', "\\\\")
-                .replace('"', "\\\"")
-                .replace('\n', "\\n")
-        }
-
         let import_entries = self
             .prelude
             .imports
             .iter()
-            .map(|import| format!("\"{}\"", esc(import)))
+            .map(|import| format!("\"{}\"", crate::json::escape_string(import)))
             .collect::<Vec<_>>()
             .join(",");
 
@@ -196,8 +214,8 @@ impl LeanManifest {
             .map(|alias| {
                 format!(
                     "{{\"alias\":\"{}\",\"target\":\"{}\"}}",
-                    esc(&alias.alias),
-                    esc(&alias.target)
+                    crate::json::escape_string(&alias.alias),
+                    crate::json::escape_string(&alias.target)
                 )
             })
             .collect::<Vec<_>>()
@@ -209,9 +227,9 @@ impl LeanManifest {
             .map(|theorem| {
                 format!(
                     "{{\"obligation_name\":\"{}\",\"theorem_name\":\"{}\",\"witness_ref\":\"{}\",\"declaration_start_line\":{},\"declaration_end_line\":{}}}",
-                    esc(&theorem.obligation_name),
-                    esc(&theorem.theorem_name),
-                    esc(&theorem.witness_ref),
+                    crate::json::escape_string(&theorem.obligation_name),
+                    crate::json::escape_string(&theorem.theorem_name),
+                    crate::json::escape_string(&theorem.witness_ref),
                     theorem.declaration_start_line,
                     theorem.declaration_end_line
                 )
@@ -225,14 +243,14 @@ impl LeanManifest {
             .map(|report_files| {
                 let mut json = format!(
                     "\"report_files\":{{\"schema_version\":\"{}\",\"json_path\":\"{}\",\"markdown_path\":\"{}\"",
-                    esc(&report_files.schema_version),
-                    esc(&report_files.json_path),
-                    esc(&report_files.markdown_path)
+                    crate::json::escape_string(&report_files.schema_version),
+                    crate::json::escape_string(&report_files.json_path),
+                    crate::json::escape_string(&report_files.markdown_path)
                 );
                 if let Some(path) = &report_files.lean_diagnostics_json_path {
                     json.push_str(&format!(
                         ",\"lean_diagnostics_json_path\":\"{}\"",
-                        esc(path)
+                        crate::json::escape_string(path)
                     ));
                 }
                 json.push('}');
@@ -242,10 +260,10 @@ impl LeanManifest {
 
         let mut json = format!(
             "{{\"schema_version\":\"{}\",\"module_name\":\"{}\",\"project\":{{\"package_name\":\"{}\",\"toolchain\":\"{}\",\"requires_mathlib\":{}}},\"prelude\":{{\"imports\":[{}],\"aliases\":[{}]}},\"theorems\":[{}]",
-            esc(&self.schema_version),
-            esc(&self.module_name),
-            esc(&self.project.package_name),
-            esc(&self.project.toolchain),
+            crate::json::escape_string(&self.schema_version),
+            crate::json::escape_string(&self.module_name),
+            crate::json::escape_string(&self.project.package_name),
+            crate::json::escape_string(&self.project.toolchain),
             self.project.requires_mathlib,
             import_entries,
             alias_entries,
@@ -276,23 +294,30 @@ pub fn write_bundle_artifacts(
     let mut plans = Vec::new();
     let kani = KaniConfig::default();
 
-    for (name, script) in export_smt_bundle(bundle) {
-        let path = layout.smt_dir.join(format!("{name}.smt2"));
+    for (id, (name, script)) in export_smt_bundle(bundle).into_iter().enumerate() {
+        let path = layout.smt_dir.join(format!("{id:04}-{name}.smt2"));
         fs::write(&path, script)?;
-        plans.push(InvocationPlan::smt(smt, &path));
+        plans.push(InvocationPlan::smt(smt, &path).with_obligation_id(id));
         records.push(ArtifactRecord {
+            id: Some(id),
             name,
             path: path_to_string(&path),
+            kind: ArtifactKind::Smt,
         });
     }
 
-    for harness in export_kani_bundle(bundle) {
-        let path = layout.kani_dir.join(format!("{}.rs", harness.harness_name));
+    for (id, harness) in export_kani_bundle(bundle).into_iter().enumerate() {
+        let path = layout
+            .kani_dir
+            .join(format!("{id:04}-{}.rs", harness.harness_name));
         fs::write(&path, harness.source)?;
-        plans.push(InvocationPlan::kani(&kani, &path, &harness.harness_name));
+        plans
+            .push(InvocationPlan::kani(&kani, &path, &harness.harness_name).with_obligation_id(id));
         records.push(ArtifactRecord {
+            id: Some(id),
             name: format!("{}_kani", harness.obligation_name),
             path: path_to_string(&path),
+            kind: ArtifactKind::Kani,
         });
     }
 
@@ -303,8 +328,10 @@ pub fn write_bundle_artifacts(
     fs::write(&lean_path, &lean_export.source)?;
     plans.push(InvocationPlan::lean(lean, &lean_path));
     records.push(ArtifactRecord {
+        id: None,
         name: lean_module_name.into(),
         path: path_to_string(&lean_path),
+        kind: ArtifactKind::Lean,
     });
 
     let manifest_path = layout
@@ -312,22 +339,28 @@ pub fn write_bundle_artifacts(
         .join(format!("{lean_module_name}.manifest.json"));
     fs::write(&manifest_path, lean_manifest.to_json())?;
     records.push(ArtifactRecord {
+        id: None,
         name: format!("{lean_module_name}_manifest"),
         path: path_to_string(&manifest_path),
+        kind: ArtifactKind::Lean,
     });
 
     let lakefile_path = layout.root.join("lakefile.lean");
     fs::write(&lakefile_path, lean_project.render_lakefile())?;
     records.push(ArtifactRecord {
+        id: None,
         name: "lakefile".into(),
         path: path_to_string(&lakefile_path),
+        kind: ArtifactKind::Lean,
     });
 
     let toolchain_path = layout.root.join("lean-toolchain");
     fs::write(&toolchain_path, lean_project.render_toolchain())?;
     records.push(ArtifactRecord {
+        id: None,
         name: "lean_toolchain".into(),
         path: path_to_string(&toolchain_path),
+        kind: ArtifactKind::Lean,
     });
 
     Ok(ArtifactBatch {
@@ -352,21 +385,28 @@ pub fn dry_run_bundle_artifacts(
     let mut plans = Vec::new();
     let kani = KaniConfig::default();
 
-    for (name, _) in export_smt_bundle(bundle) {
-        let path = layout.smt_dir.join(format!("{name}.smt2"));
-        plans.push(InvocationPlan::smt(smt, &path));
+    for (id, (name, _)) in export_smt_bundle(bundle).into_iter().enumerate() {
+        let path = layout.smt_dir.join(format!("{id:04}-{name}.smt2"));
+        plans.push(InvocationPlan::smt(smt, &path).with_obligation_id(id));
         records.push(ArtifactRecord {
+            id: Some(id),
             name,
             path: path_to_string(&path),
+            kind: ArtifactKind::Smt,
         });
     }
 
-    for harness in export_kani_bundle(bundle) {
-        let path = layout.kani_dir.join(format!("{}.rs", harness.harness_name));
-        plans.push(InvocationPlan::kani(&kani, &path, &harness.harness_name));
+    for (id, harness) in export_kani_bundle(bundle).into_iter().enumerate() {
+        let path = layout
+            .kani_dir
+            .join(format!("{id:04}-{}.rs", harness.harness_name));
+        plans
+            .push(InvocationPlan::kani(&kani, &path, &harness.harness_name).with_obligation_id(id));
         records.push(ArtifactRecord {
+            id: Some(id),
             name: format!("{}_kani", harness.obligation_name),
             path: path_to_string(&path),
+            kind: ArtifactKind::Kani,
         });
     }
 
@@ -376,28 +416,36 @@ pub fn dry_run_bundle_artifacts(
     let lean_path = layout.lean_dir.join(format!("{lean_module_name}.lean"));
     plans.push(InvocationPlan::lean(lean, &lean_path));
     records.push(ArtifactRecord {
+        id: None,
         name: lean_module_name.into(),
         path: path_to_string(&lean_path),
+        kind: ArtifactKind::Lean,
     });
 
     let manifest_path = layout
         .lean_dir
         .join(format!("{lean_module_name}.manifest.json"));
     records.push(ArtifactRecord {
+        id: None,
         name: format!("{lean_module_name}_manifest"),
         path: path_to_string(&manifest_path),
+        kind: ArtifactKind::Lean,
     });
 
     let lakefile_path = layout.root.join("lakefile.lean");
     records.push(ArtifactRecord {
+        id: None,
         name: "lakefile".into(),
         path: path_to_string(&lakefile_path),
+        kind: ArtifactKind::Lean,
     });
 
     let toolchain_path = layout.root.join("lean-toolchain");
     records.push(ArtifactRecord {
+        id: None,
         name: "lean_toolchain".into(),
         path: path_to_string(&toolchain_path),
+        kind: ArtifactKind::Lean,
     });
 
     ArtifactBatch {
@@ -440,7 +488,7 @@ mod tests {
             batch
                 .records
                 .iter()
-                .any(|r| r.path.ends_with("kani/associativity.rs"))
+                .any(|r| r.path.ends_with("kani/0000-associativity.rs"))
         );
         assert!(
             batch

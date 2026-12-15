@@ -141,9 +141,15 @@ pub struct InvocationPlan {
     pub args: Vec<String>,
     pub working_directory: Option<String>,
     pub input_files: Vec<String>,
+    pub obligation_id: Option<usize>,
 }
 
 impl InvocationPlan {
+    pub fn with_obligation_id(mut self, obligation_id: usize) -> Self {
+        self.obligation_id = Some(obligation_id);
+        self
+    }
+
     pub fn render_shell(&self) -> String {
         let joined = self
             .args
@@ -175,6 +181,7 @@ impl InvocationPlan {
             args,
             working_directory,
             input_files: vec![path_to_string(&script)],
+            obligation_id: None,
         }
     }
 
@@ -194,6 +201,7 @@ impl InvocationPlan {
                     args,
                     working_directory,
                     input_files: vec![path_to_string(&module)],
+                    obligation_id: None,
                 }
             }
             LeanDriver::LakeEnv => {
@@ -219,6 +227,7 @@ impl InvocationPlan {
                         path_to_string(&root.join("lakefile.lean")),
                         path_to_string(&root.join("lean-toolchain")),
                     ],
+                    obligation_id: None,
                 }
             }
             LeanDriver::LakeBuild => {
@@ -242,6 +251,7 @@ impl InvocationPlan {
                         path_to_string(&root.join("lakefile.lean")),
                         path_to_string(&root.join("lean-toolchain")),
                     ],
+                    obligation_id: None,
                 }
             }
         }
@@ -263,6 +273,7 @@ impl InvocationPlan {
             args,
             working_directory,
             input_files: vec![path_to_string(&harness)],
+            obligation_id: None,
         }
     }
 }
@@ -314,6 +325,7 @@ mod tests {
             args: vec!["My File.lean".into()],
             working_directory: None,
             input_files: vec!["My File.lean".into()],
+            obligation_id: None,
         };
         assert!(plan.render_shell().contains("'My File.lean'"));
     }
