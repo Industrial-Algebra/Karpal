@@ -64,7 +64,8 @@ fn smt_export_for_group_left_inverse_matches_expected_shape() {
         "group_left_inverse",
         Origin::new("karpal-algebra", "Group for i32"),
         &sig,
-    );
+    )
+    .expect("roles should resolve");
 
     let rendered = export_smt_obligation(&obligation);
 
@@ -78,7 +79,8 @@ fn lean_export_for_semiring_left_distributivity_matches_expected_shape() {
         "left/distributivity",
         Origin::new("karpal-algebra", "Semiring for i32"),
         &sig,
-    );
+    )
+    .expect("roles should resolve");
 
     let rendered = export_lean_module("KarpalVerify", &[obligation]);
 
@@ -110,11 +112,12 @@ fn verification_report_json_files_match_expected_shape() {
     let _ = fs::remove_dir_all(root);
 
     let sig = AlgebraicSignature::monoid(Sort::Int, "combine", "e");
-    let bundle = ObligationBundle::monoid(
+    let bundle = ObligationBundle::monoid_in(
         "sum_monoid",
         Origin::new("karpal-core", "Monoid for Sum<i32>"),
         &sig,
-    );
+    )
+    .expect("roles should resolve");
     let output = VerificationSession::new(bundle, ArtifactLayout::new(root), "KarpalVerify")
         .with_report_stem("summary")
         .verify_with_ci_outputs(&DryRunner)
@@ -151,11 +154,12 @@ fn three_tier_report_sidecars_match_expected_shape() {
     let _ = fs::remove_dir_all(root);
 
     let sig = AlgebraicSignature::monoid(Sort::Int, "combine", "e");
-    let bundle = ObligationBundle::monoid(
+    let bundle = ObligationBundle::monoid_in(
         "sum_monoid",
         Origin::new("karpal-core", "Monoid for Sum<i32>"),
         &sig,
-    );
+    )
+    .expect("roles should resolve");
     let statistical = verify_rare_event(
         &bundle.obligations()[0],
         &StatisticalBound::new(0.05).with_samples(128),

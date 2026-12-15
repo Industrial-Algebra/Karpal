@@ -12,7 +12,7 @@ use std::{format, string::String, vec::Vec};
 
 use crate::{
     Obligation, ObligationBundle,
-    obligation::{Sort, Term},
+    obligation::{ArithOp, Declaration, Sort, Term},
 };
 
 /// Marker for the SMT-LIB2 backend.
@@ -42,11 +42,63 @@ pub fn export_obligation(obligation: &Obligation) -> String {
     lines.push("(set-logic ALL)".to_string());
 
     for declaration in &obligation.declarations {
-        lines.push(format!(
-            "(declare-const {} {})",
-            declaration.name,
-            render_sort(&declaration.sort)
-        ));
+        match declaration {
+            Declaration::Variable { name, sort } => {
+                lines.push(format!("(declare-const {} {})", name, render_sort(sort)));
+            }
+            Declaration::Symbol(symbol) => {
+                if symbol.parameters.is_empty() {
+                    if symbol.name.parse::<i64>().is_ok() {
+                        continue;
+                    }
+                    match &symbol.body {
+                        None => lines.push(format!(
+                            "(declare-const {} {})",
+                            symbol.name,
+                            render_sort(&symbol.result)
+                        )),
+                        Some(body) => lines.push(format!(
+                            "(define-const {} {} {})",
+                            symbol.name,
+                            render_sort(&symbol.result),
+                            render_term(body)
+                        )),
+                    }
+                } else {
+                    let sorts = symbol
+                        .parameters
+                        .iter()
+                        .map(|parameter| render_sort(&parameter.sort))
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    match &symbol.body {
+                        None => lines.push(format!(
+                            "(declare-fun {} ({}) {})",
+                            symbol.name,
+                            sorts,
+                            render_sort(&symbol.result)
+                        )),
+                        Some(body) => {
+                            let params = symbol
+                                .parameters
+                                .iter()
+                                .map(|parameter| {
+                                    format!("({} {})", parameter.name, render_sort(&parameter.sort))
+                                })
+                                .collect::<Vec<_>>()
+                                .join(" ");
+                            lines.push(format!(
+                                "(define-fun {} ({}) {} {})",
+                                symbol.name,
+                                params,
+                                render_sort(&symbol.result),
+                                render_term(body)
+                            ));
+                        }
+                    }
+                }
+            }
+        }
     }
 
     for assumption in &obligation.assumptions {
@@ -89,6 +141,15 @@ fn render_term(term: &Term) -> String {
                 )
             }
         }
+        Term::Arith { op, args } => {
+            let rendered = args.iter().map(render_term).collect::<Vec<_>>().join(" ");
+            match op {
+                ArithOp::Add => format!("(+ {})", rendered),
+                ArithOp::Sub => format!("(- {})", rendered),
+                ArithOp::Mul => format!("(* {})", rendered),
+                ArithOp::Neg => format!("(- {})", rendered),
+            }
+        }
         Term::Eq(left, right) => format!("(= {} {})", render_term(left), render_term(right)),
         Term::And(terms) => match terms.as_slice() {
             [] => "true".to_string(),
@@ -125,8 +186,8 @@ mod tests {
             VerificationTier::External,
             Term::eq(Term::var("x"), Term::var("y")),
         )
-        .with_decl("x", Sort::Int)
-        .with_decl("y", Sort::Int);
+        .with_variable("x", Sort::Int)
+        .with_variable("y", Sort::Int);
 
         let text = export_obligation(&obligation);
         assert!(text.contains("(declare-const x Int)"));

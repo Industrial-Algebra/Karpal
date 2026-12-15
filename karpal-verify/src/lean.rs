@@ -14,7 +14,7 @@ use std::{collections::BTreeSet, format, string::String, vec::Vec};
 
 use crate::{
     Obligation, ObligationBundle,
-    obligation::{Sort, Term},
+    obligation::{ArithOp, Declaration, Sort, SymbolDeclaration, Term},
 };
 
 /// Marker for the Lean 4 backend.
@@ -309,7 +309,16 @@ pub fn export_with_prelude(
         lines.push(String::new());
     }
 
+    let mut emitted_symbols = BTreeSet::new();
     for obligation in obligations {
+        for symbol in obligation.symbols() {
+            if !emitted_symbols.insert(symbol.name.clone()) {
+                continue;
+            }
+            if let Some(declaration) = render_symbol_declaration(symbol, &prelude) {
+                lines.push(declaration);
+            }
+        }
         let theorem = LeanTheorem::from(obligation);
         let theorem_start_line = lines.len() + 3;
         let theorem_text = render_theorem(obligation, &theorem, &prelude);
@@ -346,16 +355,66 @@ pub fn export_module_with_prelude(
     export_with_prelude(module_name, obligations, prelude).source
 }
 
+fn render_symbol_declaration(symbol: &SymbolDeclaration, prelude: &LeanPrelude) -> Option<String> {
+    if symbol.parameters.is_empty() {
+        if symbol.name.parse::<i64>().is_ok() || symbol.name == "true" || symbol.name == "false" {
+            return None;
+        }
+        let name = render_identifier(&symbol.name);
+        return Some(match &symbol.body {
+            None => format!("opaque {} : {}", name, render_sort(&symbol.result)),
+            Some(body) => format!(
+                "def {} : {} := {}",
+                name,
+                render_sort(&symbol.result),
+                render_term(body, prelude)
+            ),
+        });
+    }
+
+    let name = render_identifier(&symbol.name);
+    match &symbol.body {
+        None => {
+            let mut parts = symbol
+                .parameters
+                .iter()
+                .map(|parameter| render_sort(&parameter.sort))
+                .collect::<Vec<_>>();
+            parts.push(render_sort(&symbol.result));
+            Some(format!("opaque {} : {}", name, parts.join(" → ")))
+        }
+        Some(body) => {
+            let params = symbol
+                .parameters
+                .iter()
+                .map(|parameter| {
+                    format!(
+                        "({} : {})",
+                        render_identifier(&parameter.name),
+                        render_sort(&parameter.sort)
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(" ");
+            Some(format!(
+                "def {} {} : {} := {}",
+                name,
+                params,
+                render_sort(&symbol.result),
+                render_term(body, prelude)
+            ))
+        }
+    }
+}
+
 fn render_theorem(obligation: &Obligation, theorem: &LeanTheorem, prelude: &LeanPrelude) -> String {
     let binders = obligation
-        .declarations
-        .iter()
-        .map(|decl| {
-            format!(
-                "({} : {})",
-                render_identifier(&decl.name),
-                render_sort(&decl.sort)
-            )
+        .variables()
+        .map(|decl| match decl {
+            Declaration::Variable { name, sort } => {
+                format!("({} : {})", render_identifier(name), render_sort(sort))
+            }
+            Declaration::Symbol(_) => String::new(),
         })
         .collect::<Vec<_>>()
         .join(" ");
@@ -415,6 +474,37 @@ fn render_term(term: &Term, prelude: &LeanPrelude) -> String {
                 )
             }
         }
+        Term::Arith { op, args } => {
+            let rendered = args
+                .iter()
+                .map(|term| render_term(term, prelude))
+                .collect::<Vec<_>>()
+                .join(" ");
+            match op {
+                ArithOp::Add => format!(
+                    "({})",
+                    args.iter()
+                        .map(|term| render_term(term, prelude))
+                        .collect::<Vec<_>>()
+                        .join(" + ")
+                ),
+                ArithOp::Sub => format!(
+                    "({})",
+                    args.iter()
+                        .map(|term| render_term(term, prelude))
+                        .collect::<Vec<_>>()
+                        .join(" - ")
+                ),
+                ArithOp::Mul => format!(
+                    "({})",
+                    args.iter()
+                        .map(|term| render_term(term, prelude))
+                        .collect::<Vec<_>>()
+                        .join(" * ")
+                ),
+                ArithOp::Neg => format!("(- {})", rendered),
+            }
+        }
         Term::Eq(left, right) => format!(
             "{} = {}",
             render_term(left, prelude),
@@ -449,7 +539,7 @@ fn render_term(term: &Term, prelude: &LeanPrelude) -> String {
 
 fn parenthesize(term: &Term, prelude: &LeanPrelude) -> String {
     match term {
-        Term::Var(_) | Term::Bool(_) | Term::Int(_) | Term::App { .. } => {
+        Term::Var(_) | Term::Bool(_) | Term::Int(_) | Term::App { .. } | Term::Arith { .. } => {
             render_term(term, prelude)
         }
         _ => format!("({})", render_term(term, prelude)),
@@ -461,6 +551,11 @@ fn collect_term_symbols(term: &Term, symbols: &mut BTreeSet<String>) {
         Term::Var(_) | Term::Bool(_) | Term::Int(_) => {}
         Term::App { function, args } => {
             symbols.insert(function.clone());
+            for arg in args {
+                collect_term_symbols(arg, symbols);
+            }
+        }
+        Term::Arith { args, .. } => {
             for arg in args {
                 collect_term_symbols(arg, symbols);
             }
@@ -547,8 +642,8 @@ mod tests {
                 Term::app("combine", [Term::var("b"), Term::var("a")]),
             ),
         )
-        .with_decl("a", Sort::Int)
-        .with_decl("b", Sort::Int);
+        .with_variable("a", Sort::Int)
+        .with_variable("b", Sort::Int);
 
         let text = export_module("KarpalVerify", &[obligation]);
         assert!(text.contains("namespace KarpalVerify"));
@@ -591,8 +686,8 @@ mod tests {
                 Term::app("combine-op", [Term::var("b"), Term::var("a")]),
             ),
         )
-        .with_decl("a", Sort::Int)
-        .with_decl("b", Sort::Int);
+        .with_variable("a", Sort::Int)
+        .with_variable("b", Sort::Int);
 
         let export = export("KarpalVerify", &[obligation]);
         assert_eq!(export.prelude.aliases.len(), 1);

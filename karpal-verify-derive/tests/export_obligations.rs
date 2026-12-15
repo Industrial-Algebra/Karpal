@@ -66,9 +66,11 @@ fn macro_exports_semiring_bundle() {
         .iter()
         .map(|obligation| obligation.name.as_str())
         .collect::<Vec<_>>();
-    assert_eq!(bundle.obligations().len(), 9);
+    assert_eq!(bundle.obligations().len(), 11);
     assert!(names.contains(&"left_distributivity"));
     assert!(names.contains(&"right_distributivity"));
+    assert!(names.contains(&"left_annihilation"));
+    assert!(names.contains(&"right_annihilation"));
 }
 
 struct RingLike;
@@ -89,9 +91,9 @@ fn macro_exports_ring_bundle() {
         .iter()
         .map(|obligation| obligation.name.as_str())
         .collect::<Vec<_>>();
-    assert_eq!(bundle.obligations().len(), 11);
-    assert!(names.contains(&"add_left_inverse"));
-    assert!(names.contains(&"add_right_inverse"));
+    assert_eq!(bundle.obligations().len(), 13);
+    assert!(names.contains(&"additive_left_inverse"));
+    assert!(names.contains(&"additive_right_inverse"));
 }
 
 struct LatticeLike;

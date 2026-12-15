@@ -19,6 +19,8 @@ pub mod export;
 #[cfg(any(feature = "std", feature = "alloc"))]
 pub mod gpu;
 #[cfg(any(feature = "std", feature = "alloc"))]
+pub mod hash;
+#[cfg(any(feature = "std", feature = "alloc"))]
 pub mod kani;
 #[cfg(any(feature = "std", feature = "alloc"))]
 pub mod lean;
@@ -79,7 +81,10 @@ pub use lean::{
     export_module as export_lean_module, export_module_with_prelude, export_with_prelude,
 };
 #[cfg(any(feature = "std", feature = "alloc"))]
-pub use obligation::{Declaration, Obligation, Origin, ProofDialect, Sort, Term, VerificationTier};
+pub use obligation::{
+    ArithOp, Declaration, Obligation, ObligationError, Origin, Parameter, ProofDialect, Sort,
+    SymbolDeclaration, Term, VerificationTier,
+};
 #[cfg(any(feature = "std", feature = "alloc"))]
 pub use proof_bridge::{ProofBridge, ProofEvidence};
 #[cfg(feature = "std")]
@@ -99,7 +104,9 @@ pub use session::{
     VerificationSession, verify_bundle, verify_bundle_with_ci_outputs,
 };
 #[cfg(any(feature = "std", feature = "alloc"))]
-pub use signature::{AlgebraicSignature, BinarySymbol, ConstantSymbol, UnarySymbol};
+pub use signature::{
+    AlgebraicSignature, BinarySymbol, ConstantSymbol, SignatureError, UnarySymbol,
+};
 #[cfg(any(feature = "std", feature = "alloc"))]
 pub use smt::{SmtLib2, export_obligation as export_smt_obligation};
 #[cfg(any(feature = "std", feature = "alloc"))]

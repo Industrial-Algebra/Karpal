@@ -565,11 +565,12 @@ mod tests {
     #[test]
     fn dry_run_report_attaches_results_to_all_obligations() {
         let sig = AlgebraicSignature::monoid(Sort::Int, "combine", "e");
-        let bundle = ObligationBundle::monoid(
+        let bundle = ObligationBundle::monoid_in(
             "sum_monoid",
             Origin::new("karpal-core", "Monoid for Sum<i32>"),
             &sig,
-        );
+        )
+        .expect("roles should resolve");
         let layout = ArtifactLayout::new("target/karpal-verify-report-test");
         let artifacts = dry_run_bundle_artifacts(
             &bundle,
@@ -597,11 +598,12 @@ mod tests {
     #[test]
     fn successful_execution_yields_certificates() {
         let sig = AlgebraicSignature::semigroup(Sort::Int, "combine");
-        let bundle = ObligationBundle::semigroup(
+        let bundle = ObligationBundle::semigroup_in(
             "sum_semigroup",
             Origin::new("karpal-core", "Semigroup for Sum<i32>"),
             &sig,
-        );
+        )
+        .expect("roles should resolve");
         let layout = ArtifactLayout::new("target/karpal-verify-report-test-2");
         let artifacts = dry_run_bundle_artifacts(
             &bundle,
@@ -729,11 +731,12 @@ mod tests {
     #[test]
     fn theorem_mapping_uses_exported_theorem_identity_not_obligation_name() {
         let sig = AlgebraicSignature::semiring(Sort::Int, "add", "mul", "zero", "one");
-        let bundle = ObligationBundle::semiring(
+        let bundle = ObligationBundle::semiring_in(
             "sum_semiring",
             Origin::new("karpal-core", "Semiring for Sum<i32>"),
             &sig,
-        );
+        )
+        .expect("roles should resolve");
         let layout = ArtifactLayout::new("target/karpal-verify-report-test-3");
         let artifacts = dry_run_bundle_artifacts(
             &bundle,
@@ -801,11 +804,12 @@ mod tests {
     #[test]
     fn theorem_mapping_can_fall_back_to_exported_line_spans() {
         let sig = AlgebraicSignature::semiring(Sort::Int, "add", "mul", "zero", "one");
-        let bundle = ObligationBundle::semiring(
+        let bundle = ObligationBundle::semiring_in(
             "sum_semiring",
             Origin::new("karpal-core", "Semiring for Sum<i32>"),
             &sig,
-        );
+        )
+        .expect("roles should resolve");
         let layout = ArtifactLayout::new("target/karpal-verify-report-test-4");
         let artifacts = dry_run_bundle_artifacts(
             &bundle,

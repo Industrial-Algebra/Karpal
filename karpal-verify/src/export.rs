@@ -64,7 +64,9 @@ mod tests {
     #[test]
     fn smt_bundle_export_returns_one_script_per_obligation() {
         let sig = AlgebraicSignature::monoid(Sort::Int, "combine", "e");
-        let bundle = ObligationBundle::monoid("sum", Origin::new("karpal-core", "Sum<i32>"), &sig);
+        let bundle =
+            ObligationBundle::monoid_in("sum", Origin::new("karpal-core", "Sum<i32>"), &sig)
+                .expect("roles should resolve");
         let scripts = export_smt_bundle(&bundle);
         assert_eq!(scripts.len(), 3);
         assert!(scripts[0].1.contains("(check-sat)"));
@@ -73,7 +75,8 @@ mod tests {
     #[test]
     fn lean_bundle_export_contains_multiple_theorems() {
         let sig = AlgebraicSignature::group(Sort::Int, "combine", "e", "inv");
-        let bundle = ObligationBundle::group("sum", Origin::new("karpal-algebra", "i32"), &sig);
+        let bundle = ObligationBundle::group_in("sum", Origin::new("karpal-algebra", "i32"), &sig)
+            .expect("roles should resolve");
         let module = export_lean_bundle("KarpalVerify", &bundle);
         assert!(module.contains("theorem associativity"));
         assert!(module.contains("theorem left_inverse"));
@@ -93,7 +96,8 @@ mod tests {
     fn lean_bundle_export_with_prelude_renders_imports() {
         let sig = AlgebraicSignature::semigroup(Sort::Int, "combine");
         let bundle =
-            ObligationBundle::semigroup("sum", Origin::new("karpal-core", "Sum<i32>"), &sig);
+            ObligationBundle::semigroup_in("sum", Origin::new("karpal-core", "Sum<i32>"), &sig)
+                .expect("roles should resolve");
         let module = export_lean_bundle_with_prelude(
             "KarpalVerify",
             &bundle,

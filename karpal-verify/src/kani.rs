@@ -10,7 +10,10 @@ use alloc::{
 #[cfg(feature = "std")]
 use std::{format, string::String, vec::Vec};
 
-use crate::{Obligation, ObligationBundle, Term};
+use crate::{
+    Obligation, ObligationBundle, Term,
+    obligation::{ArithOp, Declaration},
+};
 
 /// Generated Kani proof harness for one obligation.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -47,10 +50,44 @@ fn render_kani_harness(harness_name: &str, obligation: &Obligation) -> String {
     source.push_str("#[kani::proof]\n");
     source.push_str(&format!("fn {harness_name}() {{\n"));
     for decl in &obligation.declarations {
-        source.push_str(&format!(
-            "    let {} = kani::any();\n",
-            sanitize_ident(&decl.name)
-        ));
+        match decl {
+            Declaration::Variable { name, .. } => {
+                source.push_str(&format!(
+                    "    let {} = kani::any();\n",
+                    sanitize_ident(name)
+                ));
+            }
+            Declaration::Symbol(symbol) => {
+                let name = sanitize_ident(&symbol.name);
+                match &symbol.body {
+                    None => source.push_str(&format!(
+                        "    let {} = panic!(\"Karpal: symbol `{}` has no definition; a Kani harness needs one\");\n",
+                        name, symbol.name
+                    )),
+                    Some(body) if symbol.parameters.is_empty() => source.push_str(&format!(
+                        "    let {}: i64 = {};\n",
+                        name,
+                        render_kani_term(body)
+                    )),
+                    Some(body) => {
+                        let params = symbol
+                            .parameters
+                            .iter()
+                            .map(|parameter| {
+                                format!("{}: i64", sanitize_ident(&parameter.name))
+                            })
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        source.push_str(&format!(
+                            "    let {} = |{}| {};\n",
+                            name,
+                            params,
+                            render_kani_term(body)
+                        ));
+                    }
+                }
+            }
+        }
     }
     source.push_str("    // Kani backend skeleton generated from Karpal obligation IR.\n");
     source.push_str(&format!("    // property: {}\n", obligation.property));
@@ -96,14 +133,41 @@ fn render_kani_term(term: &Term) -> String {
         Term::Var(name) => sanitize_ident(name),
         Term::Bool(value) => value.to_string(),
         Term::Int(value) => value.to_string(),
-        Term::App { function, args } => format!(
-            "{}({})",
-            sanitize_ident(function),
-            args.iter()
-                .map(render_kani_term)
-                .collect::<Vec<_>>()
-                .join(", ")
-        ),
+        Term::App { function, args } => {
+            if args.is_empty() {
+                sanitize_ident(function)
+            } else {
+                format!(
+                    "{}({})",
+                    sanitize_ident(function),
+                    args.iter()
+                        .map(render_kani_term)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
+            }
+        }
+        Term::Arith { op, args } => match (op, args.as_slice()) {
+            (ArithOp::Add, [a, b]) => format!(
+                "({}.wrapping_add({}))",
+                render_kani_term(a),
+                render_kani_term(b)
+            ),
+            (ArithOp::Sub, [a, b]) => format!(
+                "({}.wrapping_sub({}))",
+                render_kani_term(a),
+                render_kani_term(b)
+            ),
+            (ArithOp::Mul, [a, b]) => format!(
+                "({}.wrapping_mul({}))",
+                render_kani_term(a),
+                render_kani_term(b)
+            ),
+            (ArithOp::Neg, [a]) => {
+                format!("({}.wrapping_neg())", render_kani_term(a))
+            }
+            _ => "0".to_string(),
+        },
         other => render_kani_bool(other),
     }
 }
@@ -154,7 +218,8 @@ mod tests {
     fn kani_backend_exports_one_harness_per_bundle_obligation() {
         let signature = AlgebraicSignature::monoid(Sort::Int, "combine", "empty");
         let bundle =
-            ObligationBundle::monoid("sum", Origin::new("karpal-core", "Sum<i32>"), &signature);
+            ObligationBundle::monoid_in("sum", Origin::new("karpal-core", "Sum<i32>"), &signature)
+                .expect("roles should resolve");
 
         let harnesses = export_kani_bundle(&bundle);
 

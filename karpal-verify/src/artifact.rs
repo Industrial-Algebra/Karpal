@@ -424,7 +424,9 @@ mod tests {
     #[test]
     fn dry_run_creates_expected_paths_and_plans() {
         let sig = AlgebraicSignature::monoid(Sort::Int, "combine", "e");
-        let bundle = ObligationBundle::monoid("sum", Origin::new("karpal-core", "Sum<i32>"), &sig);
+        let bundle =
+            ObligationBundle::monoid_in("sum", Origin::new("karpal-core", "Sum<i32>"), &sig)
+                .expect("roles should resolve");
         let layout = ArtifactLayout::new("target/karpal-verify-test");
         let batch = dry_run_bundle_artifacts(
             &bundle,
@@ -501,7 +503,8 @@ mod tests {
     fn write_bundle_artifacts_writes_files() {
         let sig = AlgebraicSignature::semigroup(Sort::Int, "combine");
         let bundle =
-            ObligationBundle::semigroup("sum", Origin::new("karpal-core", "Sum<i32>"), &sig);
+            ObligationBundle::semigroup_in("sum", Origin::new("karpal-core", "Sum<i32>"), &sig)
+                .expect("roles should resolve");
         let temp = std::env::temp_dir().join("karpal_verify_artifacts_test");
         if temp.exists() {
             let _ = fs::remove_dir_all(&temp);

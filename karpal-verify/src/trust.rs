@@ -11,7 +11,7 @@ use alloc::{
 #[cfg(feature = "std")]
 use std::string::String;
 
-use crate::Obligation;
+use crate::{Obligation, hash::sha256_hex};
 
 use karpal_proof::Proven;
 
@@ -60,6 +60,9 @@ pub struct Certificate {
     pub backend: &'static str,
     pub backend_version: Option<String>,
     pub obligation: String,
+    /// A digest of the obligation's full canonical encoding (name, property,
+    /// origin, tier, declarations, assumptions, conclusion). It identifies
+    /// the statement; it is not evidence.
     pub obligation_digest: Option<String>,
     pub witness_ref: String,
     pub artifact_path: Option<String>,
@@ -113,12 +116,7 @@ impl Certificate {
 }
 
 fn obligation_digest(obligation: &Obligation) -> String {
-    let mut hash: u64 = 0xcbf29ce484222325;
-    for byte in obligation.summary().bytes() {
-        hash ^= u64::from(byte);
-        hash = hash.wrapping_mul(0x100000001b3);
-    }
-    format!("fnv1a64:{hash:016x}")
+    sha256_hex(obligation.canonical().as_bytes())
 }
 
 /// Explicit trust boundary for externally-certified values.
@@ -241,12 +239,8 @@ mod tests {
             .with_backend_version("4.13.0");
         assert_eq!(cert.backend, "smtlib2");
         assert!(cert.obligation.contains("associativity"));
-        assert!(
-            cert.obligation_digest
-                .as_deref()
-                .unwrap()
-                .starts_with("fnv1a64:")
-        );
+        let expected = sha256_hex(obligation.canonical().as_bytes());
+        assert_eq!(cert.obligation_digest.as_deref(), Some(expected.as_str()));
     }
 
     #[test]

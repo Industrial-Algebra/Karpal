@@ -507,11 +507,12 @@ mod tests {
 
     fn sample_session(root: &Path) -> VerificationSession {
         let sig = AlgebraicSignature::monoid(Sort::Int, "combine", "e");
-        let bundle = ObligationBundle::monoid(
+        let bundle = ObligationBundle::monoid_in(
             "sum_monoid",
             Origin::new("karpal-core", "Monoid for Sum<i32>"),
             &sig,
-        );
+        )
+        .expect("roles should resolve");
 
         VerificationSession::new(bundle, ArtifactLayout::new(root), "KarpalVerify")
     }
