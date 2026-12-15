@@ -61,9 +61,10 @@ pub use amari::{
 pub use amari_flynn::{ensures_expected, prob_ensures, prob_requires};
 #[cfg(feature = "std")]
 pub use artifact::{
-    ArtifactBatch, ArtifactKind, ArtifactLayout, ArtifactRecord, LEAN_MANIFEST_SCHEMA_VERSION,
-    LeanManifest, LeanManifestAlias, LeanManifestPrelude, LeanManifestProject,
-    LeanManifestReportFiles, LeanManifestTheorem, dry_run_bundle_artifacts, write_bundle_artifacts,
+    ArtifactBatch, ArtifactError, ArtifactKind, ArtifactLayout, ArtifactRecord,
+    LEAN_MANIFEST_SCHEMA_VERSION, LeanManifest, LeanManifestAlias, LeanManifestPrelude,
+    LeanManifestProject, LeanManifestReportFiles, LeanManifestTheorem, dry_run_bundle_artifacts,
+    write_bundle_artifacts,
 };
 #[cfg(any(feature = "std", feature = "alloc"))]
 pub use bundle::ObligationBundle;

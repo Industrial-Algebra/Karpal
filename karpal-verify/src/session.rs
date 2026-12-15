@@ -112,7 +112,8 @@ impl VerificationSession {
             &self.lean_module_name,
             &self.smt,
             &self.lean,
-        );
+        )
+        .expect("dry run artifacts should be created");
         dry_run_report(&self.bundle, &artifacts)
     }
 
@@ -124,13 +125,14 @@ impl VerificationSession {
             &self.lean_module_name,
             &self.smt,
             &self.lean,
-        )?;
+        )
+        .map_err(|error| io::Error::other(error.to_string()))?;
         Ok(execute_report(&self.bundle, &artifacts, runner))
     }
 
     /// Build artifacts, execute plans locally, and return the resulting verification report.
     pub fn verify_local_report(&self) -> io::Result<VerificationReport> {
-        self.verify_report(&LocalProcessRunner)
+        self.verify_report(&LocalProcessRunner::new())
     }
 
     /// Build artifacts, execute plans, and write JSON / Markdown summaries beside them.
@@ -144,7 +146,8 @@ impl VerificationSession {
             &self.lean_module_name,
             &self.smt,
             &self.lean,
-        )?;
+        )
+        .map_err(|error| io::Error::other(error.to_string()))?;
         let report = execute_report(&self.bundle, &artifacts, runner);
         let report_files = write_report_files(
             &self.layout.root,
@@ -163,7 +166,7 @@ impl VerificationSession {
 
     /// Build artifacts, execute plans locally, and write CI-oriented summaries.
     pub fn verify_local_with_ci_outputs(&self) -> io::Result<VerificationOutput> {
-        self.verify_with_ci_outputs(&LocalProcessRunner)
+        self.verify_with_ci_outputs(&LocalProcessRunner::new())
     }
 
     /// Build artifacts via the real writer, then execute a dry-run runner.
@@ -480,7 +483,9 @@ fn render_lean_diagnostics_json(report: &VerificationReport) -> String {
 }
 
 fn path_to_string(path: &Path) -> String {
-    path.to_string_lossy().into_owned()
+    path.to_str()
+        .expect("session report path must be UTF-8")
+        .to_string()
 }
 
 #[cfg(test)]
@@ -515,7 +520,11 @@ mod tests {
                     crate::CommandKind::Smt => ExecutionStatus::Unsat,
                     crate::CommandKind::Lean | crate::CommandKind::Kani => ExecutionStatus::Success,
                 },
-                stdout: String::new(),
+                stdout: match plan.kind {
+                    crate::CommandKind::Smt => "unsat".into(),
+                    crate::CommandKind::Kani => "VERIFICATION:- SUCCESSFUL".into(),
+                    crate::CommandKind::Lean => String::new(),
+                },
                 stderr: String::new(),
                 exit_code: Some(0),
                 backend_version: Some("tool 1.0".into()),
@@ -538,6 +547,7 @@ mod tests {
                     theorem_hits: vec!["associativity".into()],
                     sorry_count: 0,
                 }),
+                artifact_digest_at_execution: None,
             }
         }
     }

@@ -42,6 +42,7 @@ impl VerifierRunner for DiagnosticRunner {
                     reason_unknown: None,
                 }),
                 lean_output: None,
+                artifact_digest_at_execution: None,
             },
             CommandKind::Lean => ExecutionResult {
                 plan: plan.clone(),
@@ -63,16 +64,18 @@ impl VerifierRunner for DiagnosticRunner {
                     theorem_hits: Vec::new(),
                     sorry_count: 0,
                 }),
+                artifact_digest_at_execution: None,
             },
             CommandKind::Kani => ExecutionResult {
                 plan: plan.clone(),
                 status: ExecutionStatus::Success,
-                stdout: String::new(),
+                stdout: "VERIFICATION:- SUCCESSFUL".into(),
                 stderr: String::new(),
                 exit_code: Some(0),
                 backend_version: None,
                 smt_output: None,
                 lean_output: None,
+                artifact_digest_at_execution: None,
             },
         }
     }
@@ -125,7 +128,8 @@ fn report_artifact_manifest_and_sidecar_json_parse_with_control_characters() {
         "KarpalVerify",
         &SmtConfig::default(),
         &LeanConfig::default(),
-    );
+    )
+    .expect("dry run artifacts should be created");
     let batch_manifest_json: serde_json::Value = serde_json::from_str(
         &batch
             .lean_manifest

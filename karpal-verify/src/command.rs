@@ -142,11 +142,27 @@ pub struct InvocationPlan {
     pub working_directory: Option<String>,
     pub input_files: Vec<String>,
     pub obligation_id: Option<usize>,
+    /// Canonical digest of the obligation this plan verifies. `None` only for
+    /// module-level Lean plans, which verify a module rather than one statement.
+    pub statement_digest: Option<String>,
+    /// SHA-256 of the exported bytes of `input_files[0]`. `None` only for
+    /// module-level Lean plans.
+    pub artifact_digest: Option<String>,
 }
 
 impl InvocationPlan {
     pub fn with_obligation_id(mut self, obligation_id: usize) -> Self {
         self.obligation_id = Some(obligation_id);
+        self
+    }
+
+    pub fn with_statement_digest(mut self, digest: impl Into<String>) -> Self {
+        self.statement_digest = Some(digest.into());
+        self
+    }
+
+    pub fn with_artifact_digest(mut self, digest: impl Into<String>) -> Self {
+        self.artifact_digest = Some(digest.into());
         self
     }
 
@@ -182,6 +198,8 @@ impl InvocationPlan {
             working_directory,
             input_files: vec![path_to_string(&script)],
             obligation_id: None,
+            statement_digest: None,
+            artifact_digest: None,
         }
     }
 
@@ -202,6 +220,8 @@ impl InvocationPlan {
                     working_directory,
                     input_files: vec![path_to_string(&module)],
                     obligation_id: None,
+                    statement_digest: None,
+                    artifact_digest: None,
                 }
             }
             LeanDriver::LakeEnv => {
@@ -210,8 +230,9 @@ impl InvocationPlan {
                 let relative_module = module
                     .strip_prefix(root)
                     .unwrap_or(&module)
-                    .to_string_lossy()
-                    .into_owned();
+                    .to_str()
+                    .expect("Lean module path is UTF-8")
+                    .to_string();
                 let mut args = config.lake_args.clone();
                 args.push("env".into());
                 args.push(config.executable.clone());
@@ -228,6 +249,8 @@ impl InvocationPlan {
                         path_to_string(&root.join("lean-toolchain")),
                     ],
                     obligation_id: None,
+                    statement_digest: None,
+                    artifact_digest: None,
                 }
             }
             LeanDriver::LakeBuild => {
@@ -252,6 +275,8 @@ impl InvocationPlan {
                         path_to_string(&root.join("lean-toolchain")),
                     ],
                     obligation_id: None,
+                    statement_digest: None,
+                    artifact_digest: None,
                 }
             }
         }
@@ -274,6 +299,8 @@ impl InvocationPlan {
             working_directory,
             input_files: vec![path_to_string(&harness)],
             obligation_id: None,
+            statement_digest: None,
+            artifact_digest: None,
         }
     }
 }
@@ -299,7 +326,9 @@ fn path_arg_for_working_directory(path: &Path, working_directory: Option<&str>) 
 
 #[cfg(feature = "std")]
 fn path_to_string(path: &Path) -> String {
-    path.to_string_lossy().into_owned()
+    path.to_str()
+        .expect("verification command path must be UTF-8")
+        .to_string()
 }
 
 fn shell_escape(arg: &str) -> String {
@@ -326,6 +355,8 @@ mod tests {
             working_directory: None,
             input_files: vec!["My File.lean".into()],
             obligation_id: None,
+            statement_digest: None,
+            artifact_digest: None,
         };
         assert!(plan.render_shell().contains("'My File.lean'"));
     }

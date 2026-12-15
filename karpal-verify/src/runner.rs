@@ -2,12 +2,20 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use crate::{
-    Certificate, CommandKind, InvocationPlan, LeanCertificate, LeanTheorem, SmtCertificate,
-    VerificationBackend,
+    Certificate, CommandKind, InvocationPlan, LeanCertificate, LeanTheorem, Obligation,
+    SmtCertificate, TrustError, VerificationBackend, trust::obligation_digest,
 };
 
 #[cfg(feature = "std")]
-use std::process::Command;
+use crate::hash::sha256_hex;
+#[cfg(feature = "std")]
+use core::time::Duration;
+#[cfg(feature = "std")]
+use std::{
+    fs,
+    process::{Command, Stdio},
+    time::Instant,
+};
 
 #[cfg(not(feature = "std"))]
 use alloc::{string::String, vec::Vec};
@@ -123,6 +131,7 @@ pub struct ExecutionResult {
     pub backend_version: Option<String>,
     pub smt_output: Option<SmtOutput>,
     pub lean_output: Option<LeanOutput>,
+    pub artifact_digest_at_execution: Option<String>,
 }
 
 impl ExecutionResult {
@@ -135,37 +144,62 @@ impl ExecutionResult {
     }
 
     pub fn is_trusted_success(&self) -> bool {
+        if self.exit_code != Some(0) {
+            return false;
+        }
+        if classify_status(self.plan.kind, true, &self.stdout, &self.stderr) != self.status {
+            return false;
+        }
         let policy = self.verification_policy();
-        if self.exit_code != Some(0) || !policy.accepts(self.status) {
+        if !policy.accepts(self.status) {
             return false;
         }
         match self.plan.kind {
             CommandKind::Smt => {
+                if !self.stderr.is_empty() {
+                    return false;
+                }
                 let Some(output) = &self.smt_output else {
                     return false;
                 };
                 if !output.error_lines.is_empty() || output.statuses.len() != 1 {
                     return false;
                 }
-                let verdict_status = match output.verdict() {
-                    SmtVerdict::Sat => ExecutionStatus::Sat,
-                    SmtVerdict::Unsat => ExecutionStatus::Unsat,
-                    SmtVerdict::Unknown => ExecutionStatus::Unknown,
-                    SmtVerdict::Untrusted(_) => return false,
-                };
-                verdict_status == policy.success_status
+                match output.verdict() {
+                    SmtVerdict::Sat => policy.success_status == ExecutionStatus::Sat,
+                    SmtVerdict::Unsat => policy.success_status == ExecutionStatus::Unsat,
+                    SmtVerdict::Unknown => policy.success_status == ExecutionStatus::Unknown,
+                    SmtVerdict::Untrusted(_) => false,
+                }
             }
             CommandKind::Lean => self
                 .lean_output
                 .as_ref()
-                .is_some_and(|output| output.sorry_count == 0),
-            CommandKind::Kani => true,
+                .is_some_and(|output| output.error_count() == 0 && output.sorry_count == 0),
+            CommandKind::Kani => {
+                let (success, failed) = kani_completion_records(&self.stdout, &self.stderr);
+                success && !failed
+            }
         }
     }
 
-    pub fn certificate_for_obligation(&self, obligation: &str) -> Option<Certificate> {
+    pub fn belongs_to(&self, plan: &InvocationPlan) -> bool {
+        self.plan == *plan
+    }
+
+    pub fn certificate_for(
+        &self,
+        obligation: &Obligation,
+    ) -> Result<Option<Certificate>, TrustError> {
+        let expected = obligation_digest(obligation);
+        if self.plan.statement_digest.as_deref() != Some(expected.as_str()) {
+            return Err(TrustError {
+                expected,
+                found: self.plan.statement_digest.clone(),
+            });
+        }
         if !self.is_trusted_success() {
-            return None;
+            return Ok(None);
         }
 
         let backend = match self.plan.kind {
@@ -181,14 +215,29 @@ impl ExecutionResult {
         );
 
         let artifact_path = self.plan.input_files.first().cloned();
-        let mut cert = Certificate::new(backend, obligation, witness);
+        let mut cert = Certificate::new(backend, obligation.summary(), witness)
+            .with_obligation_digest(expected);
         if let Some(version) = &self.backend_version {
             cert = cert.with_backend_version(version.clone());
         }
         if let Some(path) = artifact_path {
             cert = cert.with_artifact_path(path);
         }
-        Some(cert)
+        Ok(Some(cert))
+    }
+
+    pub(crate) fn foreign_plan_result(plan: &InvocationPlan) -> Self {
+        Self {
+            plan: plan.clone(),
+            status: ExecutionStatus::Failure,
+            stdout: String::new(),
+            stderr: "runner returned a result for a different plan".into(),
+            exit_code: None,
+            backend_version: None,
+            smt_output: None,
+            lean_output: None,
+            artifact_digest_at_execution: None,
+        }
     }
 }
 
@@ -197,7 +246,17 @@ pub trait VerifierRunner {
     fn run(&self, plan: &InvocationPlan) -> ExecutionResult;
 
     fn run_all(&self, plans: &[InvocationPlan]) -> Vec<ExecutionResult> {
-        plans.iter().map(|plan| self.run(plan)).collect()
+        plans
+            .iter()
+            .map(|plan| {
+                let result = self.run(plan);
+                if result.belongs_to(plan) {
+                    result
+                } else {
+                    ExecutionResult::foreign_plan_result(plan)
+                }
+            })
+            .collect()
     }
 }
 
@@ -215,38 +274,167 @@ impl VerifierRunner for DryRunner {
             backend_version: None,
             smt_output: None,
             lean_output: None,
+            artifact_digest_at_execution: None,
         }
     }
 }
 
 /// Local process runner using `std::process::Command`.
 #[cfg(feature = "std")]
-pub struct LocalProcessRunner;
+#[derive(Debug, Clone)]
+pub struct LocalProcessRunner {
+    per_process: Duration,
+}
+
+/// The default runner value (600 s per-process deadline), kept for existing
+/// callers that use `LocalProcessRunner` as a value.
+#[cfg(feature = "std")]
+#[allow(non_upper_case_globals)]
+pub const LocalProcessRunner: LocalProcessRunner = LocalProcessRunner {
+    per_process: Duration::from_secs(600),
+};
+
+#[cfg(feature = "std")]
+impl LocalProcessRunner {
+    pub fn new() -> Self {
+        Self {
+            per_process: Duration::from_secs(600),
+        }
+    }
+
+    pub fn with_deadline(mut self, per_process: core::time::Duration) -> Self {
+        self.per_process = per_process;
+        self
+    }
+}
+
+#[cfg(feature = "std")]
+impl Default for LocalProcessRunner {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 #[cfg(feature = "std")]
 impl VerifierRunner for LocalProcessRunner {
     fn run(&self, plan: &InvocationPlan) -> ExecutionResult {
+        let artifact_digest_at_execution = plan
+            .input_files
+            .first()
+            .and_then(|path| fs::read(path).ok())
+            .map(|bytes| sha256_hex(&bytes));
+        if let Some(expected) = &plan.artifact_digest
+            && artifact_digest_at_execution.as_deref() != Some(expected.as_str())
+        {
+            let found = artifact_digest_at_execution
+                .clone()
+                .unwrap_or_else(|| "missing".into());
+            return ExecutionResult {
+                plan: plan.clone(),
+                status: ExecutionStatus::Failure,
+                stdout: String::new(),
+                stderr: format!("artifact changed after export: {expected} != {found}"),
+                exit_code: None,
+                backend_version: None,
+                smt_output: None,
+                lean_output: None,
+                artifact_digest_at_execution,
+            };
+        }
+
         let mut command = Command::new(&plan.executable);
         command.args(&plan.args);
         if let Some(dir) = &plan.working_directory {
             command.current_dir(dir);
         }
+        command.stdout(Stdio::piped()).stderr(Stdio::piped());
 
-        let backend_version = probe_backend_version(&plan.executable);
+        let backend_version =
+            probe_backend_version(&plan.executable, plan.working_directory.as_deref());
 
-        match command.output() {
+        let mut child = match command.spawn() {
+            Ok(child) => child,
+            Err(err) => {
+                return ExecutionResult {
+                    plan: plan.clone(),
+                    status: ExecutionStatus::Failure,
+                    stdout: String::new(),
+                    stderr: err.to_string(),
+                    exit_code: None,
+                    backend_version,
+                    smt_output: None,
+                    lean_output: None,
+                    artifact_digest_at_execution,
+                };
+            }
+        };
+
+        let started = Instant::now();
+        loop {
+            match child.try_wait() {
+                Ok(Some(_)) => break,
+                Ok(None) => {
+                    let elapsed = started.elapsed();
+                    if elapsed >= self.per_process {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        return ExecutionResult {
+                            plan: plan.clone(),
+                            status: ExecutionStatus::Failure,
+                            stdout: String::new(),
+                            stderr: format!(
+                                "deadline exceeded after {}s",
+                                self.per_process.as_secs()
+                            ),
+                            exit_code: None,
+                            backend_version,
+                            smt_output: None,
+                            lean_output: None,
+                            artifact_digest_at_execution,
+                        };
+                    }
+                    let remaining = self.per_process.saturating_sub(elapsed);
+                    std::thread::sleep(remaining.min(Duration::from_millis(100)));
+                }
+                Err(err) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return ExecutionResult {
+                        plan: plan.clone(),
+                        status: ExecutionStatus::Failure,
+                        stdout: String::new(),
+                        stderr: err.to_string(),
+                        exit_code: None,
+                        backend_version,
+                        smt_output: None,
+                        lean_output: None,
+                        artifact_digest_at_execution,
+                    };
+                }
+            }
+        }
+
+        match child.wait_with_output() {
             Ok(output) => {
                 let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
-                let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+                let mut stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+                let process_success = output.status.success();
+                let mut status = classify_status(plan.kind, process_success, &stdout, &stderr);
+                if plan.kind == CommandKind::Kani && !kani_has_completion_record(&stdout, &stderr) {
+                    if !stderr.is_empty() && !stderr.ends_with('\n') {
+                        stderr.push('\n');
+                    }
+                    stderr.push_str("kani: no completion record");
+                    status = classify_status(plan.kind, process_success, &stdout, &stderr);
+                }
                 let smt_output = match plan.kind {
-                    CommandKind::Smt => Some(parse_smt_output(&stdout)),
+                    CommandKind::Smt => Some(parse_smt_output(&stdout, &stderr)),
                     CommandKind::Lean | CommandKind::Kani => None,
                 };
                 let lean_output = match plan.kind {
                     CommandKind::Lean => Some(parse_lean_output(&stdout, &stderr)),
                     CommandKind::Smt | CommandKind::Kani => None,
                 };
-                let status = classify_status(plan.kind, output.status.success(), &stdout, &stderr);
                 ExecutionResult {
                     plan: plan.clone(),
                     status,
@@ -256,6 +444,7 @@ impl VerifierRunner for LocalProcessRunner {
                     backend_version,
                     smt_output,
                     lean_output,
+                    artifact_digest_at_execution,
                 }
             }
             Err(err) => ExecutionResult {
@@ -267,6 +456,7 @@ impl VerifierRunner for LocalProcessRunner {
                 backend_version,
                 smt_output: None,
                 lean_output: None,
+                artifact_digest_at_execution,
             },
         }
     }
@@ -283,7 +473,7 @@ fn classify_status(
             if !process_success {
                 return ExecutionStatus::Failure;
             }
-            match parse_smt_output(stdout).verdict() {
+            match parse_smt_output(stdout, stderr).verdict() {
                 SmtVerdict::Unsat => ExecutionStatus::Unsat,
                 SmtVerdict::Sat => ExecutionStatus::Sat,
                 SmtVerdict::Unknown => ExecutionStatus::Unknown,
@@ -298,10 +488,12 @@ fn classify_status(
                 ExecutionStatus::Failure
             }
         }
-        // Kani's own text is not interpreted because no Kani was available to learn its
-        // transcript format from; a Kani run is only ever as trusted as its exit status.
+        // The positive completion record is Kani's documented summary format;
+        // U4 confirms it against a live run. Until then Kani certifies nothing
+        // whose transcript lacks the record (fail-closed either way).
         CommandKind::Kani => {
-            if process_success {
+            let (success, failed) = kani_completion_records(stdout, stderr);
+            if process_success && success && !failed {
                 ExecutionStatus::Success
             } else {
                 ExecutionStatus::Failure
@@ -310,8 +502,28 @@ fn classify_status(
     }
 }
 
-/// Parse SMT solver output into structured details.
-pub fn parse_smt_output(stdout: &str) -> SmtOutput {
+fn kani_completion_records(stdout: &str, stderr: &str) -> (bool, bool) {
+    let mut success = false;
+    let mut failed = false;
+    for line in stdout.lines().chain(stderr.lines()) {
+        match line.trim() {
+            "VERIFICATION:- SUCCESSFUL" => success = true,
+            "VERIFICATION:- FAILED" => failed = true,
+            _ => {}
+        }
+    }
+    (success, failed)
+}
+
+fn kani_has_completion_record(stdout: &str, stderr: &str) -> bool {
+    let (success, failed) = kani_completion_records(stdout, stderr);
+    success || failed
+}
+
+/// Parse SMT solver output into structured details. Both streams are scanned:
+/// error lines may appear in either, and any non-empty stderr contributes an
+/// error line so a solver that complains cannot pass as a trusted run.
+pub fn parse_smt_output(stdout: &str, stderr: &str) -> SmtOutput {
     let mut status = None;
     let mut statuses = Vec::new();
     let mut error_lines = Vec::new();
@@ -321,37 +533,31 @@ pub fn parse_smt_output(stdout: &str) -> SmtOutput {
 
     for line in stdout.lines() {
         let trimmed = line.trim();
-        match trimmed {
-            "sat" => {
-                if status.is_none() {
-                    status = Some(ExecutionStatus::Sat);
-                }
-                statuses.push(ExecutionStatus::Sat);
-                capture_model = true;
-                continue;
-            }
-            "unsat" => {
-                if status.is_none() {
-                    status = Some(ExecutionStatus::Unsat);
-                }
-                statuses.push(ExecutionStatus::Unsat);
-                continue;
-            }
-            "unknown" => {
-                if status.is_none() {
-                    status = Some(ExecutionStatus::Unknown);
-                }
-                statuses.push(ExecutionStatus::Unknown);
-                continue;
-            }
-            _ => {}
+        if trimmed.is_empty() {
+            continue;
         }
-
-        if trimmed.starts_with("(error") || trimmed.starts_with("error:") {
+        if let Some(token) = smt_status_token(trimmed) {
+            record_smt_token(token, &mut status, &mut statuses, &mut error_lines);
+            if token == "sat" {
+                capture_model = true;
+            }
+            continue;
+        }
+        let tokens = trimmed.split_whitespace().collect::<Vec<_>>();
+        if tokens.len() > 1 && tokens.iter().all(|token| smt_status_token(token).is_some()) {
+            for token in tokens {
+                let keyword = token;
+                record_smt_token(keyword, &mut status, &mut statuses, &mut error_lines);
+                if keyword == "sat" {
+                    capture_model = true;
+                }
+            }
+            continue;
+        }
+        if is_smt_error_line(trimmed) {
             error_lines.push(trimmed.to_string());
             continue;
         }
-
         if let Some(rest) = trimmed.strip_prefix("(:reason-unknown") {
             reason_unknown = Some(
                 rest.trim()
@@ -362,10 +568,28 @@ pub fn parse_smt_output(stdout: &str) -> SmtOutput {
             );
             continue;
         }
-
         if capture_model && !trimmed.is_empty() {
             model_lines.push(trimmed.to_string());
         }
+    }
+
+    for line in stderr.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Some(token) = smt_status_token(trimmed) {
+            record_smt_token(token, &mut status, &mut statuses, &mut error_lines);
+            continue;
+        }
+        if is_smt_error_line(trimmed) {
+            error_lines.push(trimmed.to_string());
+        }
+    }
+
+    if !stderr.is_empty() {
+        let first_line = stderr.lines().next().unwrap_or_default();
+        error_lines.push(format!("solver wrote to stderr: {first_line}"));
     }
 
     SmtOutput {
@@ -377,9 +601,47 @@ pub fn parse_smt_output(stdout: &str) -> SmtOutput {
     }
 }
 
+fn smt_status_token(token: &str) -> Option<&str> {
+    match token {
+        "sat" | "unsat" | "unknown" | "unsupported" => Some(token),
+        _ => None,
+    }
+}
+
+fn record_smt_token(
+    token: &str,
+    status: &mut Option<ExecutionStatus>,
+    statuses: &mut Vec<ExecutionStatus>,
+    error_lines: &mut Vec<String>,
+) {
+    let parsed = match token {
+        "sat" => ExecutionStatus::Sat,
+        "unsat" => ExecutionStatus::Unsat,
+        "unknown" | "unsupported" => ExecutionStatus::Unknown,
+        _ => return,
+    };
+    if status.is_none() {
+        *status = Some(parsed);
+    }
+    statuses.push(parsed);
+    if token == "unsupported" {
+        error_lines.push("solver reported unsupported".to_string());
+    }
+}
+
+fn is_smt_error_line(trimmed: &str) -> bool {
+    if trimmed.starts_with("error") {
+        return true;
+    }
+    if let Some(rest) = trimmed.strip_prefix('(') {
+        return rest.trim_start().starts_with("error");
+    }
+    false
+}
+
 /// Parse the first SMT solver status token from stdout.
 pub fn parse_smt_status(stdout: &str) -> Option<ExecutionStatus> {
-    parse_smt_output(stdout).status
+    parse_smt_output(stdout, "").status
 }
 
 impl LeanOutput {
@@ -422,33 +684,60 @@ fn diagnostic_matches_theorem(diagnostic: &LeanDiagnostic, theorem: &LeanTheorem
 }
 
 /// Parse Lean stdout/stderr into structured diagnostics and theorem references.
+/// Transcript-wide rules are applied to every line of both streams: any line
+/// containing `sorry` is an admission, and any line with an error marker counts
+/// as an error even when it does not parse into a diagnostic.
 pub fn parse_lean_output(stdout: &str, stderr: &str) -> LeanOutput {
     let mut diagnostics = Vec::new();
     let mut theorem_hits = Vec::new();
+    let mut sorry_count = 0usize;
 
     for line in stdout.lines().chain(stderr.lines()) {
         let trimmed = line.trim();
         if trimmed.is_empty() {
             continue;
         }
+        let lower = trimmed.to_ascii_lowercase();
+        if lower.contains("sorry") {
+            sorry_count += 1;
+        }
+        let has_error_marker = lower.contains(": error:")
+            || lower.starts_with("error:")
+            || lower.contains("\"severity\":\"error\"");
 
         if let Some(diagnostic) = parse_lean_diagnostic_line(trimmed) {
             theorem_hits.extend(diagnostic.theorem_hits.iter().cloned());
+            let diagnostic_is_error = diagnostic.severity == "error";
             diagnostics.push(diagnostic);
+            if has_error_marker && !diagnostic_is_error {
+                diagnostics.push(LeanDiagnostic {
+                    file: None,
+                    line: None,
+                    column: None,
+                    severity: "error".into(),
+                    message: trimmed.to_string(),
+                    theorem_hits: extract_theorem_hits(trimmed),
+                });
+            }
             continue;
         }
 
         theorem_hits.extend(extract_theorem_hits(trimmed));
+        if has_error_marker {
+            let synthetic_hits = extract_theorem_hits(trimmed);
+            diagnostics.push(LeanDiagnostic {
+                file: None,
+                line: None,
+                column: None,
+                severity: "error".into(),
+                message: trimmed.to_string(),
+                theorem_hits: synthetic_hits,
+            });
+        }
     }
 
     theorem_hits.sort();
     theorem_hits.dedup();
-    let sorry_count = diagnostics
-        .iter()
-        .filter(|diagnostic| {
-            diagnostic.severity == "warning" && diagnostic.message.contains("sorry")
-        })
-        .count();
 
     LeanOutput {
         diagnostics,
@@ -528,10 +817,15 @@ fn extract_theorem_hits(text: &str) -> Vec<String> {
 }
 
 #[cfg(feature = "std")]
-fn probe_backend_version(executable: &str) -> Option<String> {
+fn probe_backend_version(executable: &str, working_directory: Option<&str>) -> Option<String> {
     let probes = [["--version"], ["-version"]];
     for args in probes {
-        if let Ok(output) = Command::new(executable).args(args).output()
+        let mut command = Command::new(executable);
+        command.args(args);
+        if let Some(dir) = working_directory {
+            command.current_dir(dir);
+        }
+        if let Ok(output) = command.output()
             && output.status.success()
         {
             let text = String::from_utf8_lossy(&output.stdout).trim().to_string();
@@ -555,6 +849,8 @@ mod tests {
             working_directory: None,
             input_files: vec!["input".into()],
             obligation_id: None,
+            statement_digest: None,
+            artifact_digest: None,
         }
     }
 
@@ -568,11 +864,11 @@ mod tests {
         assert_eq!(parse_smt_status("unknown"), Some(ExecutionStatus::Unknown));
         assert_eq!(parse_smt_status("noise"), None);
 
-        let parsed = parse_smt_output("sat\n(model\n  (define-fun x () Int 1)\n)");
+        let parsed = parse_smt_output("sat\n(model\n  (define-fun x () Int 1)\n)", "");
         assert_eq!(parsed.status, Some(ExecutionStatus::Sat));
         assert!(parsed.model.as_deref().unwrap().contains("define-fun x"));
 
-        let parsed = parse_smt_output("unknown\n(:reason-unknown \"incomplete\")");
+        let parsed = parse_smt_output("unknown\n(:reason-unknown \"incomplete\")", "");
         assert_eq!(parsed.reason_unknown.as_deref(), Some("incomplete"));
     }
 
@@ -585,18 +881,28 @@ mod tests {
 
     #[test]
     fn successful_smt_result_can_yield_certificate() {
+        let obligation = Obligation::associativity(
+            "sum_assoc",
+            crate::Origin::new("karpal-core", "Semigroup for i32"),
+            crate::Sort::Int,
+            "combine",
+        );
+        let plan =
+            sample_plan(CommandKind::Smt).with_statement_digest(obligation_digest(&obligation));
         let result = ExecutionResult {
-            plan: sample_plan(CommandKind::Smt),
+            plan,
             status: ExecutionStatus::Unsat,
             stdout: "unsat".into(),
             stderr: String::new(),
             exit_code: Some(0),
             backend_version: Some("Z3 4.13.0".into()),
-            smt_output: Some(parse_smt_output("unsat")),
+            smt_output: Some(parse_smt_output("unsat", "")),
             lean_output: None,
+            artifact_digest_at_execution: None,
         };
         let cert = result
-            .certificate_for_obligation("karpal-core::Semigroup for i32 [associativity]")
+            .certificate_for(&obligation)
+            .expect("bound statement should not error")
             .expect("successful result should yield certificate");
         assert_eq!(cert.backend, "smtlib2");
         assert_eq!(cert.artifact_path.as_deref(), Some("input"));

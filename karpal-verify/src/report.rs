@@ -47,6 +47,50 @@ impl ObligationReport {
             .as_ref()
             .is_some_and(|result| result.is_trusted_success())
     }
+
+    pub fn to_json(&self) -> String {
+        format!(
+            "{{\"id\":{},\"name\":\"{}\",\"summary\":\"{}\",\"status\":\"{}\",\"artifact_path\":{},\"smt\":{},\"kani\":{}}}",
+            self.obligation_id,
+            crate::json::escape_string(&self.obligation_name),
+            crate::json::escape_string(&self.summary),
+            self.status()
+                .map(|status| format!("{status:?}"))
+                .unwrap_or_else(|| "None".into()),
+            self.artifact_path
+                .as_ref()
+                .map(|path| format!("\"{}\"", crate::json::escape_string(path)))
+                .unwrap_or_else(|| "null".into()),
+            render_backend_json(self.result.as_ref()),
+            render_backend_json(self.kani_result.as_ref())
+        )
+    }
+
+    pub fn to_markdown(&self) -> String {
+        let mut out = String::new();
+        let _ = writeln!(out, "# Obligation Report");
+        let _ = writeln!(out);
+        let _ = writeln!(out, "- Name: `{}`", self.obligation_name);
+        let _ = writeln!(out, "- Summary: `{}`", self.summary);
+        let _ = writeln!(
+            out,
+            "- Status: `{}`",
+            self.status()
+                .map(|status| format!("{status:?}"))
+                .unwrap_or_else(|| "None".into())
+        );
+        let _ = writeln!(
+            out,
+            "- SMT: {}",
+            render_backend_markdown(self.result.as_ref())
+        );
+        let _ = writeln!(
+            out,
+            "- Kani: {}",
+            render_backend_markdown(self.kani_result.as_ref())
+        );
+        out
+    }
 }
 
 /// Report for the generated Lean module.
@@ -66,6 +110,60 @@ pub struct ModuleReport {
 impl ModuleReport {
     pub fn status(&self) -> Option<ExecutionStatus> {
         self.result.as_ref().map(|result| result.status)
+    }
+}
+
+fn backend_status_name(status: ExecutionStatus) -> String {
+    format!("{status:?}").to_ascii_lowercase()
+}
+
+fn render_backend_json(result: Option<&ExecutionResult>) -> String {
+    match result {
+        None => "{\"status\":\"unrun\"}".into(),
+        Some(result) => {
+            let exit_code = result
+                .exit_code
+                .map(|code| code.to_string())
+                .unwrap_or_else(|| "null".into());
+            let artifact = result
+                .plan
+                .input_files
+                .first()
+                .map(|path| format!("\"{}\"", crate::json::escape_string(path)))
+                .unwrap_or_else(|| "null".into());
+            format!(
+                "{{\"status\":\"{}\",\"trusted\":{},\"exit_code\":{},\"artifact\":{}}}",
+                backend_status_name(result.status),
+                result.is_trusted_success(),
+                exit_code,
+                artifact
+            )
+        }
+    }
+}
+
+fn render_backend_markdown(result: Option<&ExecutionResult>) -> String {
+    match result {
+        None => "unrun".into(),
+        Some(result) => {
+            let exit_code = result
+                .exit_code
+                .map(|code| code.to_string())
+                .unwrap_or_else(|| "-".into());
+            let artifact = result
+                .plan
+                .input_files
+                .first()
+                .map(String::as_str)
+                .unwrap_or("-");
+            format!(
+                "{} (trusted={}, exit={}, artifact={})",
+                backend_status_name(result.status),
+                result.is_trusted_success(),
+                exit_code,
+                artifact
+            )
+        }
     }
 }
 
@@ -145,7 +243,7 @@ impl VerificationReport {
             }
             let _ = write!(
                 out,
-                "{{\"id\":{},\"name\":\"{}\",\"summary\":\"{}\",\"status\":\"{}\",\"artifact_path\":{},\"lean_theorem_ref\":{},\"lean_diagnostic_count\":{},\"certificate\":{},\"kani_certificate\":{},\"lean_certificate\":{}}}",
+                "{{\"id\":{},\"name\":\"{}\",\"summary\":\"{}\",\"status\":\"{}\",\"artifact_path\":{},\"lean_theorem_ref\":{},\"lean_diagnostic_count\":{},\"certificate\":{},\"kani_certificate\":{},\"lean_certificate\":{},\"smt\":{},\"kani\":{}}}",
                 obligation.obligation_id,
                 crate::json::escape_string(&obligation.obligation_name),
                 crate::json::escape_string(&obligation.summary),
@@ -178,10 +276,17 @@ impl VerificationReport {
                     .lean_certificate
                     .as_ref()
                     .map(render_certificate_json)
-                    .unwrap_or_else(|| "null".into())
+                    .unwrap_or_else(|| "null".into()),
+                render_backend_json(obligation.result.as_ref()),
+                render_backend_json(obligation.kani_result.as_ref())
             );
         }
         out.push(']');
+        let lean_result = self
+            .lean_module
+            .as_ref()
+            .and_then(|module| module.result.as_ref());
+        let _ = write!(out, ",\"lean\":{}", render_backend_json(lean_result));
         if let Some(module) = &self.lean_module {
             let _ = write!(
                 out,
@@ -224,13 +329,13 @@ impl VerificationReport {
         let _ = writeln!(out);
         let _ = writeln!(
             out,
-            "| Obligation | Status | Artifact | Lean theorem | Lean diagnostics | SMT certificate | Kani certificate | Lean certificate |"
+            "| Obligation | Status | Artifact | Lean theorem | Lean diagnostics | SMT certificate | Kani certificate | Lean certificate | SMT backend | Kani backend |"
         );
-        let _ = writeln!(out, "|---|---|---|---|---|---|---|---|");
+        let _ = writeln!(out, "|---|---|---|---|---|---|---|---|---|---|");
         for obligation in &self.obligations {
             let _ = writeln!(
                 out,
-                "| `{}` | `{}` | `{}` | `{}` | `{}` | `{}` | `{}` | `{}` |",
+                "| `{}` | `{}` | `{}` | `{}` | `{}` | `{}` | `{}` | `{}` | {} | {} |",
                 obligation.obligation_name,
                 obligation
                     .status()
@@ -257,9 +362,21 @@ impl VerificationReport {
                     .lean_certificate
                     .as_ref()
                     .map(|c| c.backend)
-                    .unwrap_or("-")
+                    .unwrap_or("-"),
+                render_backend_markdown(obligation.result.as_ref()),
+                render_backend_markdown(obligation.kani_result.as_ref())
             );
         }
+        let lean_result = self
+            .lean_module
+            .as_ref()
+            .and_then(|module| module.result.as_ref());
+        let _ = writeln!(out);
+        let _ = writeln!(
+            out,
+            "Lean backend: {}",
+            render_backend_markdown(lean_result)
+        );
         if let Some(module) = &self.lean_module {
             let _ = writeln!(out);
             let _ = writeln!(out, "Lean module: `{}`", module.module_name);
@@ -291,6 +408,15 @@ pub fn dry_run_report(bundle: &ObligationBundle, artifacts: &ArtifactBatch) -> V
     execute_report(bundle, artifacts, &DryRunner)
 }
 
+fn run_checked(runner: &impl VerifierRunner, plan: &crate::InvocationPlan) -> ExecutionResult {
+    let result = runner.run(plan);
+    if result.belongs_to(plan) {
+        result
+    } else {
+        ExecutionResult::foreign_plan_result(plan)
+    }
+}
+
 /// Execute all plans in an artifact batch and attach results back to obligations.
 pub fn execute_report(
     bundle: &ObligationBundle,
@@ -309,7 +435,7 @@ pub fn execute_report(
                 plan.kind == crate::CommandKind::Lean
                     && plan.input_files.iter().any(|f| f == &record.path)
             })
-            .map(|plan| runner.run(plan))
+            .map(|plan| run_checked(runner, plan))
     });
 
     let mut obligations = Vec::new();
@@ -320,7 +446,7 @@ pub fn execute_report(
             .map(|record| record.path.clone());
         let result = artifacts
             .plan(crate::CommandKind::Smt, id)
-            .map(|plan| runner.run(plan));
+            .map(|plan| run_checked(runner, plan));
         let certificate = result.as_ref().and_then(|result| {
             certificate_for_obligation(result, obligation, artifact_path.clone())
         });
@@ -329,7 +455,7 @@ pub fn execute_report(
             .map(|record| record.path.clone());
         let kani_result = artifacts
             .plan(crate::CommandKind::Kani, id)
-            .map(|plan| runner.run(plan));
+            .map(|plan| run_checked(runner, plan));
         let kani_certificate = kani_result.as_ref().and_then(|result| {
             certificate_for_obligation(result, obligation, kani_artifact_path.clone())
         });
@@ -474,31 +600,13 @@ fn certificate_for_obligation(
     obligation: &Obligation,
     artifact_path: Option<String>,
 ) -> Option<Certificate> {
-    if !result.is_trusted_success() {
-        return None;
+    let mut cert = result.certificate_for(obligation).ok().flatten()?;
+    if cert.artifact_path.is_none()
+        && let Some(path) = artifact_path
+    {
+        cert = cert.with_artifact_path(path);
     }
-    let policy = result.verification_policy();
-    let witness_ref = format!("{}:{}", result.plan.executable, policy.witness_suffix);
-    match result.plan.kind {
-        crate::CommandKind::Smt => certificate_for_witness::<crate::SmtCertificate>(
-            result,
-            obligation,
-            witness_ref,
-            artifact_path,
-        ),
-        crate::CommandKind::Lean => certificate_for_witness::<crate::LeanCertificate>(
-            result,
-            obligation,
-            witness_ref,
-            artifact_path,
-        ),
-        crate::CommandKind::Kani => certificate_for_witness::<crate::KaniCertificate>(
-            result,
-            obligation,
-            witness_ref,
-            artifact_path,
-        ),
-    }
+    Some(cert)
 }
 
 fn certificate_for_witness<B: crate::VerificationBackend>(
@@ -507,9 +615,22 @@ fn certificate_for_witness<B: crate::VerificationBackend>(
     witness_ref: String,
     artifact_path: Option<String>,
 ) -> Option<Certificate> {
-    if !result.is_trusted_success() {
-        return None;
-    }
+    let bound = match result.certificate_for(obligation) {
+        Ok(Some(cert)) => Some(cert),
+        Ok(None) => return None,
+        Err(_) => {
+            // A module-level Lean plan carries no single-statement digest: the
+            // module certificate covers every theorem in it, as before.
+            if result.plan.kind == crate::CommandKind::Lean
+                && result.plan.statement_digest.is_none()
+                && result.is_trusted_success()
+            {
+                None
+            } else {
+                return None;
+            }
+        }
+    };
 
     let mut cert = Certificate::from_obligation::<B>(obligation, witness_ref);
 
@@ -517,7 +638,7 @@ fn certificate_for_witness<B: crate::VerificationBackend>(
         cert = cert.with_backend_version(version.clone());
     }
 
-    if let Some(path) = artifact_path {
+    if let Some(path) = artifact_path.or_else(|| bound.and_then(|cert| cert.artifact_path)) {
         cert = cert.with_artifact_path(path);
     }
 
@@ -578,7 +699,8 @@ mod tests {
             "KarpalVerify",
             &SmtConfig::default(),
             &LeanConfig::default(),
-        );
+        )
+        .expect("dry run artifacts should be created");
 
         let report = dry_run_report(&bundle, &artifacts);
         assert_eq!(report.obligation_count(), 3);
@@ -611,7 +733,8 @@ mod tests {
             "KarpalVerify",
             &SmtConfig::default(),
             &LeanConfig::default(),
-        );
+        )
+        .expect("dry run artifacts should be created");
 
         struct SuccessRunner;
         impl VerifierRunner for SuccessRunner {
@@ -624,7 +747,11 @@ mod tests {
                             ExecutionStatus::Success
                         }
                     },
-                    stdout: String::new(),
+                    stdout: match plan.kind {
+                        crate::CommandKind::Smt => "unsat".into(),
+                        crate::CommandKind::Kani => "VERIFICATION:- SUCCESSFUL".into(),
+                        crate::CommandKind::Lean => String::new(),
+                    },
                     stderr: String::new(),
                     exit_code: Some(0),
                     backend_version: Some("tool 1.0".into()),
@@ -641,7 +768,7 @@ mod tests {
                                 file: Some("lean/KarpalVerify.lean".into()),
                                 line: Some(7),
                                 column: Some(2),
-                                severity: "error".into(),
+                                severity: "warning".into(),
                                 message: "unsolved goals in theorem associativity".into(),
                                 theorem_hits: vec!["associativity".into()],
                             }],
@@ -649,6 +776,7 @@ mod tests {
                             sorry_count: 0,
                         }
                     }),
+                    artifact_digest_at_execution: None,
                 }
             }
         }
@@ -754,7 +882,8 @@ mod tests {
             "KarpalVerify",
             &SmtConfig::default(),
             &LeanConfig::default(),
-        );
+        )
+        .expect("dry run artifacts should be created");
 
         struct TheoremNameRunner;
         impl VerifierRunner for TheoremNameRunner {
@@ -791,6 +920,7 @@ mod tests {
                             sorry_count: 0,
                         }
                     }),
+                    artifact_digest_at_execution: None,
                 }
             }
         }
@@ -830,7 +960,8 @@ mod tests {
             "KarpalVerify",
             &SmtConfig::default(),
             &LeanConfig::default(),
-        );
+        )
+        .expect("dry run artifacts should be created");
 
         let failure_line = artifacts
             .lean_export
@@ -876,6 +1007,7 @@ mod tests {
                             sorry_count: 0,
                         }
                     }),
+                    artifact_digest_at_execution: None,
                 }
             }
         }

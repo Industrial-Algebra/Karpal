@@ -6,11 +6,13 @@
 - Successes: 0
 - Failures: 3
 
-| Obligation | Status | Artifact | Lean theorem | Lean diagnostics | SMT certificate | Kani certificate | Lean certificate |
-|---|---|---|---|---|---|---|---|
-| `associativity` | `DryRun` | `target/karpal-verify-golden/smt/0000-associativity.smt2` | `KarpalVerify.associativity` | `-` | `-` | `-` | `-` |
-| `left_identity` | `DryRun` | `target/karpal-verify-golden/smt/0001-left_identity.smt2` | `KarpalVerify.left_identity` | `-` | `-` | `-` | `-` |
-| `right_identity` | `DryRun` | `target/karpal-verify-golden/smt/0002-right_identity.smt2` | `KarpalVerify.right_identity` | `-` | `-` | `-` | `-` |
+| Obligation | Status | Artifact | Lean theorem | Lean diagnostics | SMT certificate | Kani certificate | Lean certificate | SMT backend | Kani backend |
+|---|---|---|---|---|---|---|---|---|---|
+| `associativity` | `DryRun` | `target/karpal-verify-golden/smt/0000-associativity.smt2` | `KarpalVerify.associativity` | `-` | `-` | `-` | `-` | dryrun (trusted=false, exit=-, artifact=target/karpal-verify-golden/smt/0000-associativity.smt2) | dryrun (trusted=false, exit=-, artifact=target/karpal-verify-golden/kani/0000-associativity.rs) |
+| `left_identity` | `DryRun` | `target/karpal-verify-golden/smt/0001-left_identity.smt2` | `KarpalVerify.left_identity` | `-` | `-` | `-` | `-` | dryrun (trusted=false, exit=-, artifact=target/karpal-verify-golden/smt/0001-left_identity.smt2) | dryrun (trusted=false, exit=-, artifact=target/karpal-verify-golden/kani/0001-left_identity.rs) |
+| `right_identity` | `DryRun` | `target/karpal-verify-golden/smt/0002-right_identity.smt2` | `KarpalVerify.right_identity` | `-` | `-` | `-` | `-` | dryrun (trusted=false, exit=-, artifact=target/karpal-verify-golden/smt/0002-right_identity.smt2) | dryrun (trusted=false, exit=-, artifact=target/karpal-verify-golden/kani/0002-right_identity.rs) |
+
+Lean backend: dryrun (trusted=false, exit=-, artifact=target/karpal-verify-golden/lean/KarpalVerify.lean)
 
 Lean module: `KarpalVerify`
 Lean theorems: 3
