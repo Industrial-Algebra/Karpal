@@ -1,6 +1,12 @@
 // Copyright (C) 2026 Industrial Algebra
 // SPDX-License-Identifier: Apache-2.0
 
+//! Backend-agnostic proof obligations and exporters for external provers.
+//!
+//! [`Sort::Int`] denotes mathematical integers, unbounded; Lean and SMT encode
+//! them so; Kani and the reference evaluator evaluate in `i64` and treat
+//! overflow as unevaluable, never as a value.
+
 #![cfg_attr(not(feature = "std"), no_std)]
 
 #[cfg(all(not(feature = "std"), feature = "alloc"))]
@@ -86,7 +92,8 @@ pub use lean::{
 };
 #[cfg(any(feature = "std", feature = "alloc"))]
 pub use obligation::{
-    ArithOp, Declaration, Obligation, ObligationError, Origin, Parameter, ProofDialect, Sort,
+    ArithOp, Declaration, HasIdentity, LeftAnnihilates, LeftDistributes, Obligation,
+    ObligationError, Origin, Parameter, ProofDialect, RightAnnihilates, RightDistributes, Sort,
     SymbolDeclaration, Term, VerificationTier,
 };
 #[cfg(any(feature = "std", feature = "alloc"))]

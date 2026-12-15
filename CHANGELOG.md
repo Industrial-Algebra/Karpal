@@ -26,6 +26,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`karpal-free` — the book's Design Notes classify `Yoneda` by representation correctly.** `Yoneda<F, A, B>` keeps `B` visible, so it belongs with `Coyoneda`/`Lan`/`Day`; its boxed closure erases the *function's* type, not `B`. The declared-bound classification is a separate list and still names `Yoneda`: it does declare `A: 'static`, so `YonedaF` still implements neither `HKT` nor `Functor`.
 - **Audit record hygiene** — the round-2, -3 and -4 review contracts carry a supersession banner naming the round that refuted their premises, and round 5's file inventory is corrected (34 files, 12 of them plan files, as of `e38d1d5`).
 
+### Fixed (0.10 audit)
+
+- **`karpal-verify` — left_inverse/right_inverse: argument order `(op, inverse, identity)` restored; the interim `(op, identity, inverse)` at 0.10.0-alpha never shipped.**
+
 ## [0.9.1] — 2026-09-13
 
 ### Fixed

@@ -312,10 +312,13 @@ pub fn export_with_prelude(
     let mut emitted_symbols = BTreeSet::new();
     for obligation in obligations {
         for symbol in obligation.symbols() {
-            if !emitted_symbols.insert(symbol.name.clone()) {
+            if symbol.body.is_some() {
                 continue;
             }
             if let Some(declaration) = render_symbol_declaration(symbol, &prelude) {
+                if !emitted_symbols.insert(declaration.clone()) {
+                    continue;
+                }
                 lines.push(declaration);
             }
         }
@@ -355,56 +358,21 @@ pub fn export_module_with_prelude(
     export_with_prelude(module_name, obligations, prelude).source
 }
 
-fn render_symbol_declaration(symbol: &SymbolDeclaration, prelude: &LeanPrelude) -> Option<String> {
-    if symbol.parameters.is_empty() {
-        if symbol.name.parse::<i64>().is_ok() || symbol.name == "true" || symbol.name == "false" {
-            return None;
-        }
-        let name = render_identifier(&symbol.name);
-        return Some(match &symbol.body {
-            None => format!("opaque {} : {}", name, render_sort(&symbol.result)),
-            Some(body) => format!(
-                "def {} : {} := {}",
-                name,
-                render_sort(&symbol.result),
-                render_term(body, prelude)
-            ),
-        });
+fn render_symbol_declaration(symbol: &SymbolDeclaration, _prelude: &LeanPrelude) -> Option<String> {
+    if symbol.body.is_some() {
+        return None;
     }
-
     let name = render_identifier(&symbol.name);
-    match &symbol.body {
-        None => {
-            let mut parts = symbol
-                .parameters
-                .iter()
-                .map(|parameter| render_sort(&parameter.sort))
-                .collect::<Vec<_>>();
-            parts.push(render_sort(&symbol.result));
-            Some(format!("opaque {} : {}", name, parts.join(" → ")))
-        }
-        Some(body) => {
-            let params = symbol
-                .parameters
-                .iter()
-                .map(|parameter| {
-                    format!(
-                        "({} : {})",
-                        render_identifier(&parameter.name),
-                        render_sort(&parameter.sort)
-                    )
-                })
-                .collect::<Vec<_>>()
-                .join(" ");
-            Some(format!(
-                "def {} {} : {} := {}",
-                name,
-                params,
-                render_sort(&symbol.result),
-                render_term(body, prelude)
-            ))
-        }
+    if symbol.parameters.is_empty() {
+        return Some(format!("opaque {} : {}", name, render_sort(&symbol.result)));
     }
+    let mut parts = symbol
+        .parameters
+        .iter()
+        .map(|parameter| render_sort(&parameter.sort))
+        .collect::<Vec<_>>();
+    parts.push(render_sort(&symbol.result));
+    Some(format!("opaque {} : {}", name, parts.join(" → ")))
 }
 
 fn render_theorem(obligation: &Obligation, theorem: &LeanTheorem, prelude: &LeanPrelude) -> String {
@@ -440,8 +408,50 @@ fn render_theorem(obligation: &Obligation, theorem: &LeanTheorem, prelude: &Lean
         " : {} := by",
         render_term(&obligation.conclusion, prelude)
     ));
-    header.push_str("\n  sorry");
-    header
+    let mut coq = header;
+    for symbol in obligation.symbols() {
+        let Some(body) = &symbol.body else {
+            continue;
+        };
+        let name = prelude.symbol_name(&symbol.name);
+        coq.push('\n');
+        if symbol.parameters.is_empty() {
+            coq.push_str(&format!(
+                "  have {} : {} := {};",
+                name,
+                render_sort(&symbol.result),
+                render_term(body, prelude)
+            ));
+        } else {
+            let mut parts = symbol
+                .parameters
+                .iter()
+                .map(|parameter| render_sort(&parameter.sort))
+                .collect::<Vec<_>>();
+            parts.push(render_sort(&symbol.result));
+            let params = symbol
+                .parameters
+                .iter()
+                .map(|parameter| {
+                    format!(
+                        "({} : {})",
+                        render_identifier(&parameter.name),
+                        render_sort(&parameter.sort)
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(" ");
+            coq.push_str(&format!(
+                "  let {} : {} := fun {} => {};",
+                name,
+                parts.join(" → "),
+                params,
+                render_term(body, prelude)
+            ));
+        }
+    }
+    coq.push_str("\n  sorry");
+    coq
 }
 
 fn render_sort(sort: &Sort) -> String {

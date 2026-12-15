@@ -58,10 +58,10 @@ pub fn eval_term(
                 })
                 .collect::<Option<Vec<_>>>()?;
             match (op, ints.as_slice()) {
-                (ArithOp::Add, [a, b]) => Some(Value::Int(a.wrapping_add(*b))),
-                (ArithOp::Sub, [a, b]) => Some(Value::Int(a.wrapping_sub(*b))),
-                (ArithOp::Mul, [a, b]) => Some(Value::Int(a.wrapping_mul(*b))),
-                (ArithOp::Neg, [a]) => Some(Value::Int(a.wrapping_neg())),
+                (ArithOp::Add, [a, b]) => a.checked_add(*b).map(Value::Int),
+                (ArithOp::Sub, [a, b]) => a.checked_sub(*b).map(Value::Int),
+                (ArithOp::Mul, [a, b]) => a.checked_mul(*b).map(Value::Int),
+                (ArithOp::Neg, [a]) => a.checked_neg().map(Value::Int),
                 _ => None,
             }
         }
@@ -125,6 +125,48 @@ pub fn eval_term(
     }
 }
 
+fn format_term(term: &Term) -> String {
+    match term {
+        Term::Var(name) => name.clone(),
+        Term::Bool(value) => value.to_string(),
+        Term::Int(value) => value.to_string(),
+        Term::App { function, args } => {
+            if args.is_empty() {
+                function.clone()
+            } else {
+                format!(
+                    "({} {})",
+                    function,
+                    args.iter().map(format_term).collect::<Vec<_>>().join(" ")
+                )
+            }
+        }
+        Term::Arith { op, args } => {
+            let symbol = match op {
+                ArithOp::Add => "+",
+                ArithOp::Sub => "-",
+                ArithOp::Mul => "*",
+                ArithOp::Neg => "neg",
+            };
+            format!(
+                "({symbol} {})",
+                args.iter().map(format_term).collect::<Vec<_>>().join(" ")
+            )
+        }
+        Term::Eq(left, right) => format!("(= {} {})", format_term(left), format_term(right)),
+        Term::And(terms) => format!(
+            "(and {})",
+            terms.iter().map(format_term).collect::<Vec<_>>().join(" ")
+        ),
+        Term::Or(terms) => format!(
+            "(or {})",
+            terms.iter().map(format_term).collect::<Vec<_>>().join(" ")
+        ),
+        Term::Not(inner) => format!("(not {})", format_term(inner)),
+        Term::Implies(lhs, rhs) => format!("(=> {} {})", format_term(lhs), format_term(rhs)),
+    }
+}
+
 /// True iff for every assignment of the declared variables to values from
 /// `domains[sort]` where all assumptions are `Some(true)`, the conclusion is
 /// `Some(true)`. `Err` carries the first violating assignment.
@@ -156,7 +198,14 @@ fn check_assignments(
         for assumption in &obligation.assumptions {
             match eval_term(assumption, env, &obligation.declarations, uninterpreted) {
                 Some(Value::Bool(true)) => {}
-                _ => return Ok(()),
+                Some(Value::Bool(false)) => return Ok(()),
+                _ => {
+                    return Err(format!(
+                        "unevaluable assumption {} under {:?}",
+                        format_term(assumption),
+                        env
+                    ));
+                }
             }
         }
         match eval_term(

@@ -21,12 +21,56 @@ use std::{
 };
 
 use karpal_proof::{
-    AdditivelyCommutative, HasLeftIdentity, HasLeftInverse, HasRightIdentity, HasRightInverse,
-    IsAbsorptive, IsAssociative, IsCommutative, IsDistributive, IsIdempotent, IsMonoid, Property,
-    ZeroAnnihilates,
+    AdditivelyCommutative, HasLeftInverse, HasRightInverse, IsAbsorptive, IsAssociative,
+    IsCommutative, IsIdempotent, Property,
 };
 
 use crate::signature::{AlgebraicSignature, SignatureError};
+
+/// The law stated by [`Obligation::left_identity`]: `e ∘ a = a`.
+pub struct HasLeftIdentity;
+impl Property for HasLeftIdentity {
+    const NAME: &'static str = "HasLeftIdentity";
+}
+
+/// The law stated by [`Obligation::right_identity`]: `a ∘ e = a`.
+pub struct HasRightIdentity;
+impl Property for HasRightIdentity {
+    const NAME: &'static str = "HasRightIdentity";
+}
+
+/// The law stated by [`Obligation::monoid_identity`]: the two-sided identity
+/// law only (`e ∘ a = a` and `a ∘ e = a`), not associativity.
+pub struct HasIdentity;
+impl Property for HasIdentity {
+    const NAME: &'static str = "HasIdentity";
+}
+
+/// The law stated by [`Obligation::left_distributivity`]:
+/// `a * (b + c) = a * b + a * c`.
+pub struct LeftDistributes;
+impl Property for LeftDistributes {
+    const NAME: &'static str = "LeftDistributes";
+}
+
+/// The law stated by [`Obligation::right_distributivity`]:
+/// `(a + b) * c = a * c + b * c`.
+pub struct RightDistributes;
+impl Property for RightDistributes {
+    const NAME: &'static str = "RightDistributes";
+}
+
+/// The law stated by [`Obligation::left_annihilator`]: `0 * a = 0`.
+pub struct LeftAnnihilates;
+impl Property for LeftAnnihilates {
+    const NAME: &'static str = "LeftAnnihilates";
+}
+
+/// The law stated by [`Obligation::right_annihilator`]: `a * 0 = 0`.
+pub struct RightAnnihilates;
+impl Property for RightAnnihilates {
+    const NAME: &'static str = "RightAnnihilates";
+}
 
 /// Verification philosophy tier, following the roadmap's three-tier model.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -68,6 +112,9 @@ impl Origin {
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Sort {
     Bool,
+    /// Mathematical integers, unbounded; Lean and SMT encode them so; Kani
+    /// and the reference evaluator evaluate in `i64` and treat overflow as
+    /// unevaluable, never as a value.
     Int,
     Real,
     Named(String),
@@ -301,6 +348,22 @@ pub enum ObligationError {
     MissingRole {
         role: String,
     },
+    TermBudgetExceeded {
+        nodes: usize,
+    },
+    ParameterShadowsDeclaration {
+        parameter: String,
+        declaration: String,
+    },
+    ReservedName {
+        name: String,
+    },
+    DefinitionCycle {
+        names: Vec<String>,
+    },
+    InconsistentSymbol {
+        name: String,
+    },
 }
 
 impl core::fmt::Display for ObligationError {
@@ -337,6 +400,25 @@ impl core::fmt::Display for ObligationError {
             }
             Self::MissingRole { role } => {
                 write!(f, "signature is missing required role `{role}`")
+            }
+            Self::TermBudgetExceeded { nodes } => {
+                write!(f, "term budget exceeded: {nodes} nodes")
+            }
+            Self::ParameterShadowsDeclaration {
+                parameter,
+                declaration,
+            } => write!(
+                f,
+                "parameter `{parameter}` shadows declaration `{declaration}`"
+            ),
+            Self::ReservedName { name } => {
+                write!(f, "declaration name `{name}` is reserved")
+            }
+            Self::DefinitionCycle { names } => {
+                write!(f, "definition cycle among `{}`", names.join(", "))
+            }
+            Self::InconsistentSymbol { name } => {
+                write!(f, "inconsistent declarations of symbol `{name}`")
             }
         }
     }
@@ -419,7 +501,8 @@ impl Obligation {
             })
     }
 
-    /// Validate names, uniqueness, symbol arities, and term sorts.
+    /// Validate names, uniqueness, scoping, definition cycles, symbol arities,
+    /// term sorts, and the total term-node budget.
     pub fn validate(&self) -> Result<(), ObligationError> {
         if self.name.is_empty() {
             return Err(ObligationError::EmptyName);
@@ -433,6 +516,11 @@ impl Obligation {
             if name.is_empty() {
                 return Err(ObligationError::EmptyName);
             }
+            if is_reserved_name(name) {
+                return Err(ObligationError::ReservedName {
+                    name: name.to_string(),
+                });
+            }
             if variables.contains_key(name) || symbols.contains_key(name) {
                 return Err(ObligationError::DuplicateDeclaration {
                     name: name.to_string(),
@@ -440,14 +528,22 @@ impl Obligation {
             }
             match declaration {
                 Declaration::Variable { name, sort } => {
+                    ensure_nonempty_sort(sort)?;
                     variables.insert(name.clone(), sort.clone());
                 }
                 Declaration::Symbol(symbol) => {
+                    ensure_nonempty_sort(&symbol.result)?;
                     let mut params: BTreeMap<String, Sort> = BTreeMap::new();
                     for parameter in &symbol.parameters {
                         if parameter.name.is_empty() {
                             return Err(ObligationError::EmptyName);
                         }
+                        if is_reserved_name(&parameter.name) {
+                            return Err(ObligationError::ReservedName {
+                                name: parameter.name.clone(),
+                            });
+                        }
+                        ensure_nonempty_sort(&parameter.sort)?;
                         if params
                             .insert(parameter.name.clone(), parameter.sort.clone())
                             .is_some()
@@ -461,6 +557,28 @@ impl Obligation {
                 }
             }
         }
+
+        for symbol in symbols.values() {
+            if symbol.body.is_some() {
+                for parameter in &symbol.parameters {
+                    if variables.contains_key(&parameter.name)
+                        || symbols.contains_key(&parameter.name)
+                    {
+                        return Err(ObligationError::ParameterShadowsDeclaration {
+                            parameter: parameter.name.clone(),
+                            declaration: parameter.name.clone(),
+                        });
+                    }
+                }
+            }
+        }
+
+        let nodes = self.total_term_nodes();
+        if nodes > TERM_NODE_BUDGET {
+            return Err(ObligationError::TermBudgetExceeded { nodes });
+        }
+
+        check_definition_cycles(&symbols)?;
 
         for symbol in symbols.values() {
             if let Some(body) = &symbol.body {
@@ -503,21 +621,44 @@ impl Obligation {
         Ok(())
     }
 
-    /// Deterministic, documented, line-based canonical encoding.
+    fn total_term_nodes(&self) -> usize {
+        let mut total = 0usize;
+        for symbol in self.symbols() {
+            if let Some(body) = &symbol.body {
+                total = total.saturating_add(count_term_nodes(body));
+            }
+        }
+        for assumption in &self.assumptions {
+            total = total.saturating_add(count_term_nodes(assumption));
+        }
+        total = total.saturating_add(count_term_nodes(&self.conclusion));
+        total
+    }
+
+    /// Deterministic, tagged, length-prefixed canonical encoding, version 2.
     ///
-    /// Variables are emitted first (in declaration order), then symbols (in
-    /// declaration order), then assumptions (in order), then the conclusion.
-    /// An empty parameter list is rendered `()`, otherwise parameters are
-    /// rendered `( p1 : S1 , p2 : S2 )`. Named sorts render `Named(name)`.
-    /// Terms render as prefix S-expressions.
+    /// Every string is written `<len>:<bytes>` (byte length). Variables are
+    /// emitted first (in declaration order), then symbols (in declaration
+    /// order), then assumptions (in order), then the conclusion. An empty
+    /// parameter list is rendered `()`. An obligation over the term budget
+    /// returns `karpal-obligation 2\nbudget-exceeded\n`.
     pub fn canonical(&self) -> String {
+        if self.total_term_nodes() > TERM_NODE_BUDGET {
+            return "karpal-obligation 2\nbudget-exceeded\n".to_string();
+        }
         let mut out = String::new();
-        out.push_str(&format!("obligation {}\n", self.name));
-        out.push_str(&format!("property {}\n", self.property));
-        out.push_str(&format!(
-            "origin {} :: {}\n",
-            self.origin.crate_name, self.origin.item_path
-        ));
+        out.push_str("karpal-obligation 2\n");
+        out.push_str("name ");
+        write_name(&mut out, &self.name);
+        out.push('\n');
+        out.push_str("property ");
+        write_name(&mut out, self.property);
+        out.push('\n');
+        out.push_str("origin ");
+        write_name(&mut out, &self.origin.crate_name);
+        out.push_str(" :: ");
+        write_name(&mut out, &self.origin.item_path);
+        out.push('\n');
         let tier = match self.tier {
             VerificationTier::Impossible => "Impossible",
             VerificationTier::Rare => "Rare",
@@ -528,47 +669,50 @@ impl Obligation {
 
         for declaration in self.variables() {
             if let Declaration::Variable { name, sort } = declaration {
-                out.push_str(&format!("variable {name} : {}\n", format_sort(sort)));
+                out.push_str("variable ");
+                write_name(&mut out, name);
+                out.push_str(" : ");
+                out.push_str(&format_sort(sort));
+                out.push('\n');
             }
         }
         for symbol in self.symbols() {
-            let params = if symbol.parameters.is_empty() {
-                "()".to_string()
+            out.push_str("symbol ");
+            write_name(&mut out, &symbol.name);
+            out.push(' ');
+            if symbol.parameters.is_empty() {
+                out.push_str("()");
             } else {
-                format!(
-                    "( {} )",
-                    symbol
-                        .parameters
-                        .iter()
-                        .map(|parameter| format!(
-                            "{} : {}",
-                            parameter.name,
-                            format_sort(&parameter.sort)
-                        ))
-                        .collect::<Vec<_>>()
-                        .join(" , ")
-                )
-            };
+                out.push_str("( ");
+                for (index, parameter) in symbol.parameters.iter().enumerate() {
+                    if index > 0 {
+                        out.push_str(" , ");
+                    }
+                    write_name(&mut out, &parameter.name);
+                    out.push_str(" : ");
+                    out.push_str(&format_sort(&parameter.sort));
+                }
+                out.push_str(" )");
+            }
+            out.push_str(" : ");
+            out.push_str(&format_sort(&symbol.result));
             match &symbol.body {
-                None => out.push_str(&format!(
-                    "symbol {} {} : {} uninterpreted\n",
-                    symbol.name,
-                    params,
-                    format_sort(&symbol.result)
-                )),
-                Some(body) => out.push_str(&format!(
-                    "symbol {} {} : {} = {}\n",
-                    symbol.name,
-                    params,
-                    format_sort(&symbol.result),
-                    format_term(body)
-                )),
+                None => out.push_str(" uninterpreted\n"),
+                Some(body) => {
+                    out.push_str(" = ");
+                    out.push_str(&format_term(body));
+                    out.push('\n');
+                }
             }
         }
         for assumption in &self.assumptions {
-            out.push_str(&format!("assume {}\n", format_term(assumption)));
+            out.push_str("assume ");
+            out.push_str(&format_term(assumption));
+            out.push('\n');
         }
-        out.push_str(&format!("conclude {}\n", format_term(&self.conclusion)));
+        out.push_str("conclude ");
+        out.push_str(&format_term(&self.conclusion));
+        out.push('\n');
         out
     }
 
@@ -604,7 +748,27 @@ impl Obligation {
         SymbolDeclaration::constant(name, carrier.clone())
     }
 
-    /// Build an associativity obligation for a binary operator symbol.
+    fn fresh_variables(symbol_names: &[String], count: usize) -> Vec<String> {
+        const PREFIXES: [&str; 4] = ["x", "v", "x_", "karpal_x"];
+        for prefix in PREFIXES {
+            let names: Vec<String> = (0..count).map(|i| format!("{prefix}{i}")).collect();
+            if names.iter().all(|name| !symbol_names.contains(name)) {
+                return names;
+            }
+        }
+        let mut offset = count;
+        loop {
+            let names: Vec<String> = (0..count)
+                .map(|i| format!("karpal_x{}", offset + i))
+                .collect();
+            if names.iter().all(|name| !symbol_names.contains(name)) {
+                return names;
+            }
+            offset += count.max(1);
+        }
+    }
+
+    /// Build an associativity obligation: `(a ∘ b) ∘ c = a ∘ (b ∘ c)`.
     pub fn associativity(
         name: impl Into<String>,
         origin: Origin,
@@ -612,7 +776,12 @@ impl Obligation {
         op: impl Into<String>,
     ) -> Self {
         let op = op.into();
-        let (a, b, c) = (Term::var("a"), Term::var("b"), Term::var("c"));
+        let variables = Self::fresh_variables(core::slice::from_ref(&op), 3);
+        let (a, b, c) = (
+            Term::var(variables[0].clone()),
+            Term::var(variables[1].clone()),
+            Term::var(variables[2].clone()),
+        );
         let left = Term::app(
             op.clone(),
             vec![Term::app(op.clone(), vec![a.clone(), b.clone()]), c.clone()],
@@ -629,9 +798,9 @@ impl Obligation {
             Term::eq(left, right),
         )
         .with_symbol(Self::binary_symbol(op, &carrier))
-        .with_variable("a", carrier.clone())
-        .with_variable("b", carrier.clone())
-        .with_variable("c", carrier)
+        .with_variable(variables[0].clone(), carrier.clone())
+        .with_variable(variables[1].clone(), carrier.clone())
+        .with_variable(variables[2].clone(), carrier)
     }
 
     pub fn associativity_in(
@@ -649,7 +818,7 @@ impl Obligation {
         ))
     }
 
-    /// Build a commutativity obligation for a binary operator symbol.
+    /// Build a commutativity obligation: `a ∘ b = b ∘ a`.
     pub fn commutativity(
         name: impl Into<String>,
         origin: Origin,
@@ -657,7 +826,11 @@ impl Obligation {
         op: impl Into<String>,
     ) -> Self {
         let op = op.into();
-        let (a, b) = (Term::var("a"), Term::var("b"));
+        let variables = Self::fresh_variables(core::slice::from_ref(&op), 2);
+        let (a, b) = (
+            Term::var(variables[0].clone()),
+            Term::var(variables[1].clone()),
+        );
         let left = Term::app(op.clone(), vec![a.clone(), b.clone()]);
         let right = Term::app(op.clone(), vec![b, a]);
 
@@ -668,8 +841,8 @@ impl Obligation {
             Term::eq(left, right),
         )
         .with_symbol(Self::binary_symbol(op, &carrier))
-        .with_variable("a", carrier.clone())
-        .with_variable("b", carrier)
+        .with_variable(variables[0].clone(), carrier.clone())
+        .with_variable(variables[1].clone(), carrier)
     }
 
     pub fn commutativity_in(
@@ -687,6 +860,7 @@ impl Obligation {
         ))
     }
 
+    /// Build an additive commutativity obligation: `a + b = b + a`.
     pub fn additive_commutativity(
         name: impl Into<String>,
         origin: Origin,
@@ -694,7 +868,11 @@ impl Obligation {
         add: impl Into<String>,
     ) -> Self {
         let add = add.into();
-        let (a, b) = (Term::var("a"), Term::var("b"));
+        let variables = Self::fresh_variables(core::slice::from_ref(&add), 2);
+        let (a, b) = (
+            Term::var(variables[0].clone()),
+            Term::var(variables[1].clone()),
+        );
         let left = Term::app(add.clone(), vec![a.clone(), b.clone()]);
         let right = Term::app(add.clone(), vec![b, a]);
 
@@ -705,8 +883,8 @@ impl Obligation {
             Term::eq(left, right),
         )
         .with_symbol(Self::binary_symbol(add, &carrier))
-        .with_variable("a", carrier.clone())
-        .with_variable("b", carrier)
+        .with_variable(variables[0].clone(), carrier.clone())
+        .with_variable(variables[1].clone(), carrier)
     }
 
     pub fn additive_commutativity_in(
@@ -723,7 +901,7 @@ impl Obligation {
         ))
     }
 
-    /// Build a two-sided identity obligation for a binary operator symbol.
+    /// Build the two-sided identity law only: `e ∘ a = a ∧ a ∘ e = a`.
     pub fn monoid_identity(
         name: impl Into<String>,
         origin: Origin,
@@ -733,12 +911,13 @@ impl Obligation {
     ) -> Self {
         let op = op.into();
         let identity = identity.into();
+        let variables = Self::fresh_variables(&[op.clone(), identity.clone()], 1);
         let e = Term::app(identity.clone(), Vec::new());
-        let a = Term::var("a");
+        let a = Term::var(variables[0].clone());
         let left = Term::eq(Term::app(op.clone(), vec![e.clone(), a.clone()]), a.clone());
         let right = Term::eq(Term::app(op.clone(), vec![a.clone(), e]), a);
 
-        Self::for_property::<IsMonoid>(
+        Self::for_property::<HasIdentity>(
             name,
             origin,
             VerificationTier::External,
@@ -746,7 +925,7 @@ impl Obligation {
         )
         .with_symbol(Self::binary_symbol(op, &carrier))
         .with_symbol(Self::constant_symbol(identity, &carrier))
-        .with_variable("a", carrier)
+        .with_variable(variables[0].clone(), carrier)
     }
 
     pub fn monoid_identity_in(
@@ -765,6 +944,7 @@ impl Obligation {
         ))
     }
 
+    /// Build the left identity law: `e ∘ a = a`.
     pub fn left_identity(
         name: impl Into<String>,
         origin: Origin,
@@ -774,14 +954,15 @@ impl Obligation {
     ) -> Self {
         let op = op.into();
         let identity = identity.into();
+        let variables = Self::fresh_variables(&[op.clone(), identity.clone()], 1);
         let e = Term::app(identity.clone(), Vec::new());
-        let a = Term::var("a");
+        let a = Term::var(variables[0].clone());
         let conclusion = Term::eq(Term::app(op.clone(), vec![e, a.clone()]), a);
 
         Self::for_property::<HasLeftIdentity>(name, origin, VerificationTier::External, conclusion)
             .with_symbol(Self::binary_symbol(op, &carrier))
             .with_symbol(Self::constant_symbol(identity, &carrier))
-            .with_variable("a", carrier)
+            .with_variable(variables[0].clone(), carrier)
     }
 
     pub fn left_identity_in(
@@ -802,6 +983,7 @@ impl Obligation {
         ))
     }
 
+    /// Build the right identity law: `a ∘ e = a`.
     pub fn right_identity(
         name: impl Into<String>,
         origin: Origin,
@@ -811,14 +993,15 @@ impl Obligation {
     ) -> Self {
         let op = op.into();
         let identity = identity.into();
+        let variables = Self::fresh_variables(&[op.clone(), identity.clone()], 1);
         let e = Term::app(identity.clone(), Vec::new());
-        let a = Term::var("a");
+        let a = Term::var(variables[0].clone());
         let conclusion = Term::eq(Term::app(op.clone(), vec![a.clone(), e]), a);
 
         Self::for_property::<HasRightIdentity>(name, origin, VerificationTier::External, conclusion)
             .with_symbol(Self::binary_symbol(op, &carrier))
             .with_symbol(Self::constant_symbol(identity, &carrier))
-            .with_variable("a", carrier)
+            .with_variable(variables[0].clone(), carrier)
     }
 
     pub fn right_identity_in(
@@ -839,19 +1022,23 @@ impl Obligation {
         ))
     }
 
+    /// Build the left inverse law: `inverse(a) ∘ a = e`.
+    ///
+    /// The argument order is `(op, inverse, identity)`.
     pub fn left_inverse(
         name: impl Into<String>,
         origin: Origin,
         carrier: Sort,
         op: impl Into<String>,
-        identity: impl Into<String>,
         inverse: impl Into<String>,
+        identity: impl Into<String>,
     ) -> Self {
         let op = op.into();
-        let identity = identity.into();
         let inverse = inverse.into();
+        let identity = identity.into();
+        let variables = Self::fresh_variables(&[op.clone(), inverse.clone(), identity.clone()], 1);
         let e = Term::app(identity.clone(), Vec::new());
-        let a = Term::var("a");
+        let a = Term::var(variables[0].clone());
         let conclusion = Term::eq(
             Term::app(
                 op.clone(),
@@ -864,7 +1051,7 @@ impl Obligation {
             .with_symbol(Self::binary_symbol(op, &carrier))
             .with_symbol(Self::constant_symbol(identity, &carrier))
             .with_symbol(Self::unary_symbol(inverse, &carrier))
-            .with_variable("a", carrier)
+            .with_variable(variables[0].clone(), carrier)
     }
 
     pub fn left_inverse_in(
@@ -873,31 +1060,35 @@ impl Obligation {
         signature: &AlgebraicSignature,
     ) -> Result<Self, ObligationError> {
         let op = signature.try_binary("combine")?;
-        let identity = signature.try_constant("identity")?;
         let inverse = signature.try_unary("inverse")?;
+        let identity = signature.try_constant("identity")?;
         Ok(Self::left_inverse(
             name,
             origin,
             signature.carrier.clone(),
             op,
-            identity,
             inverse,
+            identity,
         ))
     }
 
+    /// Build the right inverse law: `a ∘ inverse(a) = e`.
+    ///
+    /// The argument order is `(op, inverse, identity)`.
     pub fn right_inverse(
         name: impl Into<String>,
         origin: Origin,
         carrier: Sort,
         op: impl Into<String>,
-        identity: impl Into<String>,
         inverse: impl Into<String>,
+        identity: impl Into<String>,
     ) -> Self {
         let op = op.into();
-        let identity = identity.into();
         let inverse = inverse.into();
+        let identity = identity.into();
+        let variables = Self::fresh_variables(&[op.clone(), inverse.clone(), identity.clone()], 1);
         let e = Term::app(identity.clone(), Vec::new());
-        let a = Term::var("a");
+        let a = Term::var(variables[0].clone());
         let conclusion = Term::eq(
             Term::app(
                 op.clone(),
@@ -910,7 +1101,7 @@ impl Obligation {
             .with_symbol(Self::binary_symbol(op, &carrier))
             .with_symbol(Self::constant_symbol(identity, &carrier))
             .with_symbol(Self::unary_symbol(inverse, &carrier))
-            .with_variable("a", carrier)
+            .with_variable(variables[0].clone(), carrier)
     }
 
     pub fn right_inverse_in(
@@ -919,18 +1110,19 @@ impl Obligation {
         signature: &AlgebraicSignature,
     ) -> Result<Self, ObligationError> {
         let op = signature.try_binary("combine")?;
-        let identity = signature.try_constant("identity")?;
         let inverse = signature.try_unary("inverse")?;
+        let identity = signature.try_constant("identity")?;
         Ok(Self::right_inverse(
             name,
             origin,
             signature.carrier.clone(),
             op,
-            identity,
             inverse,
+            identity,
         ))
     }
 
+    /// Build left distributivity: `a * (b + c) = a * b + a * c`.
     pub fn left_distributivity(
         name: impl Into<String>,
         origin: Origin,
@@ -940,7 +1132,12 @@ impl Obligation {
     ) -> Self {
         let add = add.into();
         let mul = mul.into();
-        let (a, b, c) = (Term::var("a"), Term::var("b"), Term::var("c"));
+        let variables = Self::fresh_variables(&[add.clone(), mul.clone()], 3);
+        let (a, b, c) = (
+            Term::var(variables[0].clone()),
+            Term::var(variables[1].clone()),
+            Term::var(variables[2].clone()),
+        );
         let left = Term::app(
             mul.clone(),
             vec![
@@ -956,7 +1153,7 @@ impl Obligation {
             ],
         );
 
-        Self::for_property::<IsDistributive>(
+        Self::for_property::<LeftDistributes>(
             name,
             origin,
             VerificationTier::External,
@@ -964,9 +1161,9 @@ impl Obligation {
         )
         .with_symbol(Self::binary_symbol(add, &carrier))
         .with_symbol(Self::binary_symbol(mul, &carrier))
-        .with_variable("a", carrier.clone())
-        .with_variable("b", carrier.clone())
-        .with_variable("c", carrier)
+        .with_variable(variables[0].clone(), carrier.clone())
+        .with_variable(variables[1].clone(), carrier.clone())
+        .with_variable(variables[2].clone(), carrier)
     }
 
     pub fn left_distributivity_in(
@@ -985,6 +1182,7 @@ impl Obligation {
         ))
     }
 
+    /// Build right distributivity: `(a + b) * c = a * c + b * c`.
     pub fn right_distributivity(
         name: impl Into<String>,
         origin: Origin,
@@ -994,7 +1192,12 @@ impl Obligation {
     ) -> Self {
         let add = add.into();
         let mul = mul.into();
-        let (a, b, c) = (Term::var("a"), Term::var("b"), Term::var("c"));
+        let variables = Self::fresh_variables(&[add.clone(), mul.clone()], 3);
+        let (a, b, c) = (
+            Term::var(variables[0].clone()),
+            Term::var(variables[1].clone()),
+            Term::var(variables[2].clone()),
+        );
         let left = Term::app(
             mul.clone(),
             vec![
@@ -1010,7 +1213,7 @@ impl Obligation {
             ],
         );
 
-        Self::for_property::<IsDistributive>(
+        Self::for_property::<RightDistributes>(
             name,
             origin,
             VerificationTier::External,
@@ -1018,9 +1221,9 @@ impl Obligation {
         )
         .with_symbol(Self::binary_symbol(add, &carrier))
         .with_symbol(Self::binary_symbol(mul, &carrier))
-        .with_variable("a", carrier.clone())
-        .with_variable("b", carrier.clone())
-        .with_variable("c", carrier)
+        .with_variable(variables[0].clone(), carrier.clone())
+        .with_variable(variables[1].clone(), carrier.clone())
+        .with_variable(variables[2].clone(), carrier)
     }
 
     pub fn right_distributivity_in(
@@ -1039,6 +1242,7 @@ impl Obligation {
         ))
     }
 
+    /// Build left annihilation: `0 * a = 0`.
     pub fn left_annihilator(
         name: impl Into<String>,
         origin: Origin,
@@ -1048,14 +1252,15 @@ impl Obligation {
     ) -> Self {
         let mul = mul.into();
         let zero = zero.into();
+        let variables = Self::fresh_variables(&[mul.clone(), zero.clone()], 1);
         let z = Term::app(zero.clone(), Vec::new());
-        let a = Term::var("a");
+        let a = Term::var(variables[0].clone());
         let conclusion = Term::eq(Term::app(mul.clone(), vec![z.clone(), a]), z);
 
-        Self::for_property::<ZeroAnnihilates>(name, origin, VerificationTier::External, conclusion)
+        Self::for_property::<LeftAnnihilates>(name, origin, VerificationTier::External, conclusion)
             .with_symbol(Self::binary_symbol(mul, &carrier))
             .with_symbol(Self::constant_symbol(zero, &carrier))
-            .with_variable("a", carrier)
+            .with_variable(variables[0].clone(), carrier)
     }
 
     pub fn left_annihilator_in(
@@ -1074,6 +1279,7 @@ impl Obligation {
         ))
     }
 
+    /// Build right annihilation: `a * 0 = 0`.
     pub fn right_annihilator(
         name: impl Into<String>,
         origin: Origin,
@@ -1083,14 +1289,15 @@ impl Obligation {
     ) -> Self {
         let mul = mul.into();
         let zero = zero.into();
+        let variables = Self::fresh_variables(&[mul.clone(), zero.clone()], 1);
         let z = Term::app(zero.clone(), Vec::new());
-        let a = Term::var("a");
+        let a = Term::var(variables[0].clone());
         let conclusion = Term::eq(Term::app(mul.clone(), vec![a, z.clone()]), z);
 
-        Self::for_property::<ZeroAnnihilates>(name, origin, VerificationTier::External, conclusion)
+        Self::for_property::<RightAnnihilates>(name, origin, VerificationTier::External, conclusion)
             .with_symbol(Self::binary_symbol(mul, &carrier))
             .with_symbol(Self::constant_symbol(zero, &carrier))
-            .with_variable("a", carrier)
+            .with_variable(variables[0].clone(), carrier)
     }
 
     pub fn right_annihilator_in(
@@ -1109,6 +1316,7 @@ impl Obligation {
         ))
     }
 
+    /// Build idempotency: `a ∘ a = a`.
     pub fn idempotency(
         name: impl Into<String>,
         origin: Origin,
@@ -1116,12 +1324,13 @@ impl Obligation {
         op: impl Into<String>,
     ) -> Self {
         let op = op.into();
-        let a = Term::var("a");
+        let variables = Self::fresh_variables(core::slice::from_ref(&op), 1);
+        let a = Term::var(variables[0].clone());
         let conclusion = Term::eq(Term::app(op.clone(), vec![a.clone(), a.clone()]), a);
 
         Self::for_property::<IsIdempotent>(name, origin, VerificationTier::External, conclusion)
             .with_symbol(Self::binary_symbol(op, &carrier))
-            .with_variable("a", carrier)
+            .with_variable(variables[0].clone(), carrier)
     }
 
     pub fn idempotency_in(
@@ -1139,6 +1348,10 @@ impl Obligation {
         ))
     }
 
+    /// Build absorption: `meet(a, join(a, b)) = a ∧ join(a, meet(a, b)) = a`.
+    ///
+    /// When `meet` and `join` name the same operation, that one operation is
+    /// declared once and absorption is stated once per side over it.
     pub fn absorption(
         name: impl Into<String>,
         origin: Origin,
@@ -1148,7 +1361,17 @@ impl Obligation {
     ) -> Self {
         let meet = meet.into();
         let join = join.into();
-        let (a, b) = (Term::var("a"), Term::var("b"));
+        let same_operation = meet == join;
+        let symbol_names = if same_operation {
+            vec![meet.clone()]
+        } else {
+            vec![meet.clone(), join.clone()]
+        };
+        let variables = Self::fresh_variables(&symbol_names, 2);
+        let (a, b) = (
+            Term::var(variables[0].clone()),
+            Term::var(variables[1].clone()),
+        );
         let left = Term::eq(
             Term::app(
                 meet.clone(),
@@ -1167,16 +1390,19 @@ impl Obligation {
             a,
         );
 
-        Self::for_property::<IsAbsorptive>(
+        let mut obligation = Self::for_property::<IsAbsorptive>(
             name,
             origin,
             VerificationTier::External,
             Term::and(vec![left, right]),
         )
-        .with_symbol(Self::binary_symbol(meet, &carrier))
-        .with_symbol(Self::binary_symbol(join, &carrier))
-        .with_variable("a", carrier.clone())
-        .with_variable("b", carrier)
+        .with_symbol(Self::binary_symbol(meet, &carrier));
+        if !same_operation {
+            obligation = obligation.with_symbol(Self::binary_symbol(join, &carrier));
+        }
+        obligation
+            .with_variable(variables[0].clone(), carrier.clone())
+            .with_variable(variables[1].clone(), carrier)
     }
 
     pub fn absorption_in(
@@ -1204,68 +1430,269 @@ impl Obligation {
     }
 }
 
+const TERM_NODE_BUDGET: usize = 65_536;
+
+fn write_name(out: &mut String, name: &str) {
+    out.push_str(&format!("{}:{}", name.len(), name));
+}
+
+fn is_reserved_name(name: &str) -> bool {
+    name == "true" || name == "false" || name.parse::<i64>().is_ok()
+}
+
+fn ensure_nonempty_sort(sort: &Sort) -> Result<(), ObligationError> {
+    match sort {
+        Sort::Named(name) if name.is_empty() => Err(ObligationError::EmptyName),
+        _ => Ok(()),
+    }
+}
+
+fn count_term_nodes(term: &Term) -> usize {
+    let mut stack = vec![term];
+    let mut count = 0usize;
+    while let Some(current) = stack.pop() {
+        match current {
+            Term::Var(_) | Term::Bool(_) | Term::Int(_) => count += 1,
+            Term::App { args, .. } => {
+                count += 1;
+                stack.extend(args.iter());
+            }
+            Term::Arith { args, .. } => {
+                count += 1;
+                stack.extend(args.iter());
+            }
+            Term::Eq(left, right) | Term::Implies(left, right) => {
+                count += 1;
+                stack.push(right);
+                stack.push(left);
+            }
+            Term::And(terms) | Term::Or(terms) => {
+                stack.extend(terms.iter());
+            }
+            Term::Not(inner) => {
+                count += 1;
+                stack.push(inner);
+            }
+        }
+    }
+    count
+}
+
+fn collect_app_functions(term: &Term, out: &mut Vec<String>) {
+    let mut stack = vec![term];
+    while let Some(current) = stack.pop() {
+        match current {
+            Term::Var(_) | Term::Bool(_) | Term::Int(_) => {}
+            Term::App { function, args } => {
+                out.push(function.clone());
+                stack.extend(args.iter());
+            }
+            Term::Arith { args, .. } => stack.extend(args.iter()),
+            Term::Eq(left, right) | Term::Implies(left, right) => {
+                stack.push(right);
+                stack.push(left);
+            }
+            Term::And(terms) | Term::Or(terms) => stack.extend(terms.iter()),
+            Term::Not(inner) => stack.push(inner),
+        }
+    }
+}
+
+fn check_definition_cycles(
+    symbols: &BTreeMap<String, &SymbolDeclaration>,
+) -> Result<(), ObligationError> {
+    let mut edges: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for (name, symbol) in symbols {
+        if symbol.body.is_some() {
+            let mut referenced = Vec::new();
+            if let Some(body) = &symbol.body {
+                collect_app_functions(body, &mut referenced);
+            }
+            referenced.retain(|target| {
+                symbols
+                    .get(target)
+                    .is_some_and(|declaration| declaration.body.is_some())
+            });
+            referenced.sort();
+            referenced.dedup();
+            edges.insert(name.clone(), referenced);
+        }
+    }
+
+    let mut color: BTreeMap<String, u8> = BTreeMap::new();
+    for start in edges.keys() {
+        if color.get(start).copied().unwrap_or(0) != 0 {
+            continue;
+        }
+        color.insert(start.clone(), 1);
+        let mut path: Vec<String> = vec![start.clone()];
+        let mut stack: Vec<(String, usize)> = vec![(start.clone(), 0)];
+        while let Some((name, next_index)) = stack.last_mut() {
+            let name = name.clone();
+            let next_index = *next_index;
+            let children = edges.get(&name).cloned().unwrap_or_default();
+            if next_index < children.len() {
+                if let Some(frame) = stack.last_mut() {
+                    frame.1 += 1;
+                }
+                let child = children[next_index].clone();
+                match color.get(&child).copied().unwrap_or(0) {
+                    1 => {
+                        let position = path.iter().position(|item| item == &child).unwrap_or(0);
+                        let mut names: Vec<String> = path[position..].to_vec();
+                        names.sort();
+                        return Err(ObligationError::DefinitionCycle { names });
+                    }
+                    0 => {
+                        color.insert(child.clone(), 1);
+                        path.push(child.clone());
+                        stack.push((child, 0));
+                    }
+                    _ => {}
+                }
+            } else {
+                color.insert(name, 2);
+                stack.pop();
+                path.pop();
+            }
+        }
+    }
+    Ok(())
+}
+
 fn format_sort(sort: &Sort) -> String {
     match sort {
         Sort::Bool => "Bool".to_string(),
         Sort::Int => "Int".to_string(),
         Sort::Real => "Real".to_string(),
-        Sort::Named(name) => format!("Named({name})"),
+        Sort::Named(name) => format!("(named {})", render_name(name)),
     }
 }
 
+fn render_name(name: &str) -> String {
+    format!("{}:{}", name.len(), name)
+}
+
+enum RenderAction<'a> {
+    Term(&'a Term),
+    Static(&'static str),
+    Owned(String),
+}
+
 fn format_term(term: &Term) -> String {
-    match term {
-        Term::Var(name) => name.clone(),
-        Term::Bool(true) => "true".to_string(),
-        Term::Bool(false) => "false".to_string(),
-        Term::Int(value) => value.to_string(),
-        Term::App { function, args } => {
-            if args.is_empty() {
-                format!("(app {function})")
-            } else {
-                format!(
-                    "(app {} {})",
-                    function,
-                    args.iter().map(format_term).collect::<Vec<_>>().join(" ")
-                )
-            }
+    let mut out = String::new();
+    let mut stack: Vec<RenderAction<'_>> = vec![RenderAction::Term(term)];
+    while let Some(action) = stack.pop() {
+        match action {
+            RenderAction::Static(text) => out.push_str(text),
+            RenderAction::Owned(text) => out.push_str(&text),
+            RenderAction::Term(current) => match current {
+                Term::Var(name) => {
+                    out.push_str("(var ");
+                    write_name(&mut out, name);
+                    out.push(')');
+                }
+                Term::Bool(value) => {
+                    out.push_str(if *value {
+                        "(bool true)"
+                    } else {
+                        "(bool false)"
+                    });
+                }
+                Term::Int(value) => out.push_str(&format!("(int {value})")),
+                Term::App { function, args } => {
+                    stack.push(RenderAction::Static(")"));
+                    for arg in args.iter().rev() {
+                        stack.push(RenderAction::Term(arg));
+                        stack.push(RenderAction::Static(" "));
+                    }
+                    stack.push(RenderAction::Owned(format!(" {}", args.len())));
+                    stack.push(RenderAction::Owned(render_name(function)));
+                    stack.push(RenderAction::Static("(app "));
+                }
+                Term::Arith { op, args } => {
+                    let symbol = match op {
+                        ArithOp::Add => "+",
+                        ArithOp::Sub => "-",
+                        ArithOp::Mul => "*",
+                        ArithOp::Neg => "neg",
+                    };
+                    stack.push(RenderAction::Static(")"));
+                    for arg in args.iter().rev() {
+                        stack.push(RenderAction::Term(arg));
+                        stack.push(RenderAction::Static(" "));
+                    }
+                    stack.push(RenderAction::Owned(format!("(arith {symbol}")));
+                }
+                Term::Eq(left, right) => {
+                    stack.push(RenderAction::Static(")"));
+                    stack.push(RenderAction::Term(right));
+                    stack.push(RenderAction::Static(" "));
+                    stack.push(RenderAction::Term(left));
+                    stack.push(RenderAction::Static("(= "));
+                }
+                Term::And(terms) => {
+                    stack.push(RenderAction::Static(")"));
+                    for item in terms.iter().rev() {
+                        stack.push(RenderAction::Term(item));
+                        stack.push(RenderAction::Static(" "));
+                    }
+                    stack.push(RenderAction::Owned(format!("(and {}", terms.len())));
+                }
+                Term::Or(terms) => {
+                    stack.push(RenderAction::Static(")"));
+                    for item in terms.iter().rev() {
+                        stack.push(RenderAction::Term(item));
+                        stack.push(RenderAction::Static(" "));
+                    }
+                    stack.push(RenderAction::Owned(format!("(or {}", terms.len())));
+                }
+                Term::Not(inner) => {
+                    stack.push(RenderAction::Static(")"));
+                    stack.push(RenderAction::Term(inner));
+                    stack.push(RenderAction::Static("(not "));
+                }
+                Term::Implies(lhs, rhs) => {
+                    stack.push(RenderAction::Static(")"));
+                    stack.push(RenderAction::Term(rhs));
+                    stack.push(RenderAction::Static(" "));
+                    stack.push(RenderAction::Term(lhs));
+                    stack.push(RenderAction::Static("(=> "));
+                }
+            },
         }
-        Term::Arith { op, args } => {
-            let symbol = match op {
-                ArithOp::Add => "+",
-                ArithOp::Sub => "-",
-                ArithOp::Mul => "*",
-                ArithOp::Neg => "neg",
-            };
-            if args.is_empty() {
-                format!("({symbol})")
-            } else {
-                format!(
-                    "({symbol} {})",
-                    args.iter().map(format_term).collect::<Vec<_>>().join(" ")
-                )
-            }
-        }
-        Term::Eq(left, right) => format!("(= {} {})", format_term(left), format_term(right)),
-        Term::And(terms) => {
-            let joined = terms.iter().map(format_term).collect::<Vec<_>>().join(" ");
-            if joined.is_empty() {
-                "(and)".to_string()
-            } else {
-                format!("(and {joined})")
-            }
-        }
-        Term::Or(terms) => {
-            let joined = terms.iter().map(format_term).collect::<Vec<_>>().join(" ");
-            if joined.is_empty() {
-                "(or)".to_string()
-            } else {
-                format!("(or {joined})")
-            }
-        }
-        Term::Not(inner) => format!("(not {})", format_term(inner)),
-        Term::Implies(lhs, rhs) => format!("(=> {} {})", format_term(lhs), format_term(rhs)),
     }
+    out
+}
+
+enum InferStep<'a> {
+    Eval(&'a Term),
+    FinishApp {
+        args: &'a [Term],
+        parameters: &'a [Parameter],
+        result: Sort,
+    },
+    FinishArith {
+        term: &'a Term,
+    },
+    FinishEq {
+        term: &'a Term,
+    },
+    FinishBoolNary {
+        terms: &'a [Term],
+    },
+    FinishNot {
+        term: &'a Term,
+    },
+    FinishImplies {
+        lhs: &'a Term,
+        rhs: &'a Term,
+    },
+}
+
+fn pop_sorts(values: &mut Vec<Sort>, count: usize) -> Vec<Sort> {
+    let start = values.len().saturating_sub(count);
+    values.split_off(start)
 }
 
 fn infer_sort(
@@ -1274,126 +1701,184 @@ fn infer_sort(
     parameters: Option<&BTreeMap<String, Sort>>,
     symbols: &BTreeMap<String, &SymbolDeclaration>,
 ) -> Result<Sort, ObligationError> {
-    match term {
-        Term::Var(name) => {
-            let found = match parameters {
-                Some(params) => params.get(name),
-                None => variables.get(name),
-            };
-            found
-                .cloned()
-                .ok_or_else(|| ObligationError::UndeclaredVariable { name: name.clone() })
-        }
-        Term::Bool(_) => Ok(Sort::Bool),
-        Term::Int(_) => Ok(Sort::Int),
-        Term::App { function, args } => {
-            let symbol =
-                symbols
-                    .get(function)
-                    .ok_or_else(|| ObligationError::UndeclaredSymbol {
-                        name: function.clone(),
-                    })?;
-            if symbol.arity() != args.len() {
-                return Err(ObligationError::ArityMismatch {
-                    symbol: function.clone(),
-                    expected: symbol.arity(),
-                    found: args.len(),
-                });
-            }
-            for (arg, parameter) in args.iter().zip(&symbol.parameters) {
-                let found = infer_sort(arg, variables, parameters, symbols)?;
-                if found != parameter.sort {
-                    return Err(ObligationError::SortMismatch {
-                        term: format_term(arg),
-                        expected: format_sort(&parameter.sort),
-                        found: format_sort(&found),
-                    });
+    let mut steps: Vec<InferStep<'_>> = vec![InferStep::Eval(term)];
+    let mut values: Vec<Sort> = Vec::new();
+    while let Some(step) = steps.pop() {
+        match step {
+            InferStep::Eval(current) => match current {
+                Term::Var(name) => {
+                    let found = match parameters {
+                        Some(params) => params.get(name),
+                        None => variables.get(name),
+                    };
+                    values.push(found.cloned().ok_or_else(|| {
+                        ObligationError::UndeclaredVariable { name: name.clone() }
+                    })?);
                 }
-            }
-            Ok(symbol.result.clone())
-        }
-        Term::Arith { op, args } => {
-            let expected_arity = match op {
-                ArithOp::Neg => 1,
-                ArithOp::Add | ArithOp::Sub | ArithOp::Mul => 2,
-            };
-            if args.len() != expected_arity {
-                return Err(ObligationError::ArithmeticOnNonNumeric {
-                    term: format_term(term),
-                });
-            }
-            let mut result: Option<Sort> = None;
-            for arg in args {
-                let found = infer_sort(arg, variables, parameters, symbols)?;
-                if found != Sort::Int && found != Sort::Real {
-                    return Err(ObligationError::ArithmeticOnNonNumeric {
-                        term: format_term(term),
+                Term::Bool(_) => values.push(Sort::Bool),
+                Term::Int(_) => values.push(Sort::Int),
+                Term::App { function, args } => {
+                    let symbol =
+                        symbols
+                            .get(function)
+                            .ok_or_else(|| ObligationError::UndeclaredSymbol {
+                                name: function.clone(),
+                            })?;
+                    if symbol.arity() != args.len() {
+                        return Err(ObligationError::ArityMismatch {
+                            symbol: function.clone(),
+                            expected: symbol.arity(),
+                            found: args.len(),
+                        });
+                    }
+                    steps.push(InferStep::FinishApp {
+                        args,
+                        parameters: &symbol.parameters,
+                        result: symbol.result.clone(),
                     });
+                    for arg in args.iter().rev() {
+                        steps.push(InferStep::Eval(arg));
+                    }
                 }
-                if let Some(previous) = &result {
-                    if previous != &found {
+                Term::Arith { op, args } => {
+                    let (expected, symbol) = match op {
+                        ArithOp::Neg => (1, "neg"),
+                        ArithOp::Add => (2, "+"),
+                        ArithOp::Sub => (2, "-"),
+                        ArithOp::Mul => (2, "*"),
+                    };
+                    if args.len() != expected {
+                        return Err(ObligationError::ArityMismatch {
+                            symbol: symbol.to_string(),
+                            expected,
+                            found: args.len(),
+                        });
+                    }
+                    steps.push(InferStep::FinishArith { term: current });
+                    for arg in args.iter().rev() {
+                        steps.push(InferStep::Eval(arg));
+                    }
+                }
+                Term::Eq(left, right) => {
+                    steps.push(InferStep::FinishEq { term: current });
+                    steps.push(InferStep::Eval(right));
+                    steps.push(InferStep::Eval(left));
+                }
+                Term::And(terms) | Term::Or(terms) => {
+                    steps.push(InferStep::FinishBoolNary { terms });
+                    for item in terms.iter().rev() {
+                        steps.push(InferStep::Eval(item));
+                    }
+                }
+                Term::Not(inner) => {
+                    steps.push(InferStep::FinishNot { term: current });
+                    steps.push(InferStep::Eval(inner));
+                }
+                Term::Implies(lhs, rhs) => {
+                    steps.push(InferStep::FinishImplies { lhs, rhs });
+                    steps.push(InferStep::Eval(rhs));
+                    steps.push(InferStep::Eval(lhs));
+                }
+            },
+            InferStep::FinishApp {
+                args,
+                parameters,
+                result,
+            } => {
+                let arg_sorts = pop_sorts(&mut values, args.len());
+                for (index, (found, parameter)) in
+                    arg_sorts.into_iter().zip(parameters.iter()).enumerate()
+                {
+                    if found != parameter.sort {
                         return Err(ObligationError::SortMismatch {
-                            term: format_term(term),
-                            expected: format_sort(previous),
+                            term: format_term(&args[index]),
+                            expected: format_sort(&parameter.sort),
                             found: format_sort(&found),
                         });
                     }
-                } else {
-                    result = Some(found);
                 }
+                values.push(result);
             }
-            Ok(result.unwrap_or(Sort::Int))
-        }
-        Term::Eq(left, right) => {
-            let left_sort = infer_sort(left, variables, parameters, symbols)?;
-            let right_sort = infer_sort(right, variables, parameters, symbols)?;
-            if left_sort != right_sort {
-                return Err(ObligationError::SortMismatch {
-                    term: format_term(term),
-                    expected: format_sort(&left_sort),
-                    found: format_sort(&right_sort),
-                });
+            InferStep::FinishArith { term } => {
+                let args = match term {
+                    Term::Arith { args, .. } => args.len(),
+                    _ => 0,
+                };
+                let arg_sorts = pop_sorts(&mut values, args);
+                let mut result: Option<Sort> = None;
+                for found in arg_sorts {
+                    if found != Sort::Int && found != Sort::Real {
+                        return Err(ObligationError::ArithmeticOnNonNumeric {
+                            term: format_term(term),
+                        });
+                    }
+                    if let Some(previous) = &result {
+                        if previous != &found {
+                            return Err(ObligationError::SortMismatch {
+                                term: format_term(term),
+                                expected: format_sort(previous),
+                                found: format_sort(&found),
+                            });
+                        }
+                    } else {
+                        result = Some(found);
+                    }
+                }
+                values.push(result.unwrap_or(Sort::Int));
             }
-            Ok(Sort::Bool)
-        }
-        Term::And(terms) | Term::Or(terms) => {
-            for item in terms {
-                let found = infer_sort(item, variables, parameters, symbols)?;
+            InferStep::FinishEq { term } => {
+                let right = values.pop().unwrap_or(Sort::Int);
+                let left = values.pop().unwrap_or(Sort::Int);
+                if left != right {
+                    return Err(ObligationError::SortMismatch {
+                        term: format_term(term),
+                        expected: format_sort(&left),
+                        found: format_sort(&right),
+                    });
+                }
+                values.push(Sort::Bool);
+            }
+            InferStep::FinishBoolNary { terms } => {
+                let term_sorts = pop_sorts(&mut values, terms.len());
+                for (index, found) in term_sorts.into_iter().enumerate() {
+                    if found != Sort::Bool {
+                        return Err(ObligationError::SortMismatch {
+                            term: format_term(&terms[index]),
+                            expected: "Bool".to_string(),
+                            found: format_sort(&found),
+                        });
+                    }
+                }
+                values.push(Sort::Bool);
+            }
+            InferStep::FinishNot { term } => {
+                let found = values.pop().unwrap_or(Sort::Int);
                 if found != Sort::Bool {
                     return Err(ObligationError::SortMismatch {
-                        term: format_term(item),
+                        term: format_term(term),
                         expected: "Bool".to_string(),
                         found: format_sort(&found),
                     });
                 }
+                values.push(Sort::Bool);
             }
-            Ok(Sort::Bool)
-        }
-        Term::Not(inner) => {
-            let found = infer_sort(inner, variables, parameters, symbols)?;
-            if found != Sort::Bool {
-                return Err(ObligationError::SortMismatch {
-                    term: format_term(term),
-                    expected: "Bool".to_string(),
-                    found: format_sort(&found),
-                });
-            }
-            Ok(Sort::Bool)
-        }
-        Term::Implies(lhs, rhs) => {
-            for item in [lhs.as_ref(), rhs.as_ref()] {
-                let found = infer_sort(item, variables, parameters, symbols)?;
-                if found != Sort::Bool {
-                    return Err(ObligationError::SortMismatch {
-                        term: format_term(item),
-                        expected: "Bool".to_string(),
-                        found: format_sort(&found),
-                    });
+            InferStep::FinishImplies { lhs, rhs } => {
+                let right = values.pop().unwrap_or(Sort::Int);
+                let left = values.pop().unwrap_or(Sort::Int);
+                for (item, found) in [(lhs, left), (rhs, right)] {
+                    if found != Sort::Bool {
+                        return Err(ObligationError::SortMismatch {
+                            term: format_term(item),
+                            expected: "Bool".to_string(),
+                            found: format_sort(&found),
+                        });
+                    }
                 }
+                values.push(Sort::Bool);
             }
-            Ok(Sort::Bool)
         }
     }
+    values.pop().ok_or(ObligationError::EmptyName)
 }
 
 #[cfg(test)]
@@ -1428,7 +1913,7 @@ mod tests {
             "e",
         );
 
-        assert_eq!(obligation.property, IsMonoid::NAME);
+        assert_eq!(obligation.property, HasIdentity::NAME);
         assert!(matches!(obligation.conclusion, Term::And(_)));
         assert!(obligation.validate().is_ok());
     }
