@@ -303,31 +303,31 @@ fn render_report_json_with_links(report: &VerificationReport, files: &ReportFile
         json.push_str(&format!(
             "\"schema_version\":\"{}\",\"json_path\":\"{}\",\"markdown_path\":\"{}\"",
             VERIFICATION_SIDECAR_SCHEMA_VERSION,
-            escape_json(&files.json_path),
-            escape_json(&files.markdown_path)
+            crate::json::escape_string(&files.json_path),
+            crate::json::escape_string(&files.markdown_path)
         ));
         if let Some(path) = &files.lean_diagnostics_json_path {
             json.push_str(&format!(
                 ",\"lean_diagnostics_json_path\":\"{}\"",
-                escape_json(path)
+                crate::json::escape_string(path)
             ));
         }
         if let Some(path) = &files.lean_manifest_path {
             json.push_str(&format!(
                 ",\"lean_manifest_path\":\"{}\"",
-                escape_json(path)
+                crate::json::escape_string(path)
             ));
         }
         if let Some(path) = &files.three_tier_json_path {
             json.push_str(&format!(
                 ",\"three_tier_json_path\":\"{}\"",
-                escape_json(path)
+                crate::json::escape_string(path)
             ));
         }
         if let Some(path) = &files.three_tier_markdown_path {
             json.push_str(&format!(
                 ",\"three_tier_markdown_path\":\"{}\"",
-                escape_json(path)
+                crate::json::escape_string(path)
             ));
         }
         json.push_str("}}");
@@ -372,10 +372,10 @@ fn render_three_tier_json_with_links(
         json.push_str(&format!(
             "\"schema_version\":\"{}\",\"json_path\":\"{}\",\"markdown_path\":\"{}\"",
             VERIFICATION_SIDECAR_SCHEMA_VERSION,
-            escape_json(&path_to_string(
+            crate::json::escape_string(&path_to_string(
                 &root.join(format!("{report_stem}.three-tier.json"))
             )),
-            escape_json(&path_to_string(
+            crate::json::escape_string(&path_to_string(
                 &root.join(format!("{report_stem}.three-tier.md"))
             ))
         ));
@@ -407,12 +407,6 @@ fn render_three_tier_markdown_with_links(
     markdown
 }
 
-fn escape_json(s: &str) -> String {
-    s.replace('\\', "\\\\")
-        .replace('"', "\\\"")
-        .replace('\n', "\\n")
-}
-
 fn write_lean_manifest_with_report_links(
     manifest_path: &str,
     manifest: &crate::artifact::LeanManifest,
@@ -430,12 +424,6 @@ fn write_lean_manifest_with_report_links(
 }
 
 fn render_lean_diagnostics_json(report: &VerificationReport) -> String {
-    fn esc(s: &str) -> String {
-        s.replace('\\', "\\\\")
-            .replace('"', "\\\"")
-            .replace('\n', "\\n")
-    }
-
     let module = match &report.lean_module {
         Some(module) => module,
         None => return "null".into(),
@@ -451,16 +439,16 @@ fn render_lean_diagnostics_json(report: &VerificationReport) -> String {
             let diagnostics = obligation
                 .lean_diagnostics
                 .iter()
-                .map(|diagnostic| format!("\"{}\"", esc(diagnostic)))
+                .map(|diagnostic| format!("\"{}\"", crate::json::escape_string(diagnostic)))
                 .collect::<Vec<_>>()
                 .join(",");
             format!(
                 "{{\"obligation_name\":\"{}\",\"theorem_ref\":{},\"diagnostics\":[{}]}}",
-                esc(&obligation.obligation_name),
+                crate::json::escape_string(&obligation.obligation_name),
                 obligation
                     .lean_theorem_ref
                     .as_ref()
-                    .map(|theorem_ref| format!("\"{}\"", esc(theorem_ref)))
+                    .map(|theorem_ref| format!("\"{}\"", crate::json::escape_string(theorem_ref)))
                     .unwrap_or_else(|| "null".into()),
                 diagnostics
             )
@@ -471,20 +459,20 @@ fn render_lean_diagnostics_json(report: &VerificationReport) -> String {
     let module_diagnostics = module
         .diagnostics
         .iter()
-        .map(|diagnostic| format!("\"{}\"", esc(diagnostic)))
+        .map(|diagnostic| format!("\"{}\"", crate::json::escape_string(diagnostic)))
         .collect::<Vec<_>>()
         .join(",");
     let theorem_failures = module
         .theorem_failures
         .iter()
-        .map(|failure| format!("\"{}\"", esc(failure)))
+        .map(|failure| format!("\"{}\"", crate::json::escape_string(failure)))
         .collect::<Vec<_>>()
         .join(",");
 
     format!(
         "{{\"schema_version\":\"{}\",\"module_name\":\"{}\",\"module_diagnostics\":[{}],\"theorem_failures\":[{}],\"obligations\":[{}]}}",
         VERIFICATION_SIDECAR_SCHEMA_VERSION,
-        esc(&module.module_name),
+        crate::json::escape_string(&module.module_name),
         module_diagnostics,
         theorem_failures,
         obligation_entries
@@ -533,6 +521,8 @@ mod tests {
                 backend_version: Some("tool 1.0".into()),
                 smt_output: Some(SmtOutput {
                     status: Some(ExecutionStatus::Unsat),
+                    statuses: vec![ExecutionStatus::Unsat],
+                    error_lines: Vec::new(),
                     model: None,
                     reason_unknown: None,
                 }),
@@ -546,6 +536,7 @@ mod tests {
                         theorem_hits: vec!["associativity".into()],
                     }],
                     theorem_hits: vec!["associativity".into()],
+                    sorry_count: 0,
                 }),
             }
         }

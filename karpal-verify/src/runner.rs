@@ -29,8 +29,39 @@ pub enum ExecutionStatus {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SmtOutput {
     pub status: Option<ExecutionStatus>,
+    pub statuses: Vec<ExecutionStatus>,
+    pub error_lines: Vec<String>,
     pub model: Option<String>,
     pub reason_unknown: Option<String>,
+}
+
+/// Verdict derived from an SMT solver transcript.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SmtVerdict {
+    Sat,
+    Unsat,
+    Unknown,
+    Untrusted(String),
+}
+
+impl SmtOutput {
+    pub fn verdict(&self) -> SmtVerdict {
+        if self.statuses.len() != 1 {
+            return SmtVerdict::Untrusted(format!(
+                "{} status tokens, expected exactly one",
+                self.statuses.len()
+            ));
+        }
+        if let Some(first) = self.error_lines.first() {
+            return SmtVerdict::Untrusted(format!("solver reported an error: {first}"));
+        }
+        match self.statuses[0] {
+            ExecutionStatus::Sat => SmtVerdict::Sat,
+            ExecutionStatus::Unsat => SmtVerdict::Unsat,
+            ExecutionStatus::Unknown => SmtVerdict::Unknown,
+            other => SmtVerdict::Untrusted(format!("unexpected SMT status: {other:?}")),
+        }
+    }
 }
 
 /// One parsed Lean diagnostic line.
@@ -49,6 +80,7 @@ pub struct LeanDiagnostic {
 pub struct LeanOutput {
     pub diagnostics: Vec<LeanDiagnostic>,
     pub theorem_hits: Vec<String>,
+    pub sorry_count: usize,
 }
 
 /// Backend-specific verification policy.
@@ -102,8 +134,37 @@ impl ExecutionResult {
         self.verification_policy().accepts(self.status)
     }
 
+    pub fn is_trusted_success(&self) -> bool {
+        let policy = self.verification_policy();
+        if self.exit_code != Some(0) || !policy.accepts(self.status) {
+            return false;
+        }
+        match self.plan.kind {
+            CommandKind::Smt => {
+                let Some(output) = &self.smt_output else {
+                    return false;
+                };
+                if !output.error_lines.is_empty() || output.statuses.len() != 1 {
+                    return false;
+                }
+                let verdict_status = match output.verdict() {
+                    SmtVerdict::Sat => ExecutionStatus::Sat,
+                    SmtVerdict::Unsat => ExecutionStatus::Unsat,
+                    SmtVerdict::Unknown => ExecutionStatus::Unknown,
+                    SmtVerdict::Untrusted(_) => return false,
+                };
+                verdict_status == policy.success_status
+            }
+            CommandKind::Lean => self
+                .lean_output
+                .as_ref()
+                .is_some_and(|output| output.sorry_count == 0),
+            CommandKind::Kani => true,
+        }
+    }
+
     pub fn certificate_for_obligation(&self, obligation: &str) -> Option<Certificate> {
-        if !self.is_success() {
+        if !self.is_trusted_success() {
             return None;
         }
 
@@ -218,21 +279,27 @@ fn classify_status(
     stderr: &str,
 ) -> ExecutionStatus {
     match kind {
-        CommandKind::Smt => parse_smt_output(stdout)
-            .status
-            .unwrap_or(if process_success {
-                ExecutionStatus::Success
-            } else {
-                ExecutionStatus::Failure
-            }),
+        CommandKind::Smt => {
+            if !process_success {
+                return ExecutionStatus::Failure;
+            }
+            match parse_smt_output(stdout).verdict() {
+                SmtVerdict::Unsat => ExecutionStatus::Unsat,
+                SmtVerdict::Sat => ExecutionStatus::Sat,
+                SmtVerdict::Unknown => ExecutionStatus::Unknown,
+                SmtVerdict::Untrusted(_) => ExecutionStatus::Failure,
+            }
+        }
         CommandKind::Lean => {
             let parsed = parse_lean_output(stdout, stderr);
-            if process_success && parsed.error_count() == 0 {
+            if process_success && parsed.error_count() == 0 && parsed.sorry_count == 0 {
                 ExecutionStatus::Success
             } else {
                 ExecutionStatus::Failure
             }
         }
+        // Kani's own text is not interpreted because no Kani was available to learn its
+        // transcript format from; a Kani run is only ever as trusted as its exit status.
         CommandKind::Kani => {
             if process_success {
                 ExecutionStatus::Success
@@ -246,6 +313,8 @@ fn classify_status(
 /// Parse SMT solver output into structured details.
 pub fn parse_smt_output(stdout: &str) -> SmtOutput {
     let mut status = None;
+    let mut statuses = Vec::new();
+    let mut error_lines = Vec::new();
     let mut model_lines = Vec::new();
     let mut reason_unknown = None;
     let mut capture_model = false;
@@ -254,19 +323,33 @@ pub fn parse_smt_output(stdout: &str) -> SmtOutput {
         let trimmed = line.trim();
         match trimmed {
             "sat" => {
-                status = Some(ExecutionStatus::Sat);
+                if status.is_none() {
+                    status = Some(ExecutionStatus::Sat);
+                }
+                statuses.push(ExecutionStatus::Sat);
                 capture_model = true;
                 continue;
             }
             "unsat" => {
-                status = Some(ExecutionStatus::Unsat);
+                if status.is_none() {
+                    status = Some(ExecutionStatus::Unsat);
+                }
+                statuses.push(ExecutionStatus::Unsat);
                 continue;
             }
             "unknown" => {
-                status = Some(ExecutionStatus::Unknown);
+                if status.is_none() {
+                    status = Some(ExecutionStatus::Unknown);
+                }
+                statuses.push(ExecutionStatus::Unknown);
                 continue;
             }
             _ => {}
+        }
+
+        if trimmed.starts_with("(error") || trimmed.starts_with("error:") {
+            error_lines.push(trimmed.to_string());
+            continue;
         }
 
         if let Some(rest) = trimmed.strip_prefix("(:reason-unknown") {
@@ -287,6 +370,8 @@ pub fn parse_smt_output(stdout: &str) -> SmtOutput {
 
     SmtOutput {
         status,
+        statuses,
+        error_lines,
         model: (!model_lines.is_empty()).then(|| model_lines.join("\n")),
         reason_unknown,
     }
@@ -358,10 +443,17 @@ pub fn parse_lean_output(stdout: &str, stderr: &str) -> LeanOutput {
 
     theorem_hits.sort();
     theorem_hits.dedup();
+    let sorry_count = diagnostics
+        .iter()
+        .filter(|diagnostic| {
+            diagnostic.severity == "warning" && diagnostic.message.contains("sorry")
+        })
+        .count();
 
     LeanOutput {
         diagnostics,
         theorem_hits,
+        sorry_count,
     }
 }
 
@@ -462,6 +554,7 @@ mod tests {
             args: vec!["input".into()],
             working_directory: None,
             input_files: vec!["input".into()],
+            obligation_id: None,
         }
     }
 

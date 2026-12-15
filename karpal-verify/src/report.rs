@@ -20,6 +20,8 @@ pub const VERIFICATION_REPORT_SCHEMA_VERSION: &str = "1";
 /// Per-obligation verification report.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ObligationReport {
+    pub obligation_id: usize,
+    pub obligation: Obligation,
     pub obligation_name: String,
     pub summary: String,
     pub artifact_path: Option<String>,
@@ -37,11 +39,13 @@ impl ObligationReport {
         self.result.as_ref().map(|result| result.status)
     }
 
+    /// A trusted success only: the process exited 0, the status is the one the
+    /// policy accepts, and the transcript is unambiguous. A status field alone
+    /// never promotes an obligation (nor the aggregate, nor an evidence tier).
     pub fn succeeded(&self) -> bool {
         self.result
             .as_ref()
-            .map(|result| result.is_success())
-            .unwrap_or(false)
+            .is_some_and(|result| result.is_trusted_success())
     }
 }
 
@@ -90,23 +94,37 @@ impl VerificationReport {
         self.obligation_count().saturating_sub(self.success_count())
     }
 
+    /// List every executed backend that did not finish as a trusted success.
+    pub fn failed_backends(&self) -> Vec<String> {
+        let mut failed = Vec::new();
+        for obligation in &self.obligations {
+            if let Some(result) = &obligation.kani_result
+                && !result.is_trusted_success()
+            {
+                failed.push(format!("kani:{}", obligation.obligation_name));
+            }
+        }
+        if let Some(module) = &self.lean_module
+            && let Some(result) = &module.result
+            && !result.is_trusted_success()
+        {
+            failed.push(format!("lean:{}", module.module_name));
+        }
+        failed
+    }
+
+    /// An aggregate success requires every executed backend to have succeeded.
     pub fn is_success(&self) -> bool {
-        self.failure_count() == 0
+        self.failure_count() == 0 && self.failed_backends().is_empty()
     }
 
     #[cfg(feature = "std")]
     pub fn to_json(&self) -> String {
-        fn esc(s: &str) -> String {
-            s.replace('\\', "\\\\")
-                .replace('"', "\\\"")
-                .replace('\n', "\\n")
-        }
-
         fn render_certificate_json(certificate: &Certificate) -> String {
             format!(
                 "{{\"backend\":\"{}\",\"witness_ref\":\"{}\"}}",
-                esc(certificate.backend),
-                esc(&certificate.witness_ref)
+                crate::json::escape_string(certificate.backend),
+                crate::json::escape_string(&certificate.witness_ref)
             )
         }
 
@@ -115,8 +133,8 @@ impl VerificationReport {
             out,
             "{{\"schema_version\":\"{}\",\"bundle_name\":\"{}\",\"root\":\"{}\",\"success_count\":{},\"failure_count\":{},\"obligations\":[",
             VERIFICATION_REPORT_SCHEMA_VERSION,
-            esc(&self.bundle_name),
-            esc(&self.root),
+            crate::json::escape_string(&self.bundle_name),
+            crate::json::escape_string(&self.root),
             self.success_count(),
             self.failure_count()
         );
@@ -127,9 +145,10 @@ impl VerificationReport {
             }
             let _ = write!(
                 out,
-                "{{\"name\":\"{}\",\"summary\":\"{}\",\"status\":\"{}\",\"artifact_path\":{},\"lean_theorem_ref\":{},\"lean_diagnostic_count\":{},\"certificate\":{},\"kani_certificate\":{},\"lean_certificate\":{}}}",
-                esc(&obligation.obligation_name),
-                esc(&obligation.summary),
+                "{{\"id\":{},\"name\":\"{}\",\"summary\":\"{}\",\"status\":\"{}\",\"artifact_path\":{},\"lean_theorem_ref\":{},\"lean_diagnostic_count\":{},\"certificate\":{},\"kani_certificate\":{},\"lean_certificate\":{}}}",
+                obligation.obligation_id,
+                crate::json::escape_string(&obligation.obligation_name),
+                crate::json::escape_string(&obligation.summary),
                 obligation
                     .status()
                     .map(|s| format!("{s:?}"))
@@ -137,12 +156,12 @@ impl VerificationReport {
                 obligation
                     .artifact_path
                     .as_ref()
-                    .map(|p| format!("\"{}\"", esc(p)))
+                    .map(|p| format!("\"{}\"", crate::json::escape_string(p)))
                     .unwrap_or_else(|| "null".into()),
                 obligation
                     .lean_theorem_ref
                     .as_ref()
-                    .map(|r| format!("\"{}\"", esc(r)))
+                    .map(|r| format!("\"{}\"", crate::json::escape_string(r)))
                     .unwrap_or_else(|| "null".into()),
                 obligation.lean_diagnostics.len(),
                 obligation
@@ -167,7 +186,7 @@ impl VerificationReport {
             let _ = write!(
                 out,
                 ",\"lean_module\":{{\"module_name\":\"{}\",\"status\":\"{}\",\"theorem_count\":{},\"import_count\":{},\"alias_count\":{},\"diagnostic_count\":{},\"theorem_failure_count\":{},\"certificate\":{}}}",
-                esc(&module.module_name),
+                crate::json::escape_string(&module.module_name),
                 module
                     .status()
                     .map(|s| format!("{s:?}"))
@@ -295,59 +314,35 @@ pub fn execute_report(
 
     let mut obligations = Vec::new();
 
-    for obligation in bundle.obligations() {
+    for (id, obligation) in bundle.obligations().iter().enumerate() {
         let artifact_path = artifacts
-            .records
-            .iter()
-            .find(|record| record.name == obligation.name)
+            .record(crate::ArtifactKind::Smt, id)
             .map(|record| record.path.clone());
         let result = artifacts
-            .plans
-            .iter()
-            .find(|plan| {
-                plan.kind == crate::CommandKind::Smt
-                    && plan
-                        .input_files
-                        .iter()
-                        .any(|f| artifact_path.as_ref() == Some(f))
-            })
+            .plan(crate::CommandKind::Smt, id)
             .map(|plan| runner.run(plan));
         let certificate = result.as_ref().and_then(|result| {
             certificate_for_obligation(result, obligation, artifact_path.clone())
         });
         let kani_artifact_path = artifacts
-            .records
-            .iter()
-            .find(|record| record.name == format!("{}_kani", obligation.name))
+            .record(crate::ArtifactKind::Kani, id)
             .map(|record| record.path.clone());
         let kani_result = artifacts
-            .plans
-            .iter()
-            .find(|plan| {
-                plan.kind == crate::CommandKind::Kani
-                    && plan
-                        .input_files
-                        .iter()
-                        .any(|f| kani_artifact_path.as_ref() == Some(f))
-            })
+            .plan(crate::CommandKind::Kani, id)
             .map(|plan| runner.run(plan));
         let kani_certificate = kani_result.as_ref().and_then(|result| {
             certificate_for_obligation(result, obligation, kani_artifact_path.clone())
         });
-        let lean_theorem = artifacts
-            .lean_export
-            .as_ref()
-            .and_then(|export| export.theorem_for_obligation(&obligation.name).cloned());
-        let lean_theorem_ref = artifacts.lean_export.as_ref().and_then(|export| {
-            lean_theorem
-                .as_ref()
-                .map(|theorem| theorem.witness_ref(&export.module_name))
+        let lean_export = artifacts.lean_export.as_ref();
+        let lean_theorem = lean_export.and_then(|export| export.theorems.get(id));
+        let lean_theorem_ref = lean_export.and_then(|export| {
+            lean_theorem.map(|theorem| theorem.witness_ref(&export.module_name))
         });
         let lean_diagnostics = lean_result
             .as_ref()
             .and_then(|result| result.lean_output.as_ref())
             .and_then(|output| {
-                lean_theorem.as_ref().map(|theorem| {
+                lean_theorem.map(|theorem| {
                     output
                         .theorem_diagnostics(theorem)
                         .into_iter()
@@ -368,6 +363,8 @@ pub fn execute_report(
         });
 
         obligations.push(ObligationReport {
+            obligation_id: id,
+            obligation: obligation.clone(),
             obligation_name: obligation.name.clone(),
             summary: obligation.summary(),
             artifact_path,
@@ -477,6 +474,9 @@ fn certificate_for_obligation(
     obligation: &Obligation,
     artifact_path: Option<String>,
 ) -> Option<Certificate> {
+    if !result.is_trusted_success() {
+        return None;
+    }
     let policy = result.verification_policy();
     let witness_ref = format!("{}:{}", result.plan.executable, policy.witness_suffix);
     match result.plan.kind {
@@ -507,7 +507,7 @@ fn certificate_for_witness<B: crate::VerificationBackend>(
     witness_ref: String,
     artifact_path: Option<String>,
 ) -> Option<Certificate> {
-    if !result.is_success() {
+    if !result.is_trusted_success() {
         return None;
     }
 
@@ -530,7 +530,7 @@ fn certificate_for_module(
     artifact_path: Option<String>,
     theorem_count: usize,
 ) -> Option<Certificate> {
-    if !result.is_success() {
+    if !result.is_trusted_success() {
         return None;
     }
 
@@ -630,6 +630,8 @@ mod tests {
                     backend_version: Some("tool 1.0".into()),
                     smt_output: Some(crate::SmtOutput {
                         status: Some(ExecutionStatus::Unsat),
+                        statuses: vec![ExecutionStatus::Unsat],
+                        error_lines: Vec::new(),
                         model: None,
                         reason_unknown: None,
                     }),
@@ -644,6 +646,7 @@ mod tests {
                                 theorem_hits: vec!["associativity".into()],
                             }],
                             theorem_hits: vec!["associativity".into()],
+                            sorry_count: 0,
                         }
                     }),
                 }
@@ -705,6 +708,13 @@ mod tests {
             bundle_name: "demo".into(),
             root: "target/demo".into(),
             obligations: vec![ObligationReport {
+                obligation_id: 0,
+                obligation: crate::Obligation::associativity(
+                    "assoc",
+                    Origin::new("demo", "Demo"),
+                    Sort::Int,
+                    "combine",
+                ),
                 obligation_name: "assoc".into(),
                 summary: "demo::assoc [associativity]".into(),
                 artifact_path: Some("target/demo/smt/assoc.smt2".into()),
@@ -762,6 +772,8 @@ mod tests {
                     backend_version: Some("tool 1.0".into()),
                     smt_output: Some(crate::SmtOutput {
                         status: Some(ExecutionStatus::Unsat),
+                        statuses: vec![ExecutionStatus::Unsat],
+                        error_lines: Vec::new(),
                         model: None,
                         reason_unknown: None,
                     }),
@@ -776,6 +788,7 @@ mod tests {
                                 theorem_hits: vec!["left_distributivity".into()],
                             }],
                             theorem_hits: vec!["left_distributivity".into()],
+                            sorry_count: 0,
                         }
                     }),
                 }
@@ -844,6 +857,8 @@ mod tests {
                     backend_version: Some("tool 1.0".into()),
                     smt_output: Some(crate::SmtOutput {
                         status: Some(ExecutionStatus::Unsat),
+                        statuses: vec![ExecutionStatus::Unsat],
+                        error_lines: Vec::new(),
                         model: None,
                         reason_unknown: None,
                     }),
@@ -858,6 +873,7 @@ mod tests {
                                 theorem_hits: Vec::new(),
                             }],
                             theorem_hits: Vec::new(),
+                            sorry_count: 0,
                         }
                     }),
                 }

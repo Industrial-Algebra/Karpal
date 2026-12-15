@@ -420,7 +420,7 @@ mod tests {
     use super::*;
     use crate::{
         CommandKind, ExecutionResult, ExecutionStatus, InvocationPlan, ObligationReport, Origin,
-        Sort, Term, VerificationReport, prob_ensures, prob_requires,
+        SmtOutput, Sort, Term, VerificationReport, prob_ensures, prob_requires,
     };
     use karpal_proof::Property;
 
@@ -573,6 +573,8 @@ mod tests {
             bundle_name: "tiered_bundle".into(),
             root: "target/three-tier".into(),
             obligations: vec![ObligationReport {
+                obligation_id: 2,
+                obligation: bundle.obligations()[2].clone(),
                 obligation_name: "externally_proved".into(),
                 summary: "karpal-test::three_tier [test property]".into(),
                 artifact_path: None,
@@ -585,13 +587,22 @@ mod tests {
                         args: vec!["-smt2".into(), "externally_proved.smt2".into()],
                         working_directory: None,
                         input_files: vec!["externally_proved.smt2".into()],
+                        obligation_id: Some(2),
                     },
                     status: ExecutionStatus::Unsat,
                     stdout: "unsat".into(),
                     stderr: String::new(),
                     exit_code: Some(0),
                     backend_version: None,
-                    smt_output: None,
+                    // The parsed transcript a real solver run leaves behind; a
+                    // status without one is not trusted evidence.
+                    smt_output: Some(SmtOutput {
+                        status: Some(ExecutionStatus::Unsat),
+                        statuses: vec![ExecutionStatus::Unsat],
+                        error_lines: Vec::new(),
+                        model: None,
+                        reason_unknown: None,
+                    }),
                     lean_output: None,
                 }),
                 certificate: None,
@@ -602,7 +613,33 @@ mod tests {
             lean_module: None,
         };
 
+        // A status field with no transcript behind it is not external evidence: the
+        // row records `external_success: Some(false)` rather than `Some(true)`.
+        // (The evidence tier then falls back to the declared tier, as for any
+        // obligation without external evidence.)
+        let external_success_of = |report: &ThreeTierVerificationReport| -> Vec<Option<bool>> {
+            report
+                .obligations
+                .iter()
+                .filter(|row| row.obligation_name == "externally_proved")
+                .map(|row| row.external_success)
+                .collect()
+        };
+        let mut untrusted = external.clone();
+        untrusted.obligations[0]
+            .result
+            .as_mut()
+            .expect("result")
+            .smt_output = None;
+        let report = three_tier_report(
+            &bundle,
+            std::slice::from_ref(&statistical),
+            Some(&untrusted),
+        );
+        assert_eq!(external_success_of(&report), vec![Some(false)]);
+
         let report = three_tier_report(&bundle, &[statistical], Some(&external));
+        assert_eq!(external_success_of(&report), vec![Some(true)]);
 
         assert_eq!(report.impossible_count(), 1);
         assert_eq!(report.rare_count(), 1);

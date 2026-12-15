@@ -1,0 +1,226 @@
+// Copyright (C) 2026 Industrial Algebra
+// SPDX-License-Identifier: Apache-2.0
+
+#![cfg(feature = "std")]
+
+use std::fs;
+
+use karpal_proof::Property;
+use karpal_verify::{
+    ArtifactLayout, CommandKind, ExecutionResult, ExecutionStatus, InvocationPlan, LeanConfig,
+    LeanDiagnostic, LeanManifest, LeanManifestPrelude, LeanManifestProject, LeanManifestTheorem,
+    LeanOutput, Obligation, ObligationBundle, ObligationReport, Origin, SmtConfig, SmtOutput, Sort,
+    Term, VerificationReport, VerificationSession, VerificationTier, VerifierRunner,
+    dry_run_bundle_artifacts, json,
+};
+
+struct TrickyProperty;
+
+impl Property for TrickyProperty {
+    const NAME: &'static str = "tricky property";
+}
+
+struct DiagnosticRunner {
+    message: String,
+}
+
+impl VerifierRunner for DiagnosticRunner {
+    fn run(&self, plan: &InvocationPlan) -> ExecutionResult {
+        match plan.kind {
+            CommandKind::Smt => ExecutionResult {
+                plan: plan.clone(),
+                status: ExecutionStatus::Unsat,
+                stdout: "unsat".into(),
+                stderr: String::new(),
+                exit_code: Some(0),
+                backend_version: None,
+                smt_output: Some(SmtOutput {
+                    status: Some(ExecutionStatus::Unsat),
+                    statuses: vec![ExecutionStatus::Unsat],
+                    error_lines: Vec::new(),
+                    model: None,
+                    reason_unknown: None,
+                }),
+                lean_output: None,
+            },
+            CommandKind::Lean => ExecutionResult {
+                plan: plan.clone(),
+                status: ExecutionStatus::Success,
+                stdout: String::new(),
+                stderr: String::new(),
+                exit_code: Some(0),
+                backend_version: None,
+                smt_output: None,
+                lean_output: Some(LeanOutput {
+                    diagnostics: vec![LeanDiagnostic {
+                        file: None,
+                        line: None,
+                        column: None,
+                        severity: "info".into(),
+                        message: self.message.clone(),
+                        theorem_hits: Vec::new(),
+                    }],
+                    theorem_hits: Vec::new(),
+                    sorry_count: 0,
+                }),
+            },
+            CommandKind::Kani => ExecutionResult {
+                plan: plan.clone(),
+                status: ExecutionStatus::Success,
+                stdout: String::new(),
+                stderr: String::new(),
+                exit_code: Some(0),
+                backend_version: None,
+                smt_output: None,
+                lean_output: None,
+            },
+        }
+    }
+}
+
+#[test]
+fn report_artifact_manifest_and_sidecar_json_parse_with_control_characters() {
+    let name = "tab\treturn\rnull\0quote\"backslash\\".to_string();
+
+    let obligation = Obligation::for_property::<TrickyProperty>(
+        name.clone(),
+        Origin::new("karpal-verify", name.clone()),
+        VerificationTier::External,
+        Term::bool(true),
+    );
+    let report = VerificationReport {
+        bundle_name: name.clone(),
+        root: name.clone(),
+        obligations: vec![ObligationReport {
+            obligation_id: 0,
+            obligation: obligation.clone(),
+            obligation_name: name.clone(),
+            summary: name.clone(),
+            artifact_path: Some(name.clone()),
+            lean_theorem_ref: Some(name.clone()),
+            lean_diagnostics: vec![name.clone()],
+            result: None,
+            certificate: None,
+            kani_result: None,
+            kani_certificate: None,
+            lean_certificate: None,
+        }],
+        lean_module: None,
+    };
+    let report_json: serde_json::Value =
+        serde_json::from_str(&report.to_json()).expect("report json should parse");
+    assert_eq!(report_json["bundle_name"], name);
+    assert_eq!(report_json["root"], name);
+    assert_eq!(report_json["obligations"][0]["name"], name);
+    assert_eq!(report_json["obligations"][0]["summary"], name);
+    assert_eq!(report_json["obligations"][0]["artifact_path"], name);
+    assert_eq!(report_json["obligations"][0]["lean_theorem_ref"], name);
+
+    let origin = Origin::new("karpal-verify", "manifest");
+    let bundle = ObligationBundle::new("manifest", origin.clone()).with(obligation.clone());
+    let layout = ArtifactLayout::new("target/karpal-verify-json-validity");
+    let batch = dry_run_bundle_artifacts(
+        &bundle,
+        &layout,
+        "KarpalVerify",
+        &SmtConfig::default(),
+        &LeanConfig::default(),
+    );
+    let batch_manifest_json: serde_json::Value = serde_json::from_str(
+        &batch
+            .lean_manifest
+            .as_ref()
+            .expect("lean manifest should be present")
+            .to_json(),
+    )
+    .expect("artifact-batch manifest json should parse");
+    assert_eq!(batch_manifest_json["theorems"][0]["obligation_name"], name);
+
+    let lean_manifest = LeanManifest {
+        schema_version: "1".into(),
+        module_name: name.clone(),
+        project: LeanManifestProject {
+            package_name: name.clone(),
+            toolchain: name.clone(),
+            requires_mathlib: false,
+        },
+        prelude: LeanManifestPrelude {
+            imports: vec![name.clone()],
+            aliases: Vec::new(),
+        },
+        theorems: vec![LeanManifestTheorem {
+            obligation_name: name.clone(),
+            theorem_name: name.clone(),
+            witness_ref: name.clone(),
+            declaration_start_line: 1,
+            declaration_end_line: 2,
+        }],
+        report_files: None,
+    };
+    let lean_manifest_json: serde_json::Value =
+        serde_json::from_str(&lean_manifest.to_json()).expect("lean manifest json should parse");
+    assert_eq!(lean_manifest_json["module_name"], name);
+    assert_eq!(lean_manifest_json["prelude"]["imports"][0], name);
+    assert_eq!(lean_manifest_json["theorems"][0]["obligation_name"], name);
+    assert_eq!(lean_manifest_json["theorems"][0]["theorem_name"], name);
+    assert_eq!(lean_manifest_json["theorems"][0]["witness_ref"], name);
+
+    let root = std::env::temp_dir().join(format!(
+        "karpal_verify_json_validity_{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&root);
+    let session_bundle = ObligationBundle::semigroup(
+        name.clone(),
+        Origin::new("karpal-core", "Semigroup for Sum<i32>"),
+        Sort::Int,
+        "combine",
+    );
+    let session =
+        VerificationSession::new(session_bundle, ArtifactLayout::new(&root), "KarpalVerify")
+            .with_smt_config(SmtConfig::default())
+            .with_lean_config(LeanConfig::default());
+    let output = session
+        .verify_with_ci_outputs(&DiagnosticRunner {
+            message: name.clone(),
+        })
+        .expect("session sidecar outputs should be written");
+    let session_json_text =
+        fs::read_to_string(&output.report_files.json_path).expect("report json should be readable");
+    let session_json: serde_json::Value =
+        serde_json::from_str(&session_json_text).expect("session report json should parse");
+    assert_eq!(session_json["bundle_name"], name);
+    let sidecar_text = fs::read_to_string(
+        output
+            .report_files
+            .lean_diagnostics_json_path
+            .as_deref()
+            .expect("lean diagnostics sidecar should be present"),
+    )
+    .expect("sidecar json should be readable");
+    let sidecar_json: serde_json::Value =
+        serde_json::from_str(&sidecar_text).expect("session sidecar json should parse");
+    assert_eq!(sidecar_json["module_diagnostics"][0], name);
+    let manifest_text = fs::read_to_string(
+        output
+            .report_files
+            .lean_manifest_path
+            .as_deref()
+            .expect("lean manifest path should be present"),
+    )
+    .expect("lean manifest should be readable");
+    let _: serde_json::Value =
+        serde_json::from_str(&manifest_text).expect("written lean manifest json should parse");
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn escape_string_matches_the_json_grammar_for_every_control_character() {
+    for c in 0u8..=0x1f {
+        let raw = format!("a{}b", c as char);
+        let parsed: String = serde_json::from_str::<String>(&json::string(&raw))
+            .expect("escaped control character should parse as JSON");
+        assert_eq!(parsed, raw);
+    }
+}
