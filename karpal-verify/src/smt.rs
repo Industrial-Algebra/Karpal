@@ -44,22 +44,24 @@ pub fn export_obligation(obligation: &Obligation) -> String {
     for declaration in &obligation.declarations {
         match declaration {
             Declaration::Variable { name, sort } => {
-                lines.push(format!("(declare-const {} {})", name, render_sort(sort)));
+                lines.push(format!(
+                    "(declare-const {} {})",
+                    render_identifier(name),
+                    render_sort(sort)
+                ));
             }
             Declaration::Symbol(symbol) => {
+                let name = render_identifier(&symbol.name);
                 if symbol.parameters.is_empty() {
-                    if symbol.name.parse::<i64>().is_ok() {
-                        continue;
-                    }
                     match &symbol.body {
                         None => lines.push(format!(
                             "(declare-const {} {})",
-                            symbol.name,
+                            name,
                             render_sort(&symbol.result)
                         )),
                         Some(body) => lines.push(format!(
                             "(define-const {} {} {})",
-                            symbol.name,
+                            name,
                             render_sort(&symbol.result),
                             render_term(body)
                         )),
@@ -74,7 +76,7 @@ pub fn export_obligation(obligation: &Obligation) -> String {
                     match &symbol.body {
                         None => lines.push(format!(
                             "(declare-fun {} ({}) {})",
-                            symbol.name,
+                            name,
                             sorts,
                             render_sort(&symbol.result)
                         )),
@@ -83,13 +85,17 @@ pub fn export_obligation(obligation: &Obligation) -> String {
                                 .parameters
                                 .iter()
                                 .map(|parameter| {
-                                    format!("({} {})", parameter.name, render_sort(&parameter.sort))
+                                    format!(
+                                        "({} {})",
+                                        render_identifier(&parameter.name),
+                                        render_sort(&parameter.sort)
+                                    )
                                 })
                                 .collect::<Vec<_>>()
                                 .join(" ");
                             lines.push(format!(
                                 "(define-fun {} ({}) {} {})",
-                                symbol.name,
+                                name,
                                 params,
                                 render_sort(&symbol.result),
                                 render_term(body)
@@ -115,24 +121,40 @@ pub fn export_obligation(obligation: &Obligation) -> String {
     lines.join("\n")
 }
 
+fn render_identifier(name: &str) -> String {
+    let plain = name
+        .chars()
+        .next()
+        .is_some_and(|first| first.is_ascii_alphabetic() || first == '_')
+        && name
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_');
+    if plain {
+        name.to_string()
+    } else {
+        format!("|{}|", name.replace('|', "_"))
+    }
+}
+
 fn render_sort(sort: &Sort) -> String {
     match sort {
         Sort::Bool => "Bool".to_string(),
         Sort::Int => "Int".to_string(),
         Sort::Real => "Real".to_string(),
-        Sort::Named(name) => name.clone(),
+        Sort::Named(name) => render_identifier(name),
     }
 }
 
 fn render_term(term: &Term) -> String {
     match term {
-        Term::Var(name) => name.clone(),
+        Term::Var(name) => render_identifier(name),
         Term::Bool(true) => "true".to_string(),
         Term::Bool(false) => "false".to_string(),
         Term::Int(value) => value.to_string(),
         Term::App { function, args } => {
+            let function = render_identifier(function);
             if args.is_empty() {
-                function.clone()
+                function
             } else {
                 format!(
                     "({} {})",

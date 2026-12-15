@@ -149,24 +149,25 @@ fn render_kani_term(term: &Term) -> String {
         }
         Term::Arith { op, args } => match (op, args.as_slice()) {
             (ArithOp::Add, [a, b]) => format!(
-                "({}.wrapping_add({}))",
+                "({}.checked_add({}).expect(\"karpal-verify: integer overflow — the statement is unevaluable\"))",
                 render_kani_term(a),
                 render_kani_term(b)
             ),
             (ArithOp::Sub, [a, b]) => format!(
-                "({}.wrapping_sub({}))",
+                "({}.checked_sub({}).expect(\"karpal-verify: integer overflow — the statement is unevaluable\"))",
                 render_kani_term(a),
                 render_kani_term(b)
             ),
             (ArithOp::Mul, [a, b]) => format!(
-                "({}.wrapping_mul({}))",
+                "({}.checked_mul({}).expect(\"karpal-verify: integer overflow — the statement is unevaluable\"))",
                 render_kani_term(a),
                 render_kani_term(b)
             ),
-            (ArithOp::Neg, [a]) => {
-                format!("({}.wrapping_neg())", render_kani_term(a))
-            }
-            _ => "0".to_string(),
+            (ArithOp::Neg, [a]) => format!(
+                "({}.checked_neg().expect(\"karpal-verify: integer overflow — the statement is unevaluable\"))",
+                render_kani_term(a)
+            ),
+            _ => unreachable!("validated obligations never reach this"),
         },
         other => render_kani_bool(other),
     }

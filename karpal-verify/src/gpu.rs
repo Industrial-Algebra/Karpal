@@ -10,7 +10,10 @@ use std::{string::String, vec, vec::Vec};
 
 use karpal_proof::Property;
 
-use crate::{Declaration, Obligation, ObligationBundle, Origin, Sort, Term, VerificationTier};
+use crate::{
+    Declaration, Obligation, ObligationBundle, Origin, Parameter, Sort, SymbolDeclaration, Term,
+    VerificationTier,
+};
 
 pub struct IsBufferAlignedTo16;
 impl Property for IsBufferAlignedTo16 {
@@ -79,10 +82,10 @@ impl GpuObligationBundle {
         self.bundle.push(Obligation {
             name: format_obligation_name(&buffer, "buffer_alignment"),
             property,
-            declarations: vec![Declaration::variable(
-                buffer.clone(),
-                Sort::named("MTLBuffer"),
-            )],
+            declarations: vec![
+                Declaration::variable(buffer.clone(), Sort::Int),
+                Declaration::Symbol(aligned_to_symbol()),
+            ],
             assumptions: Vec::new(),
             conclusion: Term::app("aligned_to", [Term::var(buffer), Term::int(alignment)]),
             origin: self.bundle.origin.clone(),
@@ -96,7 +99,10 @@ impl GpuObligationBundle {
         self.bundle.push(Obligation {
             name: format_obligation_name(&symbol, "workgroup_divisibility"),
             property: IsWorkgroupSizeDivisible::NAME,
-            declarations: vec![Declaration::variable(symbol.clone(), Sort::Int)],
+            declarations: vec![
+                Declaration::variable(symbol.clone(), Sort::Int),
+                Declaration::Symbol(divisible_by_symbol()),
+            ],
             assumptions: Vec::new(),
             conclusion: Term::app("divisible_by", [Term::var(symbol), Term::int(divisor)]),
             origin: self.bundle.origin.clone(),
@@ -110,12 +116,19 @@ impl GpuObligationBundle {
         self.bundle.push(Obligation {
             name: format_obligation_name(&symbol, "dispatch_limit"),
             property: IsDispatchWithinLimits::NAME,
-            declarations: vec![Declaration::variable(symbol.clone(), Sort::Int)],
+            declarations: vec![
+                Declaration::variable(symbol.clone(), Sort::Int),
+                Declaration::Symbol(within_dispatch_limit_symbol()),
+                Declaration::Symbol(le_symbol()),
+            ],
             assumptions: Vec::new(),
-            conclusion: Term::app(
-                "within_dispatch_limit",
-                [Term::var(symbol), Term::int(limit)],
-            ),
+            conclusion: Term::and(vec![
+                Term::app("le", [Term::int(0), Term::int(limit)]),
+                Term::app(
+                    "within_dispatch_limit",
+                    [Term::var(symbol), Term::int(limit)],
+                ),
+            ]),
             origin: self.bundle.origin.clone(),
             tier: VerificationTier::External,
         });
@@ -127,10 +140,10 @@ impl GpuObligationBundle {
         self.bundle.push(Obligation {
             name: format_obligation_name(&kernel, "kernel_determinism"),
             property: IsMSLKernelDeterministic::NAME,
-            declarations: vec![Declaration::variable(
-                kernel.clone(),
-                Sort::named("MSLKernel"),
-            )],
+            declarations: vec![
+                Declaration::variable(kernel.clone(), Sort::Int),
+                Declaration::Symbol(deterministic_kernel_symbol()),
+            ],
             assumptions: Vec::new(),
             conclusion: Term::app("deterministic_kernel", [Term::var(kernel)]),
             origin: self.bundle.origin.clone(),
@@ -169,25 +182,28 @@ impl GpuObligationBundle {
         trials: u32,
     ) -> Self {
         let kernel = kernel.into();
+        let trials = i64::from(trials);
         self.bundle.push(Obligation {
             name: format_obligation_name(&kernel, "numerical_correctness"),
             property: IsNumericallyCorrect::NAME,
             declarations: vec![
-                Declaration::variable("threshold", Sort::Int),
-                Declaration::variable("trials", Sort::Int),
+                Declaration::variable(kernel.clone(), Sort::Int),
+                Declaration::Symbol(le_symbol()),
+                Declaration::Symbol(numerically_correct_under_exact_match_symbol()),
             ],
-            assumptions: vec![
-                Term::app("le", [Term::int(0), Term::var("threshold")]),
-                Term::app("le", [Term::int(1), Term::var("trials")]),
-            ],
-            conclusion: Term::app(
-                "numerically_correct_under_exact_match",
-                [
-                    Term::var(kernel.clone()),
-                    Term::int(threshold),
-                    Term::int(i64::from(trials)),
-                ],
-            ),
+            assumptions: Vec::new(),
+            conclusion: Term::and(vec![
+                Term::app("le", [Term::int(0), Term::int(threshold)]),
+                Term::app("le", [Term::int(1), Term::int(trials)]),
+                Term::app(
+                    "numerically_correct_under_exact_match",
+                    [
+                        Term::var(kernel.clone()),
+                        Term::int(threshold),
+                        Term::int(trials),
+                    ],
+                ),
+            ]),
             origin: self.bundle.origin.clone(),
             tier: VerificationTier::Emergent,
         });
@@ -197,6 +213,65 @@ impl GpuObligationBundle {
     pub fn into_bundle(self) -> ObligationBundle {
         self.bundle
     }
+}
+
+fn int_parameter(name: &str) -> Parameter {
+    Parameter {
+        name: String::from(name),
+        sort: Sort::Int,
+    }
+}
+
+fn aligned_to_symbol() -> SymbolDeclaration {
+    SymbolDeclaration::function(
+        "aligned_to",
+        vec![int_parameter("buffer"), int_parameter("alignment")],
+        Sort::Bool,
+    )
+}
+
+fn divisible_by_symbol() -> SymbolDeclaration {
+    SymbolDeclaration::function(
+        "divisible_by",
+        vec![int_parameter("symbol"), int_parameter("divisor")],
+        Sort::Bool,
+    )
+}
+
+fn within_dispatch_limit_symbol() -> SymbolDeclaration {
+    SymbolDeclaration::function(
+        "within_dispatch_limit",
+        vec![int_parameter("symbol"), int_parameter("limit")],
+        Sort::Bool,
+    )
+}
+
+fn deterministic_kernel_symbol() -> SymbolDeclaration {
+    SymbolDeclaration::function(
+        "deterministic_kernel",
+        vec![int_parameter("kernel")],
+        Sort::Bool,
+    )
+}
+
+fn le_symbol() -> SymbolDeclaration {
+    SymbolDeclaration::function(
+        "le",
+        vec![int_parameter("lhs"), int_parameter("rhs")],
+        Sort::Bool,
+    )
+}
+
+fn numerically_correct_under_exact_match_symbol() -> SymbolDeclaration {
+    SymbolDeclaration::function(
+        "numerically_correct_under_exact_match",
+        vec![
+            int_parameter("kernel"),
+            int_parameter("threshold"),
+            int_parameter("trials"),
+        ],
+        Sort::Bool,
+    )
 }
 
 fn format_obligation_name(symbol: &str, suffix: &str) -> String {

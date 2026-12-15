@@ -6,11 +6,11 @@ mod common;
 use std::collections::BTreeMap;
 
 use common::{Value, eval_term, law_holds};
-use karpal_proof::IsAssociative;
+use karpal_proof::{IsAssociative, Property};
 use karpal_verify::{
     AlgebraicSignature, ArithOp, Certificate, Obligation, ObligationBundle, ObligationError,
     Origin, Parameter, SignatureError, SmtCertificate, Sort, SymbolDeclaration, Term,
-    VerificationTier, hash::sha256_hex,
+    VerificationTier, export_kani_harness, hash::sha256_hex,
 };
 
 fn int_domains() -> BTreeMap<Sort, Vec<Value>> {
@@ -75,7 +75,7 @@ fn identity_is_a_symbol_not_a_variable() {
 
     let variables: Vec<_> = obligation.variables().collect();
     assert_eq!(variables.len(), 1);
-    assert_eq!(variables[0].name(), "a");
+    assert_eq!(variables[0].name(), "x0");
     assert!(variables.iter().all(|variable| variable.name() != "e"));
 
     let symbols: Vec<_> = obligation.symbols().collect();
@@ -112,12 +112,12 @@ fn identity_is_a_symbol_not_a_variable() {
     assert!(law_holds(&obligation, &domains, &e_one).is_err());
 
     let numeral = Obligation::left_identity("left_id_zero", origin(), Sort::Int, "+", "0");
-    assert!(
-        numeral
-            .symbols()
-            .any(|symbol| symbol.name == "0" && symbol.arity() == 0)
+    assert_eq!(
+        numeral.validate(),
+        Err(ObligationError::ReservedName {
+            name: "0".to_string()
+        })
     );
-    assert_eq!(law_holds(&numeral, &domains, &z_model), Ok(true));
 }
 
 #[test]
@@ -128,7 +128,7 @@ fn right_identity_is_a_symbol_not_a_variable() {
 
     let variables: Vec<_> = obligation.variables().collect();
     assert_eq!(variables.len(), 1);
-    assert_eq!(variables[0].name(), "a");
+    assert_eq!(variables[0].name(), "x0");
     assert!(variables.iter().all(|variable| variable.name() != "e"));
 
     let symbols: Vec<_> = obligation.symbols().collect();
@@ -167,12 +167,12 @@ fn right_identity_is_a_symbol_not_a_variable() {
     assert!(law_holds(&obligation, &domains, &e_one).is_err());
 
     let numeral = Obligation::right_identity("right_id_zero", origin(), Sort::Int, "+", "0");
-    assert!(
-        numeral
-            .symbols()
-            .any(|symbol| symbol.name == "0" && symbol.arity() == 0)
+    assert_eq!(
+        numeral.validate(),
+        Err(ObligationError::ReservedName {
+            name: "0".to_string()
+        })
     );
-    assert_eq!(law_holds(&numeral, &domains, &z_model), Ok(true));
 }
 
 #[test]
@@ -186,15 +186,15 @@ fn monoid_identity_states_both_sides() {
             assert_eq!(
                 terms[0],
                 Term::eq(
-                    Term::app("+", [Term::app("e", Vec::new()), Term::var("a")]),
-                    Term::var("a")
+                    Term::app("+", [Term::app("e", Vec::new()), Term::var("x0")]),
+                    Term::var("x0")
                 )
             );
             assert_eq!(
                 terms[1],
                 Term::eq(
-                    Term::app("+", [Term::var("a"), Term::app("e", Vec::new())]),
-                    Term::var("a")
+                    Term::app("+", [Term::var("x0"), Term::app("e", Vec::new())]),
+                    Term::var("x0")
                 )
             );
         }
@@ -225,7 +225,7 @@ fn monoid_identity_states_both_sides() {
 #[test]
 fn left_inverse_holds_for_z_and_fails_when_inverse_is_the_identity_function() {
     let domains = int_domains();
-    let obligation = Obligation::left_inverse("left_inv", origin(), Sort::Int, "+", "0", "inv");
+    let obligation = Obligation::left_inverse("left_inv", origin(), Sort::Int, "+", "inv", "zero");
     assert!(obligation.validate().is_ok());
     assert_eq!(law_holds(&obligation, &domains, &z_model), Ok(true));
 
@@ -237,7 +237,7 @@ fn left_inverse_holds_for_z_and_fails_when_inverse_is_the_identity_function() {
     };
     assert!(law_holds(&obligation, &domains, &identity_inverse).is_err());
 
-    let right = Obligation::right_inverse("right_inv", origin(), Sort::Int, "+", "0", "inv");
+    let right = Obligation::right_inverse("right_inv", origin(), Sort::Int, "+", "inv", "zero");
     assert!(right.validate().is_ok());
     assert_eq!(law_holds(&right, &domains, &z_model), Ok(true));
     assert!(law_holds(&right, &domains, &identity_inverse).is_err());
@@ -258,9 +258,9 @@ fn left_distributivity_holds_for_z_and_fails_for_projection_multiplication() {
     };
     assert!(law_holds(&left, &domains, &projection_left).is_err());
     let mut witness = BTreeMap::new();
-    witness.insert("a".to_string(), Value::Int(1));
-    witness.insert("b".to_string(), Value::Int(0));
-    witness.insert("c".to_string(), Value::Int(0));
+    witness.insert("x0".to_string(), Value::Int(1));
+    witness.insert("x1".to_string(), Value::Int(0));
+    witness.insert("x2".to_string(), Value::Int(0));
     assert_eq!(
         eval_term(
             &left.conclusion,
@@ -283,9 +283,9 @@ fn left_distributivity_holds_for_z_and_fails_for_projection_multiplication() {
     };
     assert!(law_holds(&right, &domains, &projection_right).is_err());
     let mut right_witness = BTreeMap::new();
-    right_witness.insert("a".to_string(), Value::Int(0));
-    right_witness.insert("b".to_string(), Value::Int(0));
-    right_witness.insert("c".to_string(), Value::Int(1));
+    right_witness.insert("x0".to_string(), Value::Int(0));
+    right_witness.insert("x1".to_string(), Value::Int(0));
+    right_witness.insert("x2".to_string(), Value::Int(1));
     assert_eq!(
         eval_term(
             &right.conclusion,
@@ -363,8 +363,8 @@ fn absorption_holds_for_m3_and_fails_for_z_with_meet_add_join_mul() {
     assert!(z_obligation.validate().is_ok());
     assert!(law_holds(&z_obligation, &int_domains(), &z_model).is_err());
     let mut witness = BTreeMap::new();
-    witness.insert("a".to_string(), Value::Int(1));
-    witness.insert("b".to_string(), Value::Int(1));
+    witness.insert("x0".to_string(), Value::Int(1));
+    witness.insert("x1".to_string(), Value::Int(1));
     assert_eq!(
         eval_term(
             &z_obligation.conclusion,
@@ -379,8 +379,8 @@ fn absorption_holds_for_m3_and_fails_for_z_with_meet_add_join_mul() {
 #[test]
 fn zero_annihilation_holds_for_z_and_fails_for_the_boolean_or_semiring() {
     let domains = int_domains();
-    let left = Obligation::left_annihilator("ann_l", origin(), Sort::Int, "*", "0");
-    let right = Obligation::right_annihilator("ann_r", origin(), Sort::Int, "*", "0");
+    let left = Obligation::left_annihilator("ann_l", origin(), Sort::Int, "*", "zero");
+    let right = Obligation::right_annihilator("ann_r", origin(), Sort::Int, "*", "zero");
     assert!(left.validate().is_ok());
     assert!(right.validate().is_ok());
     assert_eq!(law_holds(&left, &domains, &z_model), Ok(true));
@@ -457,30 +457,23 @@ fn assumptions_restrict_the_quantified_domain() {
 }
 
 #[test]
-fn arithmetic_primitives_evaluate_with_wrapping() {
+fn arithmetic_primitives_are_unevaluable_on_overflow() {
     let env = BTreeMap::new();
     let decls: Vec<karpal_verify::Declaration> = Vec::new();
     let none = |_name: &str, _args: &[Value]| -> Option<Value> { None };
 
     let sum = Term::arith(ArithOp::Add, [Term::int(i64::MAX), Term::int(1)]);
-    assert_eq!(
-        eval_term(&sum, &env, &decls, &none),
-        Some(Value::Int(i64::MIN))
-    );
+    assert_eq!(eval_term(&sum, &env, &decls, &none), None);
     let difference = Term::arith(ArithOp::Sub, [Term::int(i64::MIN), Term::int(1)]);
-    assert_eq!(
-        eval_term(&difference, &env, &decls, &none),
-        Some(Value::Int(i64::MAX))
-    );
+    assert_eq!(eval_term(&difference, &env, &decls, &none), None);
     let product = Term::arith(ArithOp::Mul, [Term::int(i64::MAX), Term::int(2)]);
-    assert_eq!(
-        eval_term(&product, &env, &decls, &none),
-        Some(Value::Int(i64::MAX.wrapping_mul(2)))
-    );
+    assert_eq!(eval_term(&product, &env, &decls, &none), None);
     let negation = Term::arith(ArithOp::Neg, [Term::int(i64::MIN)]);
+    assert_eq!(eval_term(&negation, &env, &decls, &none), None);
+    let ordinary = Term::arith(ArithOp::Add, [Term::int(2), Term::int(3)]);
     assert_eq!(
-        eval_term(&negation, &env, &decls, &none),
-        Some(Value::Int(i64::MIN))
+        eval_term(&ordinary, &env, &decls, &none),
+        Some(Value::Int(5))
     );
 }
 
@@ -493,8 +486,8 @@ fn every_builder_obligation_validates() {
         Obligation::monoid_identity("monoid", origin(), Sort::Int, "combine", "e"),
         Obligation::left_identity("left_id", origin(), Sort::Int, "combine", "e"),
         Obligation::right_identity("right_id", origin(), Sort::Int, "combine", "e"),
-        Obligation::left_inverse("left_inv", origin(), Sort::Int, "combine", "e", "inv"),
-        Obligation::right_inverse("right_inv", origin(), Sort::Int, "combine", "e", "inv"),
+        Obligation::left_inverse("left_inv", origin(), Sort::Int, "combine", "inv", "e"),
+        Obligation::right_inverse("right_inv", origin(), Sort::Int, "combine", "inv", "e"),
         Obligation::left_distributivity("left_dist", origin(), Sort::Int, "add", "mul"),
         Obligation::right_distributivity("right_dist", origin(), Sort::Int, "add", "mul"),
         Obligation::left_annihilator("left_ann", origin(), Sort::Int, "mul", "zero"),
@@ -758,10 +751,12 @@ fn validation_rejects_malformed_obligations() {
             Term::int(0),
         ),
     );
-    assert!(matches!(
+    assert_eq!(
         arithmetic_on_bool.validate(),
-        Err(ObligationError::ArithmeticOnNonNumeric { .. })
-    ));
+        Err(ObligationError::ArithmeticOnNonNumeric {
+            term: "(arith + (bool true) (bool false))".to_string(),
+        })
+    );
 
     let non_bool_conclusion = Obligation::for_property::<IsAssociative>(
         "non_bool_conclusion",
@@ -866,22 +861,495 @@ fn canonical_encoding_is_total_and_stable() {
         Term::var("p"),
         Term::negate(Term::bool(false)),
     ));
-    assert!(obligation.validate().is_ok());
+    assert_eq!(obligation.validate(), Ok(()));
 
     let expected = "\
-obligation canonical_demo
-property associativity
-origin karpal-verify :: tests::canonical
+karpal-obligation 2
+name 14:canonical_demo
+property 13:associativity
+origin 13:karpal-verify :: 16:tests::canonical
 tier Rare
-variable x : Int
-variable p : Bool
-symbol f ( u : Int , v : Int ) : Int uninterpreted
-symbol g ( u : Int ) : Int = (- u (* u 2))
-symbol k () : Int = 5
-symbol c () : Int uninterpreted
-assume (=> p (not false))
-conclude (and (= (+ x (app f 1 2)) (- (app g x) (* x 3))) (or (= (app k) 0) (= (neg x) 0)) true)
+variable 1:x : Int
+variable 1:p : Bool
+symbol 1:f ( 1:u : Int , 1:v : Int ) : Int uninterpreted
+symbol 1:g ( 1:u : Int ) : Int = (arith - (var 1:u) (arith * (var 1:u) (int 2)))
+symbol 1:k () : Int = (int 5)
+symbol 1:c () : Int uninterpreted
+assume (=> (var 1:p) (not (bool false)))
+conclude (and 3 (= (arith + (var 1:x) (app 1:f 2 (int 1) (int 2))) (arith - (app 1:g 1 (var 1:x)) (arith * (var 1:x) (int 3)))) (or 2 (= (app 1:k 0) (int 0)) (= (arith neg (var 1:x)) (int 0))) (bool true))
 ";
     assert_eq!(obligation.canonical(), expected);
     assert_eq!(obligation.canonical(), obligation.canonical());
+}
+
+struct RingNegLaw;
+impl Property for RingNegLaw {
+    const NAME: &'static str = "RingNegLaw";
+}
+
+struct DerivedMultiplication;
+impl Property for DerivedMultiplication {
+    const NAME: &'static str = "DerivedMultiplication";
+}
+
+fn ring_neg_law_obligation() -> Obligation {
+    Obligation::for_property::<RingNegLaw>(
+        "ring_neg",
+        origin(),
+        VerificationTier::External,
+        Term::eq(
+            Term::app("neg", [Term::app("neg", [Term::var("x0")])]),
+            Term::var("x0"),
+        ),
+    )
+    .with_symbol(SymbolDeclaration::function(
+        "neg",
+        vec![Parameter {
+            name: "x".into(),
+            sort: Sort::Int,
+        }],
+        Sort::Int,
+    ))
+    .with_variable("x0", Sort::Int)
+}
+
+fn derived_multiplication_obligation() -> Obligation {
+    Obligation::for_property::<DerivedMultiplication>(
+        "derived_mul",
+        origin(),
+        VerificationTier::External,
+        Term::eq(
+            Term::app(
+                "mul",
+                [Term::var("x0"), Term::app("neg", [Term::var("x1")])],
+            ),
+            Term::app(
+                "neg",
+                [Term::app("mul", [Term::var("x0"), Term::var("x1")])],
+            ),
+        ),
+    )
+    .with_symbol(SymbolDeclaration::function(
+        "mul",
+        vec![
+            Parameter {
+                name: "a".into(),
+                sort: Sort::Int,
+            },
+            Parameter {
+                name: "b".into(),
+                sort: Sort::Int,
+            },
+        ],
+        Sort::Int,
+    ))
+    .with_symbol(SymbolDeclaration::function(
+        "neg",
+        vec![Parameter {
+            name: "x".into(),
+            sort: Sort::Int,
+        }],
+        Sort::Int,
+    ))
+    .with_variable("x0", Sort::Int)
+    .with_variable("x1", Sort::Int)
+}
+
+fn finite_domain(values: &[i64]) -> BTreeMap<Sort, Vec<Value>> {
+    let mut domains = BTreeMap::new();
+    domains.insert(
+        Sort::Int,
+        values.iter().copied().map(Value::Int).collect::<Vec<_>>(),
+    );
+    domains
+}
+
+#[test]
+fn associativity_states_exactly_its_law() {
+    let obligation = Obligation::associativity("assoc", origin(), Sort::Int, "op");
+    let expected = "karpal-obligation 2\nname 5:assoc\nproperty 13:associativity\norigin 19:karpal-verify-tests :: 13:law_semantics\ntier External\nvariable 2:x0 : Int\nvariable 2:x1 : Int\nvariable 2:x2 : Int\nsymbol 2:op ( 1:a : Int , 1:b : Int ) : Int uninterpreted\nconclude (= (app 2:op 2 (app 2:op 2 (var 2:x0) (var 2:x1)) (var 2:x2)) (app 2:op 2 (var 2:x0) (app 2:op 2 (var 2:x1) (var 2:x2))))\n";
+    assert_eq!(obligation.canonical(), expected);
+}
+
+#[test]
+fn commutativity_states_exactly_its_law() {
+    let obligation = Obligation::commutativity("comm", origin(), Sort::Int, "op");
+    let expected = "karpal-obligation 2\nname 4:comm\nproperty 13:commutativity\norigin 19:karpal-verify-tests :: 13:law_semantics\ntier External\nvariable 2:x0 : Int\nvariable 2:x1 : Int\nsymbol 2:op ( 1:a : Int , 1:b : Int ) : Int uninterpreted\nconclude (= (app 2:op 2 (var 2:x0) (var 2:x1)) (app 2:op 2 (var 2:x1) (var 2:x0)))\n";
+    assert_eq!(obligation.canonical(), expected);
+}
+
+#[test]
+fn monoid_identity_states_exactly_its_law() {
+    let obligation = Obligation::monoid_identity("monoid_id", origin(), Sort::Int, "op", "e");
+    let expected = "karpal-obligation 2\nname 9:monoid_id\nproperty 11:HasIdentity\norigin 19:karpal-verify-tests :: 13:law_semantics\ntier External\nvariable 2:x0 : Int\nsymbol 2:op ( 1:a : Int , 1:b : Int ) : Int uninterpreted\nsymbol 1:e () : Int uninterpreted\nconclude (and 2 (= (app 2:op 2 (app 1:e 0) (var 2:x0)) (var 2:x0)) (= (app 2:op 2 (var 2:x0) (app 1:e 0)) (var 2:x0)))\n";
+    assert_eq!(obligation.canonical(), expected);
+}
+
+#[test]
+fn left_identity_states_exactly_its_law() {
+    let obligation = Obligation::left_identity("left_id", origin(), Sort::Int, "op", "e");
+    let expected = "karpal-obligation 2\nname 7:left_id\nproperty 15:HasLeftIdentity\norigin 19:karpal-verify-tests :: 13:law_semantics\ntier External\nvariable 2:x0 : Int\nsymbol 2:op ( 1:a : Int , 1:b : Int ) : Int uninterpreted\nsymbol 1:e () : Int uninterpreted\nconclude (= (app 2:op 2 (app 1:e 0) (var 2:x0)) (var 2:x0))\n";
+    assert_eq!(obligation.canonical(), expected);
+}
+
+#[test]
+fn right_identity_states_exactly_its_law() {
+    let obligation = Obligation::right_identity("right_id", origin(), Sort::Int, "op", "e");
+    let expected = "karpal-obligation 2\nname 8:right_id\nproperty 16:HasRightIdentity\norigin 19:karpal-verify-tests :: 13:law_semantics\ntier External\nvariable 2:x0 : Int\nsymbol 2:op ( 1:a : Int , 1:b : Int ) : Int uninterpreted\nsymbol 1:e () : Int uninterpreted\nconclude (= (app 2:op 2 (var 2:x0) (app 1:e 0)) (var 2:x0))\n";
+    assert_eq!(obligation.canonical(), expected);
+}
+
+#[test]
+fn left_inverse_states_exactly_its_law() {
+    let obligation = Obligation::left_inverse("left_inv", origin(), Sort::Int, "op", "inv", "e");
+    let expected = "karpal-obligation 2\nname 8:left_inv\nproperty 12:left inverse\norigin 19:karpal-verify-tests :: 13:law_semantics\ntier External\nvariable 2:x0 : Int\nsymbol 2:op ( 1:a : Int , 1:b : Int ) : Int uninterpreted\nsymbol 1:e () : Int uninterpreted\nsymbol 3:inv ( 1:a : Int ) : Int uninterpreted\nconclude (= (app 2:op 2 (app 3:inv 1 (var 2:x0)) (var 2:x0)) (app 1:e 0))\n";
+    assert_eq!(obligation.canonical(), expected);
+}
+
+#[test]
+fn right_inverse_states_exactly_its_law() {
+    let obligation = Obligation::right_inverse("right_inv", origin(), Sort::Int, "op", "inv", "e");
+    let expected = "karpal-obligation 2\nname 9:right_inv\nproperty 13:right inverse\norigin 19:karpal-verify-tests :: 13:law_semantics\ntier External\nvariable 2:x0 : Int\nsymbol 2:op ( 1:a : Int , 1:b : Int ) : Int uninterpreted\nsymbol 1:e () : Int uninterpreted\nsymbol 3:inv ( 1:a : Int ) : Int uninterpreted\nconclude (= (app 2:op 2 (var 2:x0) (app 3:inv 1 (var 2:x0))) (app 1:e 0))\n";
+    assert_eq!(obligation.canonical(), expected);
+}
+
+#[test]
+fn left_distributivity_states_exactly_its_law() {
+    let obligation =
+        Obligation::left_distributivity("left_dist", origin(), Sort::Int, "add", "mul");
+    let expected = "karpal-obligation 2\nname 9:left_dist\nproperty 15:LeftDistributes\norigin 19:karpal-verify-tests :: 13:law_semantics\ntier External\nvariable 2:x0 : Int\nvariable 2:x1 : Int\nvariable 2:x2 : Int\nsymbol 3:add ( 1:a : Int , 1:b : Int ) : Int uninterpreted\nsymbol 3:mul ( 1:a : Int , 1:b : Int ) : Int uninterpreted\nconclude (= (app 3:mul 2 (var 2:x0) (app 3:add 2 (var 2:x1) (var 2:x2))) (app 3:add 2 (app 3:mul 2 (var 2:x0) (var 2:x1)) (app 3:mul 2 (var 2:x0) (var 2:x2))))\n";
+    assert_eq!(obligation.canonical(), expected);
+}
+
+#[test]
+fn right_distributivity_states_exactly_its_law() {
+    let obligation =
+        Obligation::right_distributivity("right_dist", origin(), Sort::Int, "add", "mul");
+    let expected = "karpal-obligation 2\nname 10:right_dist\nproperty 16:RightDistributes\norigin 19:karpal-verify-tests :: 13:law_semantics\ntier External\nvariable 2:x0 : Int\nvariable 2:x1 : Int\nvariable 2:x2 : Int\nsymbol 3:add ( 1:a : Int , 1:b : Int ) : Int uninterpreted\nsymbol 3:mul ( 1:a : Int , 1:b : Int ) : Int uninterpreted\nconclude (= (app 3:mul 2 (app 3:add 2 (var 2:x0) (var 2:x1)) (var 2:x2)) (app 3:add 2 (app 3:mul 2 (var 2:x0) (var 2:x2)) (app 3:mul 2 (var 2:x1) (var 2:x2))))\n";
+    assert_eq!(obligation.canonical(), expected);
+}
+
+#[test]
+fn left_annihilator_states_exactly_its_law() {
+    let obligation = Obligation::left_annihilator("left_ann", origin(), Sort::Int, "mul", "zero");
+    let expected = "karpal-obligation 2\nname 8:left_ann\nproperty 15:LeftAnnihilates\norigin 19:karpal-verify-tests :: 13:law_semantics\ntier External\nvariable 2:x0 : Int\nsymbol 3:mul ( 1:a : Int , 1:b : Int ) : Int uninterpreted\nsymbol 4:zero () : Int uninterpreted\nconclude (= (app 3:mul 2 (app 4:zero 0) (var 2:x0)) (app 4:zero 0))\n";
+    assert_eq!(obligation.canonical(), expected);
+}
+
+#[test]
+fn right_annihilator_states_exactly_its_law() {
+    let obligation = Obligation::right_annihilator("right_ann", origin(), Sort::Int, "mul", "zero");
+    let expected = "karpal-obligation 2\nname 9:right_ann\nproperty 16:RightAnnihilates\norigin 19:karpal-verify-tests :: 13:law_semantics\ntier External\nvariable 2:x0 : Int\nsymbol 3:mul ( 1:a : Int , 1:b : Int ) : Int uninterpreted\nsymbol 4:zero () : Int uninterpreted\nconclude (= (app 3:mul 2 (var 2:x0) (app 4:zero 0)) (app 4:zero 0))\n";
+    assert_eq!(obligation.canonical(), expected);
+}
+
+#[test]
+fn absorption_states_exactly_its_law() {
+    let obligation = Obligation::absorption("absorb", origin(), Sort::Int, "meet", "join");
+    let expected = "karpal-obligation 2\nname 6:absorb\nproperty 10:absorptive\norigin 19:karpal-verify-tests :: 13:law_semantics\ntier External\nvariable 2:x0 : Int\nvariable 2:x1 : Int\nsymbol 4:meet ( 1:a : Int , 1:b : Int ) : Int uninterpreted\nsymbol 4:join ( 1:a : Int , 1:b : Int ) : Int uninterpreted\nconclude (and 2 (= (app 4:meet 2 (var 2:x0) (app 4:join 2 (var 2:x0) (var 2:x1))) (var 2:x0)) (= (app 4:join 2 (var 2:x0) (app 4:meet 2 (var 2:x0) (var 2:x1))) (var 2:x0)))\n";
+    assert_eq!(obligation.canonical(), expected);
+}
+
+#[test]
+fn ring_neg_law_states_exactly_its_law() {
+    let obligation = ring_neg_law_obligation();
+    let expected = "karpal-obligation 2\nname 8:ring_neg\nproperty 10:RingNegLaw\norigin 19:karpal-verify-tests :: 13:law_semantics\ntier External\nvariable 2:x0 : Int\nsymbol 3:neg ( 1:x : Int ) : Int uninterpreted\nconclude (= (app 3:neg 1 (app 3:neg 1 (var 2:x0))) (var 2:x0))\n";
+    assert_eq!(obligation.canonical(), expected);
+}
+
+#[test]
+fn derived_multiplication_states_exactly_its_law() {
+    let obligation = derived_multiplication_obligation();
+    let expected = "karpal-obligation 2\nname 11:derived_mul\nproperty 21:DerivedMultiplication\norigin 19:karpal-verify-tests :: 13:law_semantics\ntier External\nvariable 2:x0 : Int\nvariable 2:x1 : Int\nsymbol 3:mul ( 1:a : Int , 1:b : Int ) : Int uninterpreted\nsymbol 3:neg ( 1:x : Int ) : Int uninterpreted\nconclude (= (app 3:mul 2 (var 2:x0) (app 3:neg 1 (var 2:x1))) (app 3:neg 1 (app 3:mul 2 (var 2:x0) (var 2:x1))))\n";
+    assert_eq!(obligation.canonical(), expected);
+}
+
+fn assert_violating_assignment(result: Result<bool, String>) {
+    let message = result.expect_err("model should violate the law");
+    assert!(
+        message.contains("assignment"),
+        "error should name a violating assignment, got: {message}"
+    );
+}
+
+#[test]
+fn associativity_fails_on_a_model_violating_only_it() {
+    let domains = int_domains();
+    let obligation = Obligation::associativity("assoc_sub", origin(), Sort::Int, "-");
+    assert_violating_assignment(law_holds(&obligation, &domains, &z_model));
+}
+
+#[test]
+fn commutativity_fails_on_a_model_violating_only_it() {
+    let domains = int_domains();
+    let obligation = Obligation::commutativity("comm_sub", origin(), Sort::Int, "-");
+    assert_violating_assignment(law_holds(&obligation, &domains, &z_model));
+}
+
+#[test]
+fn monoid_identity_fails_on_a_model_violating_only_it() {
+    let domains = finite_domain(&[0, 1]);
+    let constant_one = |name: &str, args: &[Value]| -> Option<Value> {
+        match (name, args) {
+            ("op", [Value::Int(_), Value::Int(_)]) => Some(Value::Int(1)),
+            ("e", []) => Some(Value::Int(0)),
+            _ => None,
+        }
+    };
+    let assoc = Obligation::associativity("assoc_const", origin(), Sort::Int, "op");
+    assert_eq!(law_holds(&assoc, &domains, &constant_one), Ok(true));
+    let obligation = Obligation::monoid_identity("monoid_const", origin(), Sort::Int, "op", "e");
+    assert_violating_assignment(law_holds(&obligation, &domains, &constant_one));
+}
+
+#[test]
+fn left_identity_fails_on_a_model_violating_only_it() {
+    let domains = finite_domain(&[0, 1]);
+    let left_projection = |name: &str, args: &[Value]| -> Option<Value> {
+        match (name, args) {
+            ("op", [Value::Int(a), Value::Int(_)]) => Some(Value::Int(*a)),
+            ("e", []) => Some(Value::Int(0)),
+            _ => None,
+        }
+    };
+    let left = Obligation::left_identity("li_proj", origin(), Sort::Int, "op", "e");
+    let right = Obligation::right_identity("ri_proj", origin(), Sort::Int, "op", "e");
+    assert_eq!(law_holds(&right, &domains, &left_projection), Ok(true));
+    assert_violating_assignment(law_holds(&left, &domains, &left_projection));
+}
+
+#[test]
+fn right_identity_fails_on_a_model_violating_only_it() {
+    let domains = finite_domain(&[0, 1]);
+    let right_projection = |name: &str, args: &[Value]| -> Option<Value> {
+        match (name, args) {
+            ("op", [Value::Int(_), Value::Int(b)]) => Some(Value::Int(*b)),
+            ("e", []) => Some(Value::Int(0)),
+            _ => None,
+        }
+    };
+    let left = Obligation::left_identity("li_rproj", origin(), Sort::Int, "op", "e");
+    let right = Obligation::right_identity("ri_rproj", origin(), Sort::Int, "op", "e");
+    assert_eq!(law_holds(&left, &domains, &right_projection), Ok(true));
+    assert_violating_assignment(law_holds(&right, &domains, &right_projection));
+}
+
+#[test]
+fn left_inverse_fails_on_a_model_violating_only_it() {
+    let domains = finite_domain(&[0, 1]);
+    let model = |name: &str, args: &[Value]| -> Option<Value> {
+        match (name, args) {
+            ("op", [Value::Int(a), Value::Int(b)]) => {
+                let table = match (*a, *b) {
+                    (0, 0) => 0,
+                    (1, 0) => 0,
+                    (0, 1) => 1,
+                    _ => 0,
+                };
+                Some(Value::Int(table))
+            }
+            ("e", []) => Some(Value::Int(0)),
+            ("inv", [Value::Int(_)]) => Some(Value::Int(0)),
+            _ => None,
+        }
+    };
+    let left = Obligation::left_inverse("li_tab", origin(), Sort::Int, "op", "inv", "e");
+    let right = Obligation::right_inverse("ri_tab", origin(), Sort::Int, "op", "inv", "e");
+    assert_eq!(law_holds(&right, &domains, &model), Ok(true));
+    assert_violating_assignment(law_holds(&left, &domains, &model));
+}
+
+#[test]
+fn right_inverse_fails_on_a_model_violating_only_it() {
+    let domains = finite_domain(&[0, 1]);
+    let model = |name: &str, args: &[Value]| -> Option<Value> {
+        match (name, args) {
+            ("op", [Value::Int(a), Value::Int(b)]) => {
+                let table = match (*a, *b) {
+                    (0, 0) => 0,
+                    (0, 1) => 0,
+                    (1, 0) => 1,
+                    _ => 0,
+                };
+                Some(Value::Int(table))
+            }
+            ("e", []) => Some(Value::Int(0)),
+            ("inv", [Value::Int(_)]) => Some(Value::Int(0)),
+            _ => None,
+        }
+    };
+    let left = Obligation::left_inverse("li_tab2", origin(), Sort::Int, "op", "inv", "e");
+    let right = Obligation::right_inverse("ri_tab2", origin(), Sort::Int, "op", "inv", "e");
+    assert_eq!(law_holds(&left, &domains, &model), Ok(true));
+    assert_violating_assignment(law_holds(&right, &domains, &model));
+}
+
+#[test]
+fn left_distributivity_fails_on_a_model_violating_only_it() {
+    let domains = int_domains();
+    let projection_left = |name: &str, args: &[Value]| -> Option<Value> {
+        match (name, args) {
+            ("*", [Value::Int(a), _]) => Some(Value::Int(*a)),
+            ("+", [Value::Int(a), Value::Int(b)]) => Some(Value::Int(a + b)),
+            _ => None,
+        }
+    };
+    let left = Obligation::left_distributivity("ld_fail", origin(), Sort::Int, "+", "*");
+    let right = Obligation::right_distributivity("rd_fail", origin(), Sort::Int, "+", "*");
+    assert_eq!(law_holds(&right, &domains, &projection_left), Ok(true));
+    assert_violating_assignment(law_holds(&left, &domains, &projection_left));
+}
+
+#[test]
+fn right_distributivity_fails_on_a_model_violating_only_it() {
+    let domains = int_domains();
+    let projection_right = |name: &str, args: &[Value]| -> Option<Value> {
+        match (name, args) {
+            ("*", [_, Value::Int(b)]) => Some(Value::Int(*b)),
+            ("+", [Value::Int(a), Value::Int(b)]) => Some(Value::Int(a + b)),
+            _ => None,
+        }
+    };
+    let left = Obligation::left_distributivity("ld_fail2", origin(), Sort::Int, "+", "*");
+    let right = Obligation::right_distributivity("rd_fail2", origin(), Sort::Int, "+", "*");
+    assert_eq!(law_holds(&left, &domains, &projection_right), Ok(true));
+    assert_violating_assignment(law_holds(&right, &domains, &projection_right));
+}
+
+#[test]
+fn left_annihilator_fails_on_a_model_violating_only_it() {
+    let domains = int_domains();
+    let projection_right = |name: &str, args: &[Value]| -> Option<Value> {
+        match (name, args) {
+            ("mul", [_, Value::Int(b)]) => Some(Value::Int(*b)),
+            ("zero", []) => Some(Value::Int(0)),
+            _ => None,
+        }
+    };
+    let left = Obligation::left_annihilator("la_fail", origin(), Sort::Int, "mul", "zero");
+    let right = Obligation::right_annihilator("ra_fail", origin(), Sort::Int, "mul", "zero");
+    assert_eq!(law_holds(&right, &domains, &projection_right), Ok(true));
+    assert_violating_assignment(law_holds(&left, &domains, &projection_right));
+}
+
+#[test]
+fn right_annihilator_fails_on_a_model_violating_only_it() {
+    let domains = int_domains();
+    let projection_left = |name: &str, args: &[Value]| -> Option<Value> {
+        match (name, args) {
+            ("mul", [Value::Int(a), _]) => Some(Value::Int(*a)),
+            ("zero", []) => Some(Value::Int(0)),
+            _ => None,
+        }
+    };
+    let left = Obligation::left_annihilator("la_fail2", origin(), Sort::Int, "mul", "zero");
+    let right = Obligation::right_annihilator("ra_fail2", origin(), Sort::Int, "mul", "zero");
+    assert_eq!(law_holds(&left, &domains, &projection_left), Ok(true));
+    assert_violating_assignment(law_holds(&right, &domains, &projection_left));
+}
+
+#[test]
+fn absorption_fails_on_a_model_violating_only_it() {
+    let domains = finite_domain(&[0, 1]);
+    let model = |name: &str, args: &[Value]| -> Option<Value> {
+        match (name, args) {
+            ("meet", [Value::Int(a), Value::Int(b)]) => {
+                Some(Value::Int(if *b == 0 { *a } else { 0 }))
+            }
+            ("join", [Value::Int(_), Value::Int(_)]) => Some(Value::Int(0)),
+            _ => None,
+        }
+    };
+    let obligation = Obligation::absorption("abs_fail", origin(), Sort::Int, "meet", "join");
+    assert_violating_assignment(law_holds(&obligation, &domains, &model));
+}
+
+#[test]
+fn ring_neg_law_fails_on_a_model_violating_only_it() {
+    let domains = finite_domain(&[0, 1]);
+    let exp2 = |name: &str, args: &[Value]| -> Option<Value> {
+        match (name, args) {
+            ("neg", [Value::Int(0)]) => Some(Value::Int(1)),
+            ("neg", [Value::Int(1)]) => Some(Value::Int(1)),
+            _ => None,
+        }
+    };
+    let obligation = ring_neg_law_obligation();
+    assert_violating_assignment(law_holds(&obligation, &domains, &exp2));
+}
+
+#[test]
+fn derived_multiplication_fails_on_a_model_violating_only_it() {
+    let domains = int_domains();
+    let projection_left = |name: &str, args: &[Value]| -> Option<Value> {
+        match (name, args) {
+            ("mul", [Value::Int(a), _]) => Some(Value::Int(*a)),
+            ("neg", [Value::Int(a)]) => Some(Value::Int(-a)),
+            _ => None,
+        }
+    };
+    let obligation = derived_multiplication_obligation();
+    assert_violating_assignment(law_holds(&obligation, &domains, &projection_left));
+}
+
+#[test]
+fn unknown_assumption_is_not_a_pass() {
+    let domains = finite_domain(&[0, 1]);
+    let partial = |_name: &str, _args: &[Value]| -> Option<Value> { None };
+    let obligation = Obligation::for_property::<IsAssociative>(
+        "partial_model",
+        origin(),
+        VerificationTier::External,
+        Term::bool(true),
+    )
+    .with_symbol(SymbolDeclaration::function(
+        "unknown",
+        vec![Parameter {
+            name: "x".into(),
+            sort: Sort::Int,
+        }],
+        Sort::Bool,
+    ))
+    .with_variable("x", Sort::Int)
+    .with_assumption(Term::app("unknown", [Term::var("x")]));
+    assert!(obligation.validate().is_ok());
+    let message = law_holds(&obligation, &domains, &partial)
+        .expect_err("unevaluable assumption must not pass");
+    assert!(
+        message.contains("unevaluable assumption"),
+        "unexpected error: {message}"
+    );
+}
+
+#[test]
+fn integer_overflow_is_unevaluable() {
+    // `i64::MAX + 1 = i64::MIN` is TRUE under wrapping and FALSE over the
+    // integers: it is the case a wrapping oracle would accept. `-1` is false
+    // either way and is asserted as the second, weaker witness.
+    let domains = BTreeMap::new();
+    let none = |_name: &str, _args: &[Value]| -> Option<Value> { None };
+    for (index, rhs) in [i64::MIN, -1].into_iter().enumerate() {
+        let obligation = Obligation::for_property::<IsAssociative>(
+            format!("overflow_{index}"),
+            origin(),
+            VerificationTier::External,
+            Term::eq(Term::add(Term::int(i64::MAX), Term::int(1)), Term::int(rhs)),
+        );
+        assert!(obligation.validate().is_ok());
+        assert!(
+            law_holds(&obligation, &domains, &none).is_err(),
+            "i64::MAX + 1 = {rhs} must be unevaluable, never decided"
+        );
+    }
+    let obligation = Obligation::for_property::<IsAssociative>(
+        "overflow_0",
+        origin(),
+        VerificationTier::External,
+        Term::eq(
+            Term::add(Term::int(i64::MAX), Term::int(1)),
+            Term::int(i64::MIN),
+        ),
+    );
+    let kani = export_kani_harness(&obligation);
+    assert!(kani.source.contains("checked_add"));
 }

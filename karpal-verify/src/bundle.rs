@@ -4,11 +4,11 @@
 #[cfg(all(not(feature = "std"), test))]
 use alloc::vec;
 #[cfg(not(feature = "std"))]
-use alloc::{string::String, vec::Vec};
+use alloc::{collections::BTreeMap, string::String, vec::Vec};
 #[cfg(feature = "std")]
-use std::{string::String, vec::Vec};
+use std::{collections::BTreeMap, string::String, vec::Vec};
 
-use crate::{AlgebraicSignature, Obligation, ObligationError, Origin, Sort};
+use crate::{AlgebraicSignature, Obligation, ObligationError, Origin, Sort, SymbolDeclaration};
 
 /// Named collection of related proof obligations.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -44,6 +44,70 @@ impl ObligationBundle {
         self.obligations
     }
 
+    /// Validate every obligation, unique obligation names, and agreement of
+    /// same-named uninterpreted symbols in arity and sorts.
+    pub fn validate(&self) -> Result<(), ObligationError> {
+        let mut obligation_names: BTreeMap<String, ()> = BTreeMap::new();
+        let mut opaque_symbols: BTreeMap<String, (usize, Vec<Sort>, Sort)> = BTreeMap::new();
+        for obligation in &self.obligations {
+            obligation.validate()?;
+            if obligation_names
+                .insert(obligation.name.clone(), ())
+                .is_some()
+            {
+                return Err(ObligationError::DuplicateDeclaration {
+                    name: obligation.name.clone(),
+                });
+            }
+            for symbol in obligation.symbols() {
+                if symbol.body.is_none() {
+                    let signature = (
+                        symbol.arity(),
+                        symbol
+                            .parameters
+                            .iter()
+                            .map(|parameter| parameter.sort.clone())
+                            .collect::<Vec<_>>(),
+                        symbol.result.clone(),
+                    );
+                    if let Some(previous) = opaque_symbols.get(&symbol.name) {
+                        if *previous != signature {
+                            return Err(ObligationError::InconsistentSymbol {
+                                name: symbol.name.clone(),
+                            });
+                        }
+                    } else {
+                        opaque_symbols.insert(symbol.name.clone(), signature);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn intern_declarations(&self) -> Result<(), ObligationError> {
+        let mut symbols: BTreeMap<String, &SymbolDeclaration> = BTreeMap::new();
+        for obligation in &self.obligations {
+            for symbol in obligation.symbols() {
+                if let Some(previous) = symbols.get(&symbol.name) {
+                    if *previous != symbol {
+                        return Err(ObligationError::InconsistentSymbol {
+                            name: symbol.name.clone(),
+                        });
+                    }
+                } else {
+                    symbols.insert(symbol.name.clone(), symbol);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn interned(self) -> Result<Self, ObligationError> {
+        self.intern_declarations()?;
+        Ok(self)
+    }
+
     pub fn semigroup(
         name: impl Into<String>,
         origin: Origin,
@@ -63,14 +127,14 @@ impl ObligationBundle {
         origin: Origin,
         signature: &AlgebraicSignature,
     ) -> Result<Self, ObligationError> {
-        Ok(
-            Self::new(name, origin.clone()).with(Obligation::associativity_in(
+        Self::new(name, origin.clone())
+            .with(Obligation::associativity_in(
                 "associativity",
                 origin,
                 signature,
                 "combine",
-            )?),
-        )
+            )?)
+            .interned()
     }
 
     pub fn monoid(
@@ -110,7 +174,7 @@ impl ObligationBundle {
         origin: Origin,
         signature: &AlgebraicSignature,
     ) -> Result<Self, ObligationError> {
-        Ok(Self::new(name, origin.clone())
+        Self::new(name, origin.clone())
             .with(Obligation::associativity_in(
                 "associativity",
                 origin.clone(),
@@ -130,7 +194,8 @@ impl ObligationBundle {
                 signature,
                 "combine",
                 "identity",
-            )?))
+            )?)
+            .interned()
     }
 
     pub fn group(
@@ -170,16 +235,16 @@ impl ObligationBundle {
                 origin.clone(),
                 carrier.clone(),
                 combine.clone(),
-                identity.clone(),
                 inverse.clone(),
+                identity.clone(),
             ))
             .with(Obligation::right_inverse(
                 "right_inverse",
                 origin,
                 carrier,
                 combine,
-                identity,
                 inverse,
+                identity,
             ))
     }
 
@@ -199,7 +264,7 @@ impl ObligationBundle {
             origin,
             signature,
         )?);
-        Ok(bundle)
+        bundle.interned()
     }
 
     pub fn semiring(
@@ -297,7 +362,7 @@ impl ObligationBundle {
         origin: Origin,
         signature: &AlgebraicSignature,
     ) -> Result<Self, ObligationError> {
-        Ok(Self::new(name, origin.clone())
+        Self::new(name, origin.clone())
             .with(Obligation::associativity_in(
                 "add_associativity",
                 origin.clone(),
@@ -362,7 +427,8 @@ impl ObligationBundle {
                 "right_annihilation",
                 origin,
                 signature,
-            )?))
+            )?)
+            .interned()
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -395,16 +461,16 @@ impl ObligationBundle {
             origin.clone(),
             carrier.clone(),
             add.clone(),
-            zero.clone(),
             neg.clone(),
+            zero.clone(),
         ))
         .with(Obligation::right_inverse(
             "additive_right_inverse",
             origin,
             carrier,
             add,
-            zero,
             neg,
+            zero,
         ))
     }
 
@@ -419,18 +485,18 @@ impl ObligationBundle {
             origin.clone(),
             signature.carrier.clone(),
             signature.try_binary("add")?,
-            signature.try_constant("zero")?,
             signature.try_unary("neg")?,
+            signature.try_constant("zero")?,
         ));
         bundle.push(Obligation::right_inverse(
             "additive_right_inverse",
             origin,
             signature.carrier.clone(),
             signature.try_binary("add")?,
-            signature.try_constant("zero")?,
             signature.try_unary("neg")?,
+            signature.try_constant("zero")?,
         ));
-        Ok(bundle)
+        bundle.interned()
     }
 
     pub fn lattice(
@@ -493,7 +559,7 @@ impl ObligationBundle {
         origin: Origin,
         signature: &AlgebraicSignature,
     ) -> Result<Self, ObligationError> {
-        Ok(Self::new(name, origin.clone())
+        Self::new(name, origin.clone())
             .with(Obligation::associativity_in(
                 "meet_associativity",
                 origin.clone(),
@@ -530,7 +596,8 @@ impl ObligationBundle {
                 signature,
                 "join",
             )?)
-            .with(Obligation::absorption_in("absorption", origin, signature)?))
+            .with(Obligation::absorption_in("absorption", origin, signature)?)
+            .interned()
     }
 }
 
