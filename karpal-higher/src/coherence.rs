@@ -81,7 +81,7 @@ impl karpal_verify::VerificationBackend for HigherCoherenceCertificate {
 /// triangle identities, using the `karpal-proof` test evidence bridge.
 #[cfg(any(feature = "std", feature = "alloc"))]
 pub fn higher_coherence_certificates() -> Vec<karpal_verify::Certificate> {
-    use karpal_verify::{Obligation, Origin, ProofBridge, ProofEvidence, Term, VerificationTier};
+    use karpal_verify::{Certificate, Obligation, Origin, ProofEvidence, Term, VerificationTier};
 
     let interchange = Obligation {
         name: "interchange_law".into(),
@@ -117,9 +117,21 @@ pub fn higher_coherence_certificates() -> Vec<karpal_verify::Certificate> {
         .with_notes("runtime higher category coherence verification via test suite");
 
     vec![
-        ProofBridge::certificate::<HigherCoherenceCertificate>(&interchange, evidence.clone()),
-        ProofBridge::certificate::<HigherCoherenceCertificate>(&pentagon, evidence.clone()),
-        ProofBridge::certificate::<HigherCoherenceCertificate>(&triangle, evidence),
+        Certificate::from_obligation::<HigherCoherenceCertificate>(
+            &interchange,
+            evidence.witness_ref(),
+        )
+        .with_notes(evidence.certificate_notes()),
+        Certificate::from_obligation::<HigherCoherenceCertificate>(
+            &pentagon,
+            evidence.witness_ref(),
+        )
+        .with_notes(evidence.certificate_notes()),
+        Certificate::from_obligation::<HigherCoherenceCertificate>(
+            &triangle,
+            evidence.witness_ref(),
+        )
+        .with_notes(evidence.certificate_notes()),
     ]
 }
 

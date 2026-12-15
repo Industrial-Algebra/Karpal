@@ -37,14 +37,16 @@ impl ProofEvidence {
         self
     }
 
-    fn witness_ref(&self) -> String {
+    /// The witness line recorded on any certificate minted from this evidence.
+    pub fn witness_ref(&self) -> String {
         match &self.seed {
             Some(seed) => format!("{}#seed={seed}", self.test_path),
             None => self.test_path.clone(),
         }
     }
 
-    fn certificate_notes(&self) -> String {
+    /// The provenance notes recorded on any certificate minted from this evidence.
+    pub fn certificate_notes(&self) -> String {
         let mut notes = format!(
             "karpal-proof evidence from {} passing case(s)",
             self.case_count
