@@ -1323,16 +1323,33 @@ fn unknown_assumption_is_not_a_pass() {
 
 #[test]
 fn integer_overflow_is_unevaluable() {
-    let obligation = Obligation::for_property::<IsAssociative>(
-        "overflow",
-        origin(),
-        VerificationTier::External,
-        Term::eq(Term::add(Term::int(i64::MAX), Term::int(1)), Term::int(-1)),
-    );
-    assert!(obligation.validate().is_ok());
+    // `i64::MAX + 1 = i64::MIN` is TRUE under wrapping and FALSE over the
+    // integers: it is the case a wrapping oracle would accept. `-1` is false
+    // either way and is asserted as the second, weaker witness.
     let domains = BTreeMap::new();
     let none = |_name: &str, _args: &[Value]| -> Option<Value> { None };
-    assert!(law_holds(&obligation, &domains, &none).is_err());
+    for (index, rhs) in [i64::MIN, -1].into_iter().enumerate() {
+        let obligation = Obligation::for_property::<IsAssociative>(
+            format!("overflow_{index}"),
+            origin(),
+            VerificationTier::External,
+            Term::eq(Term::add(Term::int(i64::MAX), Term::int(1)), Term::int(rhs)),
+        );
+        assert!(obligation.validate().is_ok());
+        assert!(
+            law_holds(&obligation, &domains, &none).is_err(),
+            "i64::MAX + 1 = {rhs} must be unevaluable, never decided"
+        );
+    }
+    let obligation = Obligation::for_property::<IsAssociative>(
+        "overflow_0",
+        origin(),
+        VerificationTier::External,
+        Term::eq(
+            Term::add(Term::int(i64::MAX), Term::int(1)),
+            Term::int(i64::MIN),
+        ),
+    );
     let kani = export_kani_harness(&obligation);
     assert!(kani.source.contains("checked_add"));
 }

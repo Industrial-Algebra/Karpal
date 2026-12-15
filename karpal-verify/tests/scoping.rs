@@ -141,3 +141,87 @@ fn named_empty_sort_is_rejected() {
     let obligation = base(Term::bool(true)).with_variable("x", Sort::Named(String::new()));
     assert_eq!(obligation.validate(), Err(ObligationError::EmptyName));
 }
+
+#[test]
+fn a_defined_body_cannot_reference_a_quantified_variable() {
+    // A symbol's body is closed except for its own parameters: `y` is a
+    // quantified variable of the obligation, not a parameter of `f`.
+    let obligation = base(Term::eq(Term::app("f", [Term::int(1)]), Term::int(1)))
+        .with_variable("y", Sort::Int)
+        .with_symbol(SymbolDeclaration::function_defined(
+            "f",
+            vec![Parameter {
+                name: "x".into(),
+                sort: Sort::Int,
+            }],
+            Sort::Int,
+            Term::add(Term::var("x"), Term::var("y")),
+        ));
+    assert_eq!(
+        obligation.validate(),
+        Err(ObligationError::UndeclaredVariable { name: "y".into() })
+    );
+}
+
+#[test]
+fn bundle_validation_rejects_inconsistent_symbols_and_duplicate_obligations() {
+    let int_param = |name: &str| Parameter {
+        name: name.into(),
+        sort: Sort::Int,
+    };
+    let op = |arity: usize| {
+        let names = ["a", "b"];
+        SymbolDeclaration::function(
+            "op",
+            names[..arity].iter().map(|name| int_param(name)).collect(),
+            Sort::Int,
+        )
+    };
+    let law = |name: &str, conclusion: Term, symbol: SymbolDeclaration| {
+        Obligation::for_property::<IsAssociative>(
+            name,
+            origin(),
+            VerificationTier::External,
+            conclusion,
+        )
+        .with_symbol(symbol)
+    };
+    let first = law(
+        "first",
+        Term::eq(Term::app("op", [Term::int(1), Term::int(2)]), Term::int(3)),
+        op(2),
+    );
+    let consistent = law(
+        "second",
+        Term::eq(Term::app("op", [Term::int(4), Term::int(5)]), Term::int(6)),
+        op(2),
+    );
+    let inconsistent = law(
+        "second",
+        Term::eq(Term::app("op", [Term::int(1)]), Term::int(3)),
+        op(1),
+    );
+    assert!(
+        ObligationBundle::new("b", origin())
+            .with(first.clone())
+            .with(consistent)
+            .validate()
+            .is_ok()
+    );
+    assert_eq!(
+        ObligationBundle::new("b", origin())
+            .with(first.clone())
+            .with(inconsistent)
+            .validate(),
+        Err(ObligationError::InconsistentSymbol { name: "op".into() })
+    );
+    assert_eq!(
+        ObligationBundle::new("b", origin())
+            .with(first.clone())
+            .with(first)
+            .validate(),
+        Err(ObligationError::DuplicateDeclaration {
+            name: "first".into()
+        })
+    );
+}
