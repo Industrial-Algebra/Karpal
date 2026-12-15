@@ -6,7 +6,7 @@ use alloc::{format, string::String};
 #[cfg(feature = "std")]
 use std::{format, string::String};
 
-use crate::{Certificate, Obligation, VerificationBackend};
+use crate::{Certificate, Obligation, ProofTestCertificate};
 
 /// Runtime/test evidence emitted by `karpal-proof` or `karpal-proof-derive` checks.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -61,14 +61,35 @@ impl ProofEvidence {
 }
 
 /// Helper for turning proof/test evidence into certificate metadata.
+///
+/// The bridge certifies **only** test provenance: every certificate it mints
+/// uses [`ProofTestCertificate`] (`"karpal-proof"`). Test evidence can never
+/// mint an SMT, Lean or Kani certificate through the bridge — those backends
+/// (`SmtCertificate`, `LeanCertificate`, `KaniCertificate`) require their own
+/// imported evidence, not a passing test run.
 pub struct ProofBridge;
 
 impl ProofBridge {
-    pub fn certificate<B: VerificationBackend>(
-        obligation: &Obligation,
-        evidence: ProofEvidence,
-    ) -> Certificate {
-        Certificate::from_obligation::<B>(obligation, evidence.witness_ref())
+    /// Build a test-provenance certificate for `obligation`. This takes no
+    /// backend type parameter and always produces a certificate from
+    /// [`ProofTestCertificate`].
+    ///
+    /// ```compile_fail
+    /// use karpal_verify::{
+    ///     LeanCertificate, Obligation, Origin, ProofBridge, ProofEvidence, Sort,
+    /// };
+    ///
+    /// let obligation = Obligation::associativity(
+    ///     "sum_assoc",
+    ///     Origin::new("karpal-core", "Sum<i32>"),
+    ///     Sort::Int,
+    ///     "combine",
+    /// );
+    /// let evidence = ProofEvidence::passed_tests("t::a", 8);
+    /// let _ = ProofBridge::certificate::<LeanCertificate>(&obligation, evidence);
+    /// ```
+    pub fn certificate(obligation: &Obligation, evidence: ProofEvidence) -> Certificate {
+        Certificate::from_obligation::<ProofTestCertificate>(obligation, evidence.witness_ref())
             .with_notes(evidence.certificate_notes())
     }
 }
@@ -76,7 +97,7 @@ impl ProofBridge {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Obligation, Origin, ProofTestCertificate, Sort};
+    use crate::{Obligation, Origin, Sort};
 
     #[test]
     fn proof_bridge_builds_certificate_from_passed_law_check() {
@@ -88,7 +109,7 @@ mod tests {
         );
         let evidence = ProofEvidence::passed_tests("verify_semigroup_sum::associativity", 256);
 
-        let cert = ProofBridge::certificate::<ProofTestCertificate>(&obligation, evidence);
+        let cert = ProofBridge::certificate(&obligation, evidence);
 
         assert_eq!(cert.backend, "karpal-proof");
         assert!(

@@ -69,6 +69,13 @@ pub struct Certificate {
     pub notes: Option<String>,
 }
 
+/// The certificate's `obligation_digest` is not the digest of `obligation`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrustError {
+    pub expected: String,
+    pub found: Option<String>,
+}
+
 impl Certificate {
     pub fn new(
         backend: &'static str,
@@ -94,6 +101,19 @@ impl Certificate {
             .with_obligation_digest(obligation_digest(obligation))
     }
 
+    /// `Ok` iff `self.obligation_digest == Some(obligation_digest(obligation))`.
+    pub fn matches_obligation(&self, obligation: &Obligation) -> Result<(), TrustError> {
+        let expected = obligation_digest(obligation);
+        if self.obligation_digest.as_deref() == Some(expected.as_str()) {
+            Ok(())
+        } else {
+            Err(TrustError {
+                expected,
+                found: self.obligation_digest.clone(),
+            })
+        }
+    }
+
     pub fn with_backend_version(mut self, version: impl Into<String>) -> Self {
         self.backend_version = Some(version.into());
         self
@@ -115,7 +135,7 @@ impl Certificate {
     }
 }
 
-fn obligation_digest(obligation: &Obligation) -> String {
+pub(crate) fn obligation_digest(obligation: &Obligation) -> String {
     sha256_hex(obligation.canonical().as_bytes())
 }
 
@@ -124,10 +144,40 @@ fn obligation_digest(obligation: &Obligation) -> String {
 /// This type does not silently become `Proven<P, T>`. Converting from
 /// external evidence into a Karpal proof witness is `unsafe`, making the
 /// trust boundary visible in code review.
+///
+/// `B` and `P` are both invariant: a `Certified<B, P₁, T>` is never coercible
+/// to `Certified<B, P₂, T>` for a different `P₂`, so the property index cannot
+/// be widened by safe code.
+///
+/// A program can check only condition (1) of the unsafe import contract at the
+/// digest level (`certificate.matches_obligation(obligation)` or
+/// [`Certified::assume_checked`]): that the certificate's `obligation_digest`
+/// is the digest of the obligation stating the property. Conditions (2) and
+/// (3) — that every assumption holds and that `P` holds for `T` type-wide —
+/// remain the reviewer's burden.
+///
+/// # Invariance
+///
+/// The following does not compile: the property index cannot be widened from
+/// a higher-ranked function type to a less general one by safe coercion.
+///
+/// ```compile_fail
+/// use core::marker::PhantomData;
+/// use karpal_verify::{Certificate, Certified, SmtCertificate};
+///
+/// struct Assoc<X>(PhantomData<X>);
+///
+/// fn widen<B, T>(
+///     certified: Certified<B, Assoc<for<'a> fn(&'a str)>, T>,
+/// ) -> Certified<B, Assoc<fn(&'static str)>, T> {
+///     certified
+/// }
+/// ```
 pub struct Certified<B, P, T> {
     value: T,
     certificate: Certificate,
-    _phantom: PhantomData<(B, P)>,
+    _phantom: PhantomData<fn(B) -> B>,
+    _property: PhantomData<fn(P) -> P>,
 }
 
 /// Alias emphasizing that the certificate crosses an external trust boundary.
@@ -138,14 +188,42 @@ impl<B, P, T> Certified<B, P, T> {
     ///
     /// # Safety
     ///
-    /// The caller must ensure the certificate genuinely establishes property
-    /// `P` for `value`, according to backend `B`.
+    /// The caller must ensure:
+    ///
+    /// 1. `certificate.obligation_digest` is the digest of an obligation whose
+    ///    **conclusion is the canonical statement of `P` for `T`** — the
+    ///    property as `karpal-verify` states it (the law the certificate
+    ///    names), not merely an obligation about the same name;
+    /// 2. every **assumption** of that obligation holds — for `value` when the
+    ///    obligation is about a value, for all of `T` when it quantifies —
+    ///    because a certificate establishes premises ⇒ conclusion, and
+    ///    `Proven<P, T>` is unconditional.
+    ///
+    /// This constructor does not yet produce `Proven<P, T>`; condition (3) of
+    /// [`Certified::into_proven`] is not yet required here.
     pub unsafe fn assume(value: T, certificate: Certificate) -> Self {
         Self {
             value,
             certificate,
             _phantom: PhantomData,
+            _property: PhantomData,
         }
+    }
+
+    /// `assume` after `certificate.matches_obligation(obligation)?` — the
+    /// statement correspondence is checked; the `# Safety` of `assume` still
+    /// applies in full.
+    ///
+    /// # Safety
+    ///
+    /// As `assume`: conditions (2) and (3) remain the caller's.
+    pub unsafe fn assume_checked(
+        obligation: &Obligation,
+        value: T,
+        certificate: Certificate,
+    ) -> Result<Self, TrustError> {
+        certificate.matches_obligation(obligation)?;
+        Ok(unsafe { Self::assume(value, certificate) })
     }
 
     pub fn certificate(&self) -> &Certificate {
@@ -164,8 +242,19 @@ impl<B, P, T> Certified<B, P, T> {
     ///
     /// # Safety
     ///
-    /// This is the explicit trust boundary: the caller accepts the imported
-    /// certificate as sound.
+    /// This is the explicit trust boundary. `Proven::axiom` requires the
+    /// caller to assert that property `P` genuinely holds for type `T`; the
+    /// caller must ensure all of:
+    ///
+    /// 1. `certificate.obligation_digest` is the digest of an obligation whose
+    ///    **conclusion is the canonical statement of `P` for `T`** — the
+    ///    property as `karpal-verify` states it (the law the certificate
+    ///    names), not merely an obligation about the same name;
+    /// 2. every **assumption** of that obligation holds — for `value` when the
+    ///    obligation is about a value, for all of `T` when it quantifies —
+    ///    because a certificate establishes premises ⇒ conclusion, and
+    ///    `Proven<P, T>` is unconditional;
+    /// 3. `P` holds for `T` type-wide, exactly as `Proven::axiom` requires.
     pub unsafe fn into_proven(self) -> Proven<P, T> {
         unsafe { Proven::axiom(self.value) }
     }
