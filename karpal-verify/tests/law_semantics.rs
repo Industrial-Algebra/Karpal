@@ -619,10 +619,19 @@ fn bundles_state_every_law_and_validate() {
             _ => None,
         }
     };
+    let boolean_semiring = ObligationBundle::semiring(
+        "boolean_or",
+        origin(),
+        Sort::Bool,
+        "add",
+        "mul",
+        "zero",
+        "one",
+    );
     let mut bool_domains = BTreeMap::new();
-    bool_domains.insert(Sort::Int, vec![Value::Bool(false), Value::Bool(true)]);
+    bool_domains.insert(Sort::Bool, vec![Value::Bool(false), Value::Bool(true)]);
     let mut failing = Vec::new();
-    for obligation in semiring.obligations() {
+    for obligation in boolean_semiring.obligations() {
         if law_holds(obligation, &bool_domains, &boolean_or).is_err() {
             failing.push(obligation.name.as_str());
         }
@@ -2035,4 +2044,274 @@ fn ring_left_negation_law_uses_the_negation_symbol() {
         .expect("ring bundle should state additive left inverse");
     let expected = "karpal-obligation 2\nname 21:additive_left_inverse\nproperty 12:left inverse\norigin 19:karpal-verify-tests :: 13:law_semantics\ntier External\nvariable 2:x0 : Int\nsymbol 3:add ( 1:a : Int , 1:b : Int ) : Int uninterpreted\nsymbol 4:zero () : Int uninterpreted\nsymbol 3:neg ( 1:a : Int ) : Int uninterpreted\nconclude (= (app 3:add 2 (app 3:neg 1 (var 2:x0)) (var 2:x0)) (app 4:zero 0))\n";
     assert_eq!(obligation.canonical(), expected);
+}
+
+#[test]
+fn ring_right_inverse_uses_the_negation_symbol() {
+    let expected = "karpal-obligation 2\nname 22:additive_right_inverse\nproperty 13:right inverse\norigin 19:karpal-verify-tests :: 13:law_semantics\ntier External\nvariable 2:x0 : Int\nsymbol 3:add ( 1:a : Int , 1:b : Int ) : Int uninterpreted\nsymbol 4:zero () : Int uninterpreted\nsymbol 3:neg ( 1:a : Int ) : Int uninterpreted\nconclude (= (app 3:add 2 (var 2:x0) (app 3:neg 1 (var 2:x0))) (app 4:zero 0))\n";
+
+    let ring = ObligationBundle::ring(
+        "ring",
+        origin(),
+        Sort::Int,
+        "add",
+        "mul",
+        "zero",
+        "one",
+        "neg",
+    );
+    let ring_right = ring
+        .obligations()
+        .iter()
+        .find(|obligation| obligation.name == "additive_right_inverse")
+        .expect("ring bundle should state additive right inverse");
+    assert_eq!(ring_right.canonical(), expected);
+
+    let signature = AlgebraicSignature::ring(Sort::Int, "add", "mul", "zero", "one", "neg");
+    let ring_in = ObligationBundle::ring_in("ring", origin(), &signature)
+        .expect("ring signature should resolve its roles");
+    let ring_in_right = ring_in
+        .obligations()
+        .iter()
+        .find(|obligation| obligation.name == "additive_right_inverse")
+        .expect("ring_in bundle should state additive right inverse");
+    assert_eq!(ring_in_right.canonical(), expected);
+}
+
+#[test]
+fn a_declared_integer_valued_le_is_not_a_comparison() {
+    let find = Obligation::for_property::<IsAssociative>(
+        "integer_valued_le",
+        origin(),
+        VerificationTier::External,
+        Term::eq(
+            Term::app("le", [Term::int(1), Term::int(2)]),
+            Term::app("le", [Term::int(2), Term::int(3)]),
+        ),
+    )
+    .with_symbol(SymbolDeclaration::function(
+        "le",
+        vec![
+            Parameter {
+                name: "a".into(),
+                sort: Sort::Int,
+            },
+            Parameter {
+                name: "b".into(),
+                sort: Sort::Int,
+            },
+        ],
+        Sort::Int,
+    ));
+    assert_eq!(find.validate(), Ok(()));
+
+    let addition = |name: &str, args: &[Value]| -> Option<Value> {
+        match (name, args) {
+            ("le", [Value::Int(a), Value::Int(b)]) => a.checked_add(*b).map(Value::Int),
+            _ => None,
+        }
+    };
+    let env = BTreeMap::new();
+    assert_eq!(
+        eval_term(&find.conclusion, &env, &find.declarations, &addition),
+        Some(Value::Bool(false)),
+        "le(1,2)=le(2,3) evaluates to 3=5 under addition"
+    );
+    let message = law_holds(&find, &BTreeMap::new(), &addition)
+        .expect_err("le(1,2)=le(2,3) is false under addition");
+    assert!(
+        message.contains("violates conclusion") && message.contains("Bool(false)"),
+        "the law must fail as a false conclusion, got: {message}"
+    );
+}
+
+#[test]
+fn ill_sorted_interpretations_are_errors() {
+    let none = |_name: &str, _args: &[Value]| -> Option<Value> { None };
+
+    let invalid = Obligation::for_property::<IsAssociative>(
+        "wrong_sort",
+        origin(),
+        VerificationTier::External,
+        Term::eq(Term::var("x"), Term::var("x")),
+    )
+    .with_variable("x", Sort::Int);
+    let mut wrong_sort = invalid.clone();
+    wrong_sort.conclusion = Term::var("x");
+    let mut domains = BTreeMap::new();
+    domains.insert(Sort::Int, vec![Value::Bool(true)]);
+    let message = law_holds(&wrong_sort, &domains, &none)
+        .expect_err("ill-sorted assignment must be an error");
+    assert!(
+        message.contains("sort"),
+        "wrong-sort must report a sort error, got: {message}"
+    );
+
+    let incompatible = Obligation::for_property::<IsAssociative>(
+        "incompatible",
+        origin(),
+        VerificationTier::External,
+        Term::eq(Term::app("x", []), Term::app("y", [])),
+    )
+    .with_symbol(SymbolDeclaration::constant("x", Sort::Int))
+    .with_symbol(SymbolDeclaration::constant("y", Sort::Bool));
+    let always_true = |_name: &str, _args: &[Value]| -> Option<Value> { Some(Value::Bool(true)) };
+    let message = law_holds(&incompatible, &BTreeMap::new(), &always_true)
+        .expect_err("an interpretation with the wrong return sort must be an error");
+    assert!(
+        message.contains("sort"),
+        "wrong return sort must report a sort error, got: {message}"
+    );
+
+    let wrong_argument = Obligation::for_property::<IsAssociative>(
+        "wrong_argument_sort",
+        origin(),
+        VerificationTier::External,
+        Term::app("f", [Term::bool(true)]),
+    )
+    .with_symbol(SymbolDeclaration::function(
+        "f",
+        vec![Parameter {
+            name: "x".into(),
+            sort: Sort::Int,
+        }],
+        Sort::Bool,
+    ));
+    let message = law_holds(&wrong_argument, &BTreeMap::new(), &always_true)
+        .expect_err("an ill-sorted argument must be an error");
+    assert!(
+        message.contains("sort"),
+        "wrong argument sort must report a sort error, got: {message}"
+    );
+}
+
+#[test]
+fn built_in_comparisons_require_the_predicate_signature() {
+    let always_true = |_name: &str, _args: &[Value]| -> Option<Value> { Some(Value::Bool(true)) };
+
+    let predicate = Obligation::for_property::<IsAssociative>(
+        "predicate_signature",
+        origin(),
+        VerificationTier::External,
+        Term::eq(
+            Term::app("le", [Term::int(0), Term::int(-1)]),
+            Term::bool(false),
+        ),
+    )
+    .with_symbol(SymbolDeclaration::function(
+        "le",
+        vec![
+            Parameter {
+                name: "a".into(),
+                sort: Sort::Int,
+            },
+            Parameter {
+                name: "b".into(),
+                sort: Sort::Int,
+            },
+        ],
+        Sort::Bool,
+    ));
+    assert_eq!(predicate.validate(), Ok(()));
+    assert_eq!(
+        law_holds(&predicate, &BTreeMap::new(), &always_true),
+        Ok(true),
+        "a Bool-valued Int x Int predicate uses the built-in comparison"
+    );
+
+    let undeclared = Obligation::for_property::<IsAssociative>(
+        "undeclared_le",
+        origin(),
+        VerificationTier::External,
+        Term::eq(
+            Term::app("le", [Term::int(0), Term::int(-1)]),
+            Term::bool(false),
+        ),
+    );
+    assert_eq!(
+        law_holds(&undeclared, &BTreeMap::new(), &always_true),
+        Ok(true)
+    );
+
+    let non_predicate = Obligation::for_property::<IsAssociative>(
+        "non_predicate_signature",
+        origin(),
+        VerificationTier::External,
+        Term::app("le", [Term::bool(true), Term::bool(false)]),
+    )
+    .with_symbol(SymbolDeclaration::function(
+        "le",
+        vec![
+            Parameter {
+                name: "a".into(),
+                sort: Sort::Bool,
+            },
+            Parameter {
+                name: "b".into(),
+                sort: Sort::Bool,
+            },
+        ],
+        Sort::Bool,
+    ));
+    assert_eq!(non_predicate.validate(), Ok(()));
+    assert_eq!(
+        law_holds(&non_predicate, &BTreeMap::new(), &always_true),
+        Ok(true),
+        "a non-predicate le goes through the interpretation"
+    );
+
+    let integer_valued = Obligation::for_property::<IsAssociative>(
+        "integer_valued_return",
+        origin(),
+        VerificationTier::External,
+        Term::eq(Term::app("le", [Term::int(1), Term::int(2)]), Term::int(3)),
+    )
+    .with_symbol(SymbolDeclaration::function(
+        "le",
+        vec![
+            Parameter {
+                name: "a".into(),
+                sort: Sort::Int,
+            },
+            Parameter {
+                name: "b".into(),
+                sort: Sort::Int,
+            },
+        ],
+        Sort::Int,
+    ));
+    assert_eq!(integer_valued.validate(), Ok(()));
+    let addition = |name: &str, args: &[Value]| -> Option<Value> {
+        match (name, args) {
+            ("le", [Value::Int(a), Value::Int(b)]) => a.checked_add(*b).map(Value::Int),
+            _ => None,
+        }
+    };
+    assert_eq!(
+        law_holds(&integer_valued, &BTreeMap::new(), &addition),
+        Ok(true)
+    );
+}
+
+#[test]
+fn duplicate_variable_declarations_remain_an_error() {
+    let obligation = Obligation::for_property::<IsAssociative>(
+        "duplicate_variable",
+        origin(),
+        VerificationTier::External,
+        Term::bool(true),
+    )
+    .with_decl(Declaration::variable("x", Sort::Int))
+    .with_decl(Declaration::variable("x", Sort::Int));
+    assert_eq!(
+        obligation.declarations.len(),
+        2,
+        "variable declarations are never interned"
+    );
+    assert_eq!(
+        obligation.validate(),
+        Err(ObligationError::DuplicateDeclaration {
+            name: "x".to_string(),
+        })
+    );
 }

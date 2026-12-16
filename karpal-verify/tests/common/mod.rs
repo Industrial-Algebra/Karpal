@@ -5,17 +5,21 @@
 //!
 //! The evaluator never short-circuits around an unknown operand: every child
 //! of a boolean connective is evaluated before the connective is applied and
-//! any unevaluable child makes the whole term unevaluable. The comparison
-//! predicates `le`, `lt`, `ge` and `gt` are interpreted over integer
-//! literals/values whatever a per-test interpretation says. `law_holds`
-//! rejects vacuous laws: an empty quantified domain and an assignment set
-//! with no model satisfying the assumptions are errors, never passes.
+//! any unevaluable child makes the whole term unevaluable. Built-in comparison
+//! predicates `le`, `lt`, `ge` and `gt` apply only when the name is undeclared
+//! or declared with exactly the predicate signature `Int x Int -> Bool`; a
+//! declaration with any other signature is an ordinary interpreted symbol.
+//! Every interpretation result is checked against its declared return sort and
+//! every argument against its parameter sort; a mismatch is a sort error.
+//! `law_holds` rejects vacuous laws: an empty quantified domain and an
+//! assignment set with no model satisfying the assumptions are errors, never
+//! passes.
 
 #![allow(dead_code)]
 
 use std::collections::BTreeMap;
 
-use karpal_verify::{ArithOp, Declaration, Obligation, Sort, Term};
+use karpal_verify::{ArithOp, Declaration, Obligation, Sort, SymbolDeclaration, Term};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Value {
@@ -25,8 +29,46 @@ pub enum Value {
 
 pub type Uninterpreted<'a> = dyn Fn(&str, &[Value]) -> Option<Value> + 'a;
 
-fn comparison(function: &str, values: &[Value]) -> Option<Result<bool, ()>> {
-    if !matches!(function, "le" | "lt" | "ge" | "gt") {
+fn sort_name(sort: &Sort) -> String {
+    match sort {
+        Sort::Bool => "Bool".to_string(),
+        Sort::Int => "Int".to_string(),
+        Sort::Real => "Real".to_string(),
+        Sort::Named(name) => format!("Named({name})"),
+    }
+}
+
+fn value_sort_name(value: &Value) -> &'static str {
+    match value {
+        Value::Bool(_) => "Bool",
+        Value::Int(_) => "Int",
+    }
+}
+
+fn sort_accepts(sort: &Sort, value: &Value) -> bool {
+    matches!(
+        (sort, value),
+        (Sort::Bool, Value::Bool(_))
+            | (Sort::Int, Value::Int(_))
+            | (Sort::Real, Value::Int(_))
+            | (Sort::Named(_), _)
+    )
+}
+
+fn require_sort(value: &Value, sort: &Sort, context: &str) -> Result<(), String> {
+    if sort_accepts(sort, value) {
+        Ok(())
+    } else {
+        Err(format!(
+            "sort mismatch in {context}: expected {}, found {}",
+            sort_name(sort),
+            value_sort_name(value)
+        ))
+    }
+}
+
+fn builtin_comparison(function: &str, values: &[Value]) -> Option<Result<bool, String>> {
+    if !is_comparison_name(function) {
         return None;
     }
     match values {
@@ -37,7 +79,254 @@ fn comparison(function: &str, values: &[Value]) -> Option<Result<bool, ()>> {
             "gt" => a > b,
             _ => unreachable!(),
         })),
-        _ => Some(Err(())),
+        _ => Some(Err(format!(
+            "sort mismatch in comparison `{function}`: expected two Int arguments, found {} value(s) {}",
+            values.len(),
+            values
+                .iter()
+                .map(value_sort_name)
+                .collect::<Vec<_>>()
+                .join(", ")
+        ))),
+    }
+}
+
+fn is_comparison_name(function: &str) -> bool {
+    matches!(function, "le" | "lt" | "ge" | "gt")
+}
+
+fn has_predicate_signature(symbol: &SymbolDeclaration) -> bool {
+    matches!(symbol.result, Sort::Bool)
+        && symbol.parameters.len() == 2
+        && symbol
+            .parameters
+            .iter()
+            .all(|parameter| parameter.sort == Sort::Int)
+}
+
+fn declared_symbol<'a>(decls: &'a [Declaration], function: &str) -> Option<&'a SymbolDeclaration> {
+    decls.iter().find_map(|declaration| match declaration {
+        Declaration::Symbol(symbol) if symbol.name == function => Some(symbol),
+        _ => None,
+    })
+}
+
+fn declared_variable_sort<'a>(decls: &'a [Declaration], name: &str) -> Option<&'a Sort> {
+    decls.iter().find_map(|declaration| match declaration {
+        Declaration::Variable {
+            name: declared,
+            sort,
+        } if declared == name => Some(sort),
+        _ => None,
+    })
+}
+
+fn eval_connective(
+    terms: &[Term],
+    is_and: bool,
+    env: &BTreeMap<String, Value>,
+    decls: &[Declaration],
+    uninterpreted: &Uninterpreted<'_>,
+) -> Result<Option<Value>, String> {
+    let mut evaluated = Vec::with_capacity(terms.len());
+    for item in terms {
+        evaluated.push(eval_term_checked(item, env, decls, uninterpreted));
+    }
+    let mut bools = Vec::with_capacity(evaluated.len());
+    let mut unknown = false;
+    for result in evaluated {
+        match result? {
+            Some(Value::Bool(value)) => bools.push(value),
+            Some(other) => {
+                return Err(format!(
+                    "sort mismatch in boolean connective: expected Bool, found {}",
+                    value_sort_name(&other)
+                ));
+            }
+            None => unknown = true,
+        }
+    }
+    if unknown {
+        return Ok(None);
+    }
+    let result = if is_and {
+        bools.into_iter().all(|value| value)
+    } else {
+        bools.into_iter().any(|value| value)
+    };
+    Ok(Some(Value::Bool(result)))
+}
+
+fn eval_term_checked(
+    term: &Term,
+    env: &BTreeMap<String, Value>,
+    decls: &[Declaration],
+    uninterpreted: &Uninterpreted<'_>,
+) -> Result<Option<Value>, String> {
+    match term {
+        Term::Var(name) => {
+            let Some(value) = env.get(name).cloned() else {
+                return Ok(None);
+            };
+            if let Some(sort) = declared_variable_sort(decls, name) {
+                require_sort(&value, sort, &format!("variable `{name}`"))?;
+            }
+            Ok(Some(value))
+        }
+        Term::Bool(value) => Ok(Some(Value::Bool(*value))),
+        Term::Int(value) => Ok(Some(Value::Int(*value))),
+        Term::App { function, args } => {
+            let mut values = Vec::with_capacity(args.len());
+            for arg in args {
+                match eval_term_checked(arg, env, decls, uninterpreted)? {
+                    Some(value) => values.push(value),
+                    None => return Ok(None),
+                }
+            }
+            if let Some(symbol) = declared_symbol(decls, function) {
+                if values.len() != symbol.parameters.len() {
+                    return Err(format!(
+                        "sort mismatch in `{function}`: expected {} arguments, found {}",
+                        symbol.parameters.len(),
+                        values.len()
+                    ));
+                }
+                for (parameter, value) in symbol.parameters.iter().zip(&values) {
+                    require_sort(
+                        value,
+                        &parameter.sort,
+                        &format!("argument `{}` of `{function}`", parameter.name),
+                    )?;
+                }
+                if let Some(body) = &symbol.body {
+                    let mut local = env.clone();
+                    for (parameter, value) in symbol.parameters.iter().zip(&values) {
+                        local.insert(parameter.name.clone(), value.clone());
+                    }
+                    let Some(result) = eval_term_checked(body, &local, decls, uninterpreted)?
+                    else {
+                        return Ok(None);
+                    };
+                    require_sort(
+                        &result,
+                        &symbol.result,
+                        &format!("definition of `{function}`"),
+                    )?;
+                    return Ok(Some(result));
+                }
+                if is_comparison_name(function) && has_predicate_signature(symbol) {
+                    let result = match builtin_comparison(function, &values) {
+                        Some(Ok(result)) => result,
+                        Some(Err(error)) => return Err(error),
+                        None => unreachable!("comparison name checked above"),
+                    };
+                    return Ok(Some(Value::Bool(result)));
+                }
+                let Some(value) = uninterpreted(function, &values) else {
+                    return Ok(None);
+                };
+                require_sort(
+                    &value,
+                    &symbol.result,
+                    &format!("interpretation of `{function}`"),
+                )?;
+                return Ok(Some(value));
+            }
+            if is_comparison_name(function) {
+                if values.len() != 2 {
+                    return Err(format!(
+                        "sort mismatch in comparison `{function}`: expected two Int arguments, found {}",
+                        values.len()
+                    ));
+                }
+                for value in &values {
+                    require_sort(value, &Sort::Int, &format!("argument of `{function}`"))?;
+                }
+                let result = match builtin_comparison(function, &values) {
+                    Some(Ok(result)) => result,
+                    Some(Err(error)) => return Err(error),
+                    None => unreachable!("comparison name checked above"),
+                };
+                return Ok(Some(Value::Bool(result)));
+            }
+            let Some(value) = uninterpreted(function, &values) else {
+                return Ok(None);
+            };
+            Ok(Some(value))
+        }
+        Term::Arith { op, args } => {
+            let mut values = Vec::with_capacity(args.len());
+            for arg in args {
+                match eval_term_checked(arg, env, decls, uninterpreted)? {
+                    Some(value) => values.push(value),
+                    None => return Ok(None),
+                }
+            }
+            let mut ints = Vec::with_capacity(values.len());
+            for value in &values {
+                match value {
+                    Value::Int(value) => ints.push(*value),
+                    Value::Bool(_) => {
+                        return Err(format!(
+                            "sort mismatch in arithmetic `{op:?}`: expected Int, found Bool"
+                        ));
+                    }
+                }
+            }
+            match (op, ints.as_slice()) {
+                (ArithOp::Add, [a, b]) => Ok(a.checked_add(*b).map(Value::Int)),
+                (ArithOp::Sub, [a, b]) => Ok(a.checked_sub(*b).map(Value::Int)),
+                (ArithOp::Mul, [a, b]) => Ok(a.checked_mul(*b).map(Value::Int)),
+                (ArithOp::Neg, [a]) => Ok(a.checked_neg().map(Value::Int)),
+                _ => Ok(None),
+            }
+        }
+        Term::Eq(left, right) => {
+            let left = eval_term_checked(left, env, decls, uninterpreted)?;
+            let right = eval_term_checked(right, env, decls, uninterpreted)?;
+            match (left, right) {
+                (Some(left), Some(right)) => {
+                    if matches!(
+                        (&left, &right),
+                        (Value::Bool(_), Value::Int(_)) | (Value::Int(_), Value::Bool(_))
+                    ) {
+                        return Err(format!(
+                            "sort mismatch in equality: {} vs {}",
+                            value_sort_name(&left),
+                            value_sort_name(&right)
+                        ));
+                    }
+                    Ok(Some(Value::Bool(left == right)))
+                }
+                _ => Ok(None),
+            }
+        }
+        Term::And(terms) => eval_connective(terms, true, env, decls, uninterpreted),
+        Term::Or(terms) => eval_connective(terms, false, env, decls, uninterpreted),
+        Term::Not(inner) => match eval_term_checked(inner, env, decls, uninterpreted)? {
+            Some(Value::Bool(value)) => Ok(Some(Value::Bool(!value))),
+            Some(other) => Err(format!(
+                "sort mismatch in negation: expected Bool, found {}",
+                value_sort_name(&other)
+            )),
+            None => Ok(None),
+        },
+        Term::Implies(lhs, rhs) => {
+            let left = eval_term_checked(lhs, env, decls, uninterpreted)?;
+            let right = eval_term_checked(rhs, env, decls, uninterpreted)?;
+            match (left, right) {
+                (Some(Value::Bool(left)), Some(Value::Bool(right))) => {
+                    Ok(Some(Value::Bool(!left || right)))
+                }
+                (Some(other), Some(Value::Bool(_))) | (Some(Value::Bool(_)), Some(other)) => {
+                    Err(format!(
+                        "sort mismatch in implication: expected Bool, found {}",
+                        value_sort_name(&other)
+                    ))
+                }
+                _ => Ok(None),
+            }
+        }
     }
 }
 
@@ -47,110 +336,9 @@ pub fn eval_term(
     decls: &[Declaration],
     uninterpreted: &Uninterpreted<'_>,
 ) -> Option<Value> {
-    match term {
-        Term::Var(name) => env.get(name).cloned(),
-        Term::Bool(value) => Some(Value::Bool(*value)),
-        Term::Int(value) => Some(Value::Int(*value)),
-        Term::App { function, args } => {
-            let values = args
-                .iter()
-                .map(|arg| eval_term(arg, env, decls, uninterpreted))
-                .collect::<Option<Vec<_>>>()?;
-            let defined = decls.iter().find_map(|declaration| match declaration {
-                Declaration::Symbol(symbol) if symbol.name == *function => {
-                    symbol.body.as_ref().map(|body| (symbol, body))
-                }
-                _ => None,
-            });
-            if let Some((symbol, body)) = defined {
-                let mut local = env.clone();
-                for (parameter, value) in symbol.parameters.iter().zip(&values) {
-                    local.insert(parameter.name.clone(), value.clone());
-                }
-                return eval_term(body, &local, decls, uninterpreted);
-            }
-            if let Some(result) = comparison(function, &values) {
-                return result.ok().map(Value::Bool);
-            }
-            uninterpreted(function, &values)
-        }
-        Term::Arith { op, args } => {
-            let values = args
-                .iter()
-                .map(|arg| eval_term(arg, env, decls, uninterpreted))
-                .collect::<Option<Vec<_>>>()?;
-            let ints = values
-                .iter()
-                .map(|value| match value {
-                    Value::Int(value) => Some(*value),
-                    Value::Bool(_) => None,
-                })
-                .collect::<Option<Vec<_>>>()?;
-            match (op, ints.as_slice()) {
-                (ArithOp::Add, [a, b]) => a.checked_add(*b).map(Value::Int),
-                (ArithOp::Sub, [a, b]) => a.checked_sub(*b).map(Value::Int),
-                (ArithOp::Mul, [a, b]) => a.checked_mul(*b).map(Value::Int),
-                (ArithOp::Neg, [a]) => a.checked_neg().map(Value::Int),
-                _ => None,
-            }
-        }
-        Term::Eq(left, right) => {
-            let left = eval_term(left, env, decls, uninterpreted);
-            let right = eval_term(right, env, decls, uninterpreted);
-            match (left, right) {
-                (Some(left), Some(right)) => Some(Value::Bool(left == right)),
-                _ => None,
-            }
-        }
-        Term::And(terms) => {
-            let values = terms
-                .iter()
-                .map(|item| eval_term(item, env, decls, uninterpreted))
-                .collect::<Vec<_>>();
-            if values.iter().any(Option::is_none) {
-                return None;
-            }
-            let mut result = true;
-            for value in values {
-                match value {
-                    Some(Value::Bool(value)) => result &= value,
-                    _ => return None,
-                }
-            }
-            Some(Value::Bool(result))
-        }
-        Term::Or(terms) => {
-            let values = terms
-                .iter()
-                .map(|item| eval_term(item, env, decls, uninterpreted))
-                .collect::<Vec<_>>();
-            if values.iter().any(Option::is_none) {
-                return None;
-            }
-            let mut result = false;
-            for value in values {
-                match value {
-                    Some(Value::Bool(value)) => result |= value,
-                    _ => return None,
-                }
-            }
-            Some(Value::Bool(result))
-        }
-        Term::Not(inner) => match eval_term(inner, env, decls, uninterpreted) {
-            Some(Value::Bool(value)) => Some(Value::Bool(!value)),
-            _ => None,
-        },
-        Term::Implies(lhs, rhs) => {
-            let left = eval_term(lhs, env, decls, uninterpreted);
-            let right = eval_term(rhs, env, decls, uninterpreted);
-            match (left, right) {
-                (Some(Value::Bool(left)), Some(Value::Bool(right))) => {
-                    Some(Value::Bool(!left || right))
-                }
-                _ => None,
-            }
-        }
-    }
+    eval_term_checked(term, env, decls, uninterpreted)
+        .ok()
+        .flatten()
 }
 
 fn format_term(term: &Term) -> String {
@@ -204,7 +392,8 @@ struct Tally {
 /// True iff for every assignment of the declared variables to values from
 /// `domains[sort]` where all assumptions are `Some(true)`, the conclusion is
 /// `Some(true)`. `Err` carries the first violating assignment, an unevaluable
-/// subterm, an empty quantified domain, or a vacuous assumption set.
+/// subterm, an ill-sorted value, an empty quantified domain, or a vacuous
+/// assumption set.
 pub fn law_holds(
     obligation: &Obligation,
     domains: &BTreeMap<Sort, Vec<Value>>,
@@ -249,10 +438,17 @@ fn check_assignments(
     if index == variables.len() {
         let mut assumption_false = false;
         for assumption in &obligation.assumptions {
-            match eval_term(assumption, env, &obligation.declarations, uninterpreted) {
+            match eval_term_checked(assumption, env, &obligation.declarations, uninterpreted)? {
                 Some(Value::Bool(true)) => {}
                 Some(Value::Bool(false)) => assumption_false = true,
-                _ => {
+                Some(other) => {
+                    return Err(format!(
+                        "sort mismatch in assumption {}: expected Bool, found {}",
+                        format_term(assumption),
+                        value_sort_name(&other)
+                    ));
+                }
+                None => {
                     return Err(format!(
                         "unevaluable assumption {} under {:?}",
                         format_term(assumption),
@@ -266,21 +462,26 @@ fn check_assignments(
             return Ok(());
         }
         tally.model_points += 1;
-        match eval_term(
+        match eval_term_checked(
             &obligation.conclusion,
             env,
             &obligation.declarations,
             uninterpreted,
-        ) {
+        )? {
             Some(Value::Bool(true)) => Ok(()),
             Some(Value::Bool(false)) => Err(format!(
                 "assignment {:?} violates conclusion (evaluates to {:?})",
                 env,
                 Some(Value::Bool(false))
             )),
-            other => Err(format!(
+            Some(other) => Err(format!(
+                "sort mismatch in conclusion: expected Bool, found {}",
+                value_sort_name(&other)
+            )),
+            None => Err(format!(
                 "assignment {:?} unevaluable conclusion (evaluates to {:?})",
-                env, other
+                env,
+                Option::<Value>::None
             )),
         }
     } else {
@@ -292,6 +493,7 @@ fn check_assignments(
             return Err(format!("empty domain for sort {sort:?}"));
         }
         for value in domain {
+            require_sort(value, sort, &format!("assignment to variable `{name}`"))?;
             env.insert(name.clone(), value.clone());
             check_assignments(
                 obligation,

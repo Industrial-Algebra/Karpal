@@ -153,6 +153,8 @@ fn assume_checked_checks_the_statement_and_requires_the_rest() {
         "canonical statement",
         "not required here",
         "becomes required at",
+        "cannot check",
+        "remains the caller",
         "into_proven",
     ] {
         assert!(
@@ -160,6 +162,11 @@ fn assume_checked_checks_the_statement_and_requires_the_rest() {
             "assume_checked `# Safety` must contain `{needle}`:\n{assume_checked}"
         );
     }
+    let lower = assume_checked.to_lowercase();
+    assert!(
+        !lower.contains("condition (1) is checked"),
+        "assume_checked `# Safety` must not claim condition (1) is checked:\n{assume_checked}"
+    );
 }
 
 #[test]

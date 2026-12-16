@@ -81,6 +81,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`karpal-verify` — breaking: `ObligationError::UnsupportedExport` is new (U18).** Kani export refuses shapes it cannot compile — a sort with no Rust rendering, or an application whose signature is not first-order over supported sorts — with `UnsupportedExport { backend: "kani", reason }` instead of emitting a broken harness.
 - **`karpal-verify` — breaking: the term-node budget counts every term node (U19).** `TERM_NODE_BUDGET` now includes leaves, applications, arithmetic, and every connective node, empty `And`/`Or` and the root connective included; callers that relied on empty connectives being free must count them.
 - **`karpal-verify` — `Hash` for `Term` is new and iterative; `Clone`, `Drop`, `Debug`, `PartialEq` and `Eq` are now iterative (U19).** Deep terms within the node budget clone, drop, compare, hash, print and report without recursing on term structure, on any thread stack the caller provides.
+- **`karpal-verify` — `with_decl`/`with_symbol` intern symbol declarations only; duplicate quantified variables remain `DuplicateDeclaration` (U20).**
+- **`karpal-verify` — GPU builders' binders are allocated independently of the parameter label, never colliding with their own predicates (U20).**
+- **`karpal-verify` — `assume_checked`'s documented contract states that `matches_obligation` checks only the certificate-to-obligation digest and `P`-for-`T` correspondence remains the caller's condition; no API change (U20).**
 
 ### Fixed (0.10 audit)
 

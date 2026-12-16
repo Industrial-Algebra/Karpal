@@ -205,6 +205,32 @@ pub(crate) fn obligation_digest(obligation: &Obligation) -> String {
 ///     certified
 /// }
 /// ```
+///
+/// The backend index is invariant too: changing only `B` from a certificate
+/// type to a reference to that certificate does not compile.
+///
+/// ```compile_fail
+/// use karpal_verify::{Certified, SmtCertificate};
+///
+/// fn change_backend<P, T>(
+///     certified: Certified<SmtCertificate, P, T>,
+/// ) -> Certified<&'static SmtCertificate, P, T> {
+///     certified
+/// }
+/// ```
+///
+/// The following changes only `B`, between two types related by subtyping; it
+/// does not compile because `B` is invariant.
+///
+/// ```compile_fail
+/// use karpal_verify::Certified;
+///
+/// fn change_backend<P, T>(
+///     certified: Certified<for<'a> fn(&'a str), P, T>,
+/// ) -> Certified<fn(&'static str), P, T> {
+///     certified
+/// }
+/// ```
 pub struct Certified<B, P, T> {
     value: T,
     certificate: Certificate,
@@ -243,16 +269,21 @@ impl<B, P, T> Certified<B, P, T> {
         }
     }
 
-    /// `assume` after `certificate.matches_obligation(obligation)?` — the
-    /// statement correspondence is checked; the `# Safety` of `assume` still
-    /// applies in full.
+    /// `assume` after `certificate.matches_obligation(obligation)?`. The
+    /// `# Safety` of `assume` still applies in full.
     ///
     /// # Safety
     ///
-    /// Condition (1) is checked by `matches_obligation` (the digest of the
-    /// canonical statement); condition (2) is required of the caller;
-    /// condition (3) is not required here and becomes required at
-    /// [`Certified::into_proven`].
+    /// `matches_obligation` checks that the certificate was issued for the
+    /// supplied obligation (the digest of its canonical statement). It
+    /// cannot check that the supplied obligation is the canonical statement
+    /// of `P` for `T`; that remains the caller's condition, exactly as in
+    /// [`Certified::assume`].
+    ///
+    /// Condition (1): the supplied obligation must be the canonical statement
+    /// of `P` for `T` — the caller's condition, exactly as in `assume`;
+    /// condition (2): every assumption of that obligation holds — also the
+    /// caller's condition; condition (3) is not required here and becomes required at [`Certified::into_proven`].
     pub unsafe fn assume_checked(
         obligation: &Obligation,
         value: T,
