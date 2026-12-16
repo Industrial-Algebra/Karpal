@@ -98,6 +98,7 @@ fn plans_carry_statement_and_artifact_digests() {
 #[cfg(unix)]
 #[test]
 fn a_rewritten_artifact_is_not_executed() {
+    let _data = sh::acquire();
     let bundle = one_obligation_bundle("x");
     let root = std::env::temp_dir().join(format!(
         "karpal_verify_plan_binding_rewritten_{}",
@@ -153,6 +154,7 @@ fn a_rewritten_artifact_is_not_executed() {
 #[cfg(unix)]
 #[test]
 fn a_certificate_is_served_only_for_the_bound_statement() {
+    let _data = sh::acquire();
     let bundle = one_obligation_bundle("bound");
     let bound = bundle.obligations()[0].clone();
     let other = Obligation::associativity(
@@ -225,6 +227,7 @@ fn a_certificate_is_served_only_for_the_bound_statement() {
         smt_output: None,
         lean_output: None,
         artifact_digest_at_execution: Some("kani-harness-digest-under-test".into()),
+        output_truncated: false,
     };
     assert!(
         kani_result
@@ -288,6 +291,7 @@ fn a_result_for_another_plan_is_failure() {
                 smt_output: None,
                 lean_output: None,
                 artifact_digest_at_execution: None,
+                output_truncated: false,
             }
         }
     }

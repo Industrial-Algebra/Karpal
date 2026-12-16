@@ -69,7 +69,9 @@ pub use artifact::{
 #[cfg(any(feature = "std", feature = "alloc"))]
 pub use bundle::ObligationBundle;
 #[cfg(feature = "std")]
-pub use command::{CommandKind, InvocationPlan, KaniConfig, LeanConfig, LeanDriver, SmtConfig};
+pub use command::{
+    CommandKind, InvocationError, InvocationPlan, KaniConfig, LeanConfig, LeanDriver, SmtConfig,
+};
 #[cfg(any(feature = "std", feature = "alloc"))]
 pub use export::{
     export_lean_bundle, export_lean_bundle_structured, export_lean_bundle_structured_with_prelude,
@@ -101,14 +103,14 @@ pub use obligation::{
 pub use proof_bridge::{ProofBridge, ProofEvidence};
 #[cfg(feature = "std")]
 pub use report::{
-    ModuleReport, ObligationReport, VERIFICATION_REPORT_SCHEMA_VERSION, VerificationReport,
-    dry_run_report, execute_report,
+    BackendFailure, ModuleReport, ObligationReport, VERIFICATION_REPORT_SCHEMA_VERSION,
+    VerificationReport, dry_run_report, execute_report,
 };
 #[cfg(feature = "std")]
 pub use runner::{
     DryRunner, ExecutionResult, ExecutionStatus, LeanDiagnostic, LeanOutput, LocalProcessRunner,
-    SmtOutput, SmtVerdict, VerificationPolicy, VerifierRunner, parse_lean_output, parse_smt_output,
-    parse_smt_status,
+    OUTPUT_CAP, SmtOutput, SmtVerdict, VerificationPolicy, VerifierRunner, parse_lean_output,
+    parse_smt_output, parse_smt_status,
 };
 #[cfg(feature = "std")]
 pub use session::{

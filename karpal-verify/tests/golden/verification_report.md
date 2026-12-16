@@ -4,7 +4,8 @@
 - Bundle: `sum_monoid`
 - Root: `target/karpal-verify-golden`
 - Successes: 0
-- Failures: 3
+- Failures: 0
+- unrun=3
 
 | Obligation | Status | Artifact | Lean theorem | Lean diagnostics | SMT certificate | Kani certificate | Lean certificate | SMT backend | Kani backend |
 |---|---|---|---|---|---|---|---|---|---|

@@ -13,7 +13,7 @@ use std::{
 };
 
 use karpal_verify::{
-    CommandKind, ExecutionStatus, InvocationPlan, LocalProcessRunner, VerifierRunner,
+    CommandKind, ExecutionStatus, InvocationPlan, LocalProcessRunner, OUTPUT_CAP, VerifierRunner,
 };
 
 fn temp_dir(name: &str) -> PathBuf {
@@ -196,4 +196,170 @@ fn the_version_probe_waits_out_a_busy_executable() {
     );
 
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+fn write_tool(dir: &std::path::Path, body: &str) {
+    let tool = dir.join("tool");
+    fs::write(&tool, format!("#!/bin/sh\n{body}\n")).expect("tool should be written");
+    let mut permissions = fs::metadata(&tool)
+        .expect("tool metadata should be readable")
+        .permissions();
+    permissions.set_mode(0o755);
+    fs::set_permissions(&tool, permissions).expect("tool should be executable");
+}
+
+#[cfg(unix)]
+fn tool_plan(dir: &std::path::Path) -> InvocationPlan {
+    InvocationPlan {
+        kind: CommandKind::Smt,
+        executable: "./tool".into(),
+        args: Vec::new(),
+        working_directory: Some(dir.to_str().expect("temp path is UTF-8").to_string()),
+        input_files: Vec::new(),
+        obligation_id: None,
+        statement_digest: None,
+        artifact_digest: None,
+        theorem_digests: Vec::new(),
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn the_deadline_covers_a_sleeping_version_probe() {
+    let dir = temp_dir("deadline-probe");
+    write_tool(
+        &dir,
+        "case \"$1\" in --version|-version) sleep 1.2;; esac\necho unsat",
+    );
+    let plan = tool_plan(&dir);
+    let started = Instant::now();
+    let result = LocalProcessRunner::new()
+        .with_deadline(Duration::from_millis(300))
+        .run(&plan);
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < Duration::from_secs(1),
+        "the probe must draw on the same deadline: {elapsed:?}"
+    );
+    assert_eq!(result.status, ExecutionStatus::Failure);
+    assert!(!result.is_trusted_success());
+    assert_eq!(result.exit_code, None);
+    assert!(
+        result.stderr.ends_with("deadline exceeded after 300ms"),
+        "unexpected stderr: {}",
+        result.stderr
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn the_deadline_covers_output_collection() {
+    let dir = temp_dir("deadline-pipe");
+    write_tool(
+        &dir,
+        "if [ \"$1\" = \"--version\" ] || [ \"$1\" = \"-version\" ]; then echo fixture; exit 0; fi\necho unsat\n(sleep 1.5) &\nexit 0",
+    );
+    let plan = tool_plan(&dir);
+    let started = Instant::now();
+    let result = LocalProcessRunner::new()
+        .with_deadline(Duration::from_millis(300))
+        .run(&plan);
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < Duration::from_secs(1),
+        "output collection must draw on the deadline: {elapsed:?}"
+    );
+    assert_eq!(result.status, ExecutionStatus::Failure);
+    assert!(!result.is_trusted_success());
+    assert_eq!(result.exit_code, None);
+    assert!(
+        result.stderr.ends_with("deadline exceeded after 300ms"),
+        "unexpected stderr: {}",
+        result.stderr
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_large_output_does_not_stall_a_successful_run() {
+    let dir = temp_dir("deadline-volume");
+    write_tool(
+        &dir,
+        "if [ \"$1\" = \"--version\" ] || [ \"$1\" = \"-version\" ]; then echo fixture; exit 0; fi\nhead -c 2097152 /dev/zero | tr '\\0' ' '\necho unsat",
+    );
+    let plan = tool_plan(&dir);
+    let result = LocalProcessRunner::new()
+        .with_deadline(Duration::from_secs(1))
+        .run(&plan);
+    assert_eq!(result.exit_code, Some(0), "stderr: {}", result.stderr);
+    assert!(
+        result.stdout.len() >= 2_097_152,
+        "stdout len was {}",
+        result.stdout.len()
+    );
+    assert!(!result.output_truncated);
+    assert!(
+        !result.stderr.contains("deadline exceeded"),
+        "unexpected stderr: {}",
+        result.stderr
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn output_beyond_the_cap_is_drained_and_reported_truncated() {
+    let dir = temp_dir("deadline-cap");
+    let bytes = OUTPUT_CAP + 1024 * 1024;
+    write_tool(
+        &dir,
+        &format!(
+            "if [ \"$1\" = \"--version\" ] || [ \"$1\" = \"-version\" ]; then echo fixture; exit 0; fi\nhead -c {bytes} /dev/zero | tr '\\0' ' '"
+        ),
+    );
+    let plan = tool_plan(&dir);
+    let result = LocalProcessRunner::new()
+        .with_deadline(Duration::from_secs(1))
+        .run(&plan);
+    assert_eq!(result.exit_code, Some(0), "stderr: {}", result.stderr);
+    assert!(result.output_truncated);
+    assert!(
+        result.stdout.len() <= OUTPUT_CAP,
+        "stdout len was {}",
+        result.stdout.len()
+    );
+    assert!(
+        !result.stderr.contains("deadline exceeded"),
+        "unexpected stderr: {}",
+        result.stderr
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn subsecond_deadlines_are_reported_accurately() {
+    for (deadline, expected) in [
+        (Duration::from_millis(300), "deadline exceeded after 300ms"),
+        (Duration::from_millis(1500), "deadline exceeded after 1.5s"),
+        (Duration::from_secs(1), "deadline exceeded after 1s"),
+    ] {
+        let dir = temp_dir(&format!("deadline-text-{}", deadline.as_millis()));
+        write_tool(
+            &dir,
+            "if [ \"$1\" = \"--version\" ] || [ \"$1\" = \"-version\" ]; then echo fixture; exit 0; fi\nsleep 2\necho unsat",
+        );
+        let plan = tool_plan(&dir);
+        let result = LocalProcessRunner::new().with_deadline(deadline).run(&plan);
+        assert_eq!(result.status, ExecutionStatus::Failure);
+        assert!(
+            result.stderr.ends_with(expected),
+            "deadline {deadline:?}: unexpected stderr: {}",
+            result.stderr
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

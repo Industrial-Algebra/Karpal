@@ -44,6 +44,7 @@ impl VerifierRunner for KaniFailureStub {
                 }),
                 lean_output: None,
                 artifact_digest_at_execution: plan.artifact_digest.clone(),
+                output_truncated: false,
             },
             CommandKind::Lean => ExecutionResult {
                 plan: plan.clone(),
@@ -60,6 +61,7 @@ impl VerifierRunner for KaniFailureStub {
                     malformed_lines: Vec::new(),
                 }),
                 artifact_digest_at_execution: plan.artifact_digest.clone(),
+                output_truncated: false,
             },
             CommandKind::Kani => ExecutionResult {
                 plan: plan.clone(),
@@ -71,6 +73,7 @@ impl VerifierRunner for KaniFailureStub {
                 smt_output: None,
                 lean_output: None,
                 artifact_digest_at_execution: plan.artifact_digest.clone(),
+                output_truncated: false,
             },
         }
     }

@@ -86,6 +86,7 @@ fn a_stored_status_that_the_transcript_does_not_reproduce_is_untrusted() {
         smt_output: Some(parse_smt_output("sat", "")),
         lean_output: None,
         artifact_digest_at_execution: None,
+        output_truncated: false,
     };
     assert!(!sat.is_trusted_success());
 
@@ -198,6 +199,7 @@ fn a_stored_lean_success_with_an_error_diagnostic_is_untrusted() {
             malformed_lines: Vec::new(),
         }),
         artifact_digest_at_execution: None,
+        output_truncated: false,
     };
     assert!(!result.is_trusted_success());
 }
@@ -218,9 +220,11 @@ fn sample_plan(kind: CommandKind) -> InvocationPlan {
 
 #[cfg(unix)]
 fn run_script(kind: CommandKind, script: &str) -> ExecutionResult {
+    let _data = sh::acquire();
     let tool = sh::sh_tool(script);
     let plan = sh::plan_on(kind, &tool);
     let result = LocalProcessRunner::new().run(&plan);
+    sh::cleanup();
     assert!(
         result.exit_code.is_some(),
         "fixture {} failed to spawn: stderr={}",
@@ -232,6 +236,7 @@ fn run_script(kind: CommandKind, script: &str) -> ExecutionResult {
 
 #[cfg(unix)]
 fn run_bound_script(kind: CommandKind, script: &str, obligation: &Obligation) -> ExecutionResult {
+    let _data = sh::acquire();
     let tool = sh::sh_tool(script);
     let (artifact, artifact_digest) = sh::data_file("(; bound artifact)\n");
     let artifact = artifact
@@ -244,6 +249,7 @@ fn run_bound_script(kind: CommandKind, script: &str, obligation: &Obligation) ->
     plan.artifact_digest = Some(artifact_digest);
     plan.args.push(artifact);
     let result = LocalProcessRunner::new().run(&plan);
+    sh::cleanup();
     assert!(
         result.exit_code.is_some(),
         "fixture {} failed to spawn: stderr={}",
@@ -272,12 +278,14 @@ fn stored_smt_result(
         smt_output,
         lean_output: None,
         artifact_digest_at_execution: None,
+        output_truncated: false,
     }
 }
 
 #[cfg(unix)]
 #[test]
 fn fixtures_are_written_once_and_spawn_through_a_stable_interpreter() {
+    let _data = sh::acquire();
     for _ in 0..40 {
         let tool = sh::sh_tool("printf 'unsat\\n'\nexit 0\n");
         let plan = sh::plan_on(CommandKind::Smt, &tool);
@@ -320,6 +328,7 @@ fn a_status_the_policy_rejects_is_untrusted_even_with_a_clean_transcript() {
         smt_output: Some(parse_smt_output("unsat", "")),
         lean_output: None,
         artifact_digest_at_execution: None,
+        output_truncated: false,
     };
     assert!(!smt.is_trusted_success());
 
@@ -333,6 +342,7 @@ fn a_status_the_policy_rejects_is_untrusted_even_with_a_clean_transcript() {
         smt_output: None,
         lean_output: Some(parse_lean_output("", "")),
         artifact_digest_at_execution: None,
+        output_truncated: false,
     };
     assert!(!lean.is_trusted_success());
 
@@ -346,6 +356,7 @@ fn a_status_the_policy_rejects_is_untrusted_even_with_a_clean_transcript() {
         smt_output: None,
         lean_output: None,
         artifact_digest_at_execution: None,
+        output_truncated: false,
     };
     assert!(!kani.is_trusted_success());
 }

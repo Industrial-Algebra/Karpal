@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use crate::{
-    InvocationPlan, KaniConfig, LeanConfig, LeanExport, LeanProject, ObligationBundle,
-    ObligationError, SmtConfig, export_kani_bundle, export_lean_bundle_structured,
-    export_smt_bundle, hash::sha256_hex, trust::obligation_digest,
+    InvocationError, InvocationPlan, KaniConfig, LeanConfig, LeanExport, LeanProject,
+    ObligationBundle, ObligationError, SmtConfig, export_kani_bundle,
+    export_lean_bundle_structured, export_smt_bundle, hash::sha256_hex, trust::obligation_digest,
 };
 
 #[cfg(not(feature = "std"))]
@@ -23,6 +23,10 @@ pub enum ArtifactError {
     /// The artifact root is not valid UTF-8; identity-bearing paths are never
     /// converted lossily, so two distinct roots cannot collide.
     NonUtf8Root,
+    /// An artifact subdirectory is not valid UTF-8.
+    NonUtf8Dir { field: &'static str },
+    /// An invocation plan could not represent a path.
+    Invocation(InvocationError),
     /// The obligation bundle failed validation before any artifact was written.
     Invalid(ObligationError),
     /// A Lean module name is not exactly one path component.
@@ -35,6 +39,10 @@ impl core::fmt::Display for ArtifactError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::NonUtf8Root => write!(f, "artifact root is not valid UTF-8"),
+            Self::NonUtf8Dir { field } => {
+                write!(f, "artifact {field} is not valid UTF-8")
+            }
+            Self::Invocation(error) => write!(f, "{error}"),
             Self::Invalid(error) => write!(f, "invalid obligation bundle: {error}"),
             Self::InvalidModuleName(name) => {
                 write!(
@@ -52,6 +60,12 @@ impl std::error::Error for ArtifactError {}
 impl From<std::io::Error> for ArtifactError {
     fn from(error: std::io::Error) -> Self {
         Self::Io(error.to_string())
+    }
+}
+
+impl From<InvocationError> for ArtifactError {
+    fn from(error: InvocationError) -> Self {
+        Self::Invocation(error)
     }
 }
 
@@ -171,6 +185,23 @@ impl ArtifactLayout {
             kani_dir: root.join("kani"),
             root,
         }
+    }
+
+    /// Validate that every layout directory is representable as UTF-8.
+    pub fn validate(&self) -> Result<(), ArtifactError> {
+        if self.root.to_str().is_none() {
+            return Err(ArtifactError::NonUtf8Root);
+        }
+        for (field, path) in [
+            ("smt_dir", &self.smt_dir),
+            ("lean_dir", &self.lean_dir),
+            ("kani_dir", &self.kani_dir),
+        ] {
+            if path.to_str().is_none() {
+                return Err(ArtifactError::NonUtf8Dir { field });
+            }
+        }
+        Ok(())
     }
 }
 
@@ -326,7 +357,7 @@ pub fn write_bundle_artifacts(
     lean: &LeanConfig,
 ) -> Result<ArtifactBatch, ArtifactError> {
     bundle.validate().map_err(ArtifactError::Invalid)?;
-    check_root_utf8(layout)?;
+    layout.validate()?;
     validate_lean_module_name(lean_module_name)?;
     fs::create_dir_all(&layout.smt_dir)?;
     fs::create_dir_all(&layout.lean_dir)?;
@@ -345,7 +376,7 @@ pub fn write_bundle_artifacts(
         let path = layout.smt_dir.join(format!("{id:04}-{sanitized}.smt2"));
         let artifact_digest = sha256_hex(script.as_bytes());
         fs::write(&path, &script)?;
-        let plan = InvocationPlan::smt(smt, &path)
+        let plan = InvocationPlan::smt(smt, &path)?
             .with_obligation_id(id)
             .with_artifact_digest(artifact_digest);
         let plan = match bundle.obligations().get(id) {
@@ -370,7 +401,7 @@ pub fn write_bundle_artifacts(
         let path = layout.kani_dir.join(format!("{id:04}-{sanitized}.rs"));
         let artifact_digest = sha256_hex(harness.source.as_bytes());
         fs::write(&path, &harness.source)?;
-        let plan = InvocationPlan::kani(&kani, &path, &harness.harness_name)
+        let plan = InvocationPlan::kani(&kani, &path, &harness.harness_name)?
             .with_obligation_id(id)
             .with_artifact_digest(artifact_digest);
         let plan = match bundle.obligations().get(id) {
@@ -398,7 +429,7 @@ pub fn write_bundle_artifacts(
         .map(obligation_digest)
         .collect::<Vec<_>>();
     plans.push(
-        InvocationPlan::lean(lean, &lean_path)
+        InvocationPlan::lean(lean, &lean_path)?
             .with_artifact_digest(sha256_hex(lean_export.source.as_bytes()))
             .with_theorem_digests(theorem_digests),
     );
@@ -457,7 +488,7 @@ pub fn dry_run_bundle_artifacts(
     lean: &LeanConfig,
 ) -> Result<ArtifactBatch, ArtifactError> {
     bundle.validate().map_err(ArtifactError::Invalid)?;
-    check_root_utf8(layout)?;
+    layout.validate()?;
     validate_lean_module_name(lean_module_name)?;
     let mut records = Vec::new();
     let mut plans = Vec::new();
@@ -471,7 +502,7 @@ pub fn dry_run_bundle_artifacts(
         let sanitized = sanitize_file_name(&name);
         let path = layout.smt_dir.join(format!("{id:04}-{sanitized}.smt2"));
         let artifact_digest = sha256_hex(script.as_bytes());
-        let plan = InvocationPlan::smt(smt, &path)
+        let plan = InvocationPlan::smt(smt, &path)?
             .with_obligation_id(id)
             .with_artifact_digest(artifact_digest);
         let plan = match bundle.obligations().get(id) {
@@ -495,7 +526,7 @@ pub fn dry_run_bundle_artifacts(
         let sanitized = sanitize_file_name(&harness.harness_name);
         let path = layout.kani_dir.join(format!("{id:04}-{sanitized}.rs"));
         let artifact_digest = sha256_hex(harness.source.as_bytes());
-        let plan = InvocationPlan::kani(&kani, &path, &harness.harness_name)
+        let plan = InvocationPlan::kani(&kani, &path, &harness.harness_name)?
             .with_obligation_id(id)
             .with_artifact_digest(artifact_digest);
         let plan = match bundle.obligations().get(id) {
@@ -522,7 +553,7 @@ pub fn dry_run_bundle_artifacts(
         .map(obligation_digest)
         .collect::<Vec<_>>();
     plans.push(
-        InvocationPlan::lean(lean, &lean_path)
+        InvocationPlan::lean(lean, &lean_path)?
             .with_artifact_digest(sha256_hex(lean_export.source.as_bytes()))
             .with_theorem_digests(theorem_digests),
     );
@@ -579,15 +610,6 @@ fn validate_lean_module_name(name: &str) -> Result<(), ArtifactError> {
         || name.contains(std::path::MAIN_SEPARATOR)
     {
         Err(ArtifactError::InvalidModuleName(name.to_string()))
-    } else {
-        Ok(())
-    }
-}
-
-#[cfg(feature = "std")]
-fn check_root_utf8(layout: &ArtifactLayout) -> Result<(), ArtifactError> {
-    if layout.root.to_str().is_none() {
-        Err(ArtifactError::NonUtf8Root)
     } else {
         Ok(())
     }

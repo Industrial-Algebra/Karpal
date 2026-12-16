@@ -15,7 +15,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
     sync::{
-        OnceLock,
+        Mutex, MutexGuard, OnceLock,
         atomic::{AtomicUsize, Ordering},
     },
     time::{SystemTime, UNIX_EPOCH},
@@ -35,6 +35,46 @@ fn fixture_root() -> &'static Path {
     })
 }
 
+fn ensure_fixture_root() -> &'static Path {
+    let root = fixture_root();
+    fs::create_dir_all(root).expect("sh fixture directory should be created");
+    root
+}
+
+/// Serialize fixture use in one test process and remove the per-process
+/// directory when the guard drops (including on panic).
+pub struct DataDir {
+    _guard: MutexGuard<'static, ()>,
+}
+
+impl Drop for DataDir {
+    fn drop(&mut self) {
+        cleanup();
+    }
+}
+
+/// Acquire the fixture lock; the returned guard removes the fixture directory
+/// on drop.
+pub fn acquire() -> DataDir {
+    static LOCK: Mutex<()> = Mutex::new(());
+    DataDir {
+        _guard: LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner()),
+    }
+}
+
+/// Remove the per-process fixture directory.
+pub fn cleanup() {
+    if let Some(dir) = fixture_root_once() {
+        let _ = fs::remove_dir_all(dir);
+    }
+}
+
+fn fixture_root_once() -> Option<&'static Path> {
+    static ROOT: OnceLock<Option<PathBuf>> = OnceLock::new();
+    ROOT.get_or_init(|| Some(fixture_root().to_path_buf()))
+        .as_deref()
+}
+
 /// Write `script` once to a unique executable file under the per-process temp
 /// root and return its path. The name embeds the pid, process-wide counter, and
 /// nanosecond timestamp. The written bytes are re-read and compared, so a torn
@@ -48,7 +88,7 @@ pub fn sh_tool(script: &str) -> PathBuf {
         .duration_since(UNIX_EPOCH)
         .expect("system clock should be after the epoch")
         .as_nanos();
-    let path = fixture_root().join(format!("tool_{}_{id}_{nanos}.sh", std::process::id()));
+    let path = ensure_fixture_root().join(format!("tool_{}_{id}_{nanos}.sh", std::process::id()));
     let content = format!("#!/bin/sh\n{script}");
     fs::write(&path, &content)
         .unwrap_or_else(|error| panic!("sh fixture write failed for {}: {error}", path.display()));
@@ -85,7 +125,7 @@ pub fn sh_tool(script: &str) -> PathBuf {
 pub fn data_file(content: &str) -> (PathBuf, String) {
     static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
     let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-    let path = fixture_root().join(format!("data_{id}.smt2"));
+    let path = ensure_fixture_root().join(format!("data_{id}.smt2"));
     fs::write(&path, content).expect("sh fixture data file should be written");
     (
         path.clone(),
