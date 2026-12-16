@@ -498,10 +498,7 @@ fn path_to_string(path: &Path) -> io::Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        AlgebraicSignature, ExecutionResult, ExecutionStatus, LeanDiagnostic, LeanOutput, Origin,
-        SmtOutput, Sort,
-    };
+    use crate::{AlgebraicSignature, ExecutionResult, ExecutionStatus, Origin, SmtOutput, Sort};
     #[cfg(feature = "amari")]
     use crate::{StatisticalBound, verify_rare_event};
 
@@ -521,17 +518,22 @@ mod tests {
 
     impl VerifierRunner for SuccessRunner {
         fn run(&self, plan: &crate::InvocationPlan) -> ExecutionResult {
+            let lean_stdout =
+                r#"{"severity":"warning","message":"unsolved goals in theorem associativity"}"#;
+            let stdout = match plan.kind {
+                crate::CommandKind::Smt => "unsat".into(),
+                crate::CommandKind::Kani => "VERIFICATION:- SUCCESSFUL".into(),
+                crate::CommandKind::Lean => lean_stdout.into(),
+            };
             ExecutionResult {
                 plan: plan.clone(),
                 status: match plan.kind {
                     crate::CommandKind::Smt => ExecutionStatus::Unsat,
                     crate::CommandKind::Lean | crate::CommandKind::Kani => ExecutionStatus::Success,
                 },
-                stdout: match plan.kind {
-                    crate::CommandKind::Smt => "unsat".into(),
-                    crate::CommandKind::Kani => "VERIFICATION:- SUCCESSFUL".into(),
-                    crate::CommandKind::Lean => String::new(),
-                },
+                lean_output: (plan.kind == crate::CommandKind::Lean)
+                    .then(|| crate::parse_lean_output(lean_stdout, "")),
+                stdout,
                 stderr: String::new(),
                 exit_code: Some(0),
                 backend_version: Some("tool 1.0".into()),
@@ -542,19 +544,6 @@ mod tests {
                     model: None,
                     reason_unknown: None,
                     non_response_lines: Vec::new(),
-                }),
-                lean_output: (plan.kind == crate::CommandKind::Lean).then(|| LeanOutput {
-                    diagnostics: vec![LeanDiagnostic {
-                        file: Some("lean/KarpalVerify.lean".into()),
-                        line: Some(4),
-                        column: Some(2),
-                        severity: "warning".into(),
-                        message: "declaration uses sorry: associativity".into(),
-                        theorem_hits: vec!["associativity".into()],
-                    }],
-                    theorem_hits: vec!["associativity".into()],
-                    sorry_count: 0,
-                    malformed_lines: Vec::new(),
                 }),
                 artifact_digest_at_execution: plan
                     .binding

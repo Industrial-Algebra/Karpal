@@ -3,7 +3,8 @@
 
 use crate::{
     Certificate, CommandKind, InvocationPlan, LeanCertificate, LeanTheorem, Obligation,
-    SmtCertificate, TrustError, VerificationBackend, json::decode_json_string_value,
+    SmtCertificate, TrustError, VerificationBackend,
+    json::{decode_quoted_string, decode_top_level_string_field},
 };
 
 #[cfg(feature = "std")]
@@ -30,6 +31,9 @@ use std::{string::String, vec::Vec};
 
 /// Maximum bytes retained for each output stream by the local runner.
 pub const OUTPUT_CAP: usize = 4 * 1024 * 1024;
+
+/// The reason values an SMT `(:reason-unknown …)` response may carry.
+pub const SMT_REASON_UNKNOWN_VALUES: [&str; 4] = ["incomplete", "memout", "timeout", "unknown"];
 
 /// Outcome of an external verification run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -103,6 +107,10 @@ pub struct LeanDiagnostic {
 }
 
 /// Parsed Lean output details.
+///
+/// A line whose first non-whitespace character is `{` must be one complete
+/// top-level JSON diagnostic record; any other such line is recorded in
+/// `malformed_lines` and counts as an error (so the run is untrusted).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LeanOutput {
     pub diagnostics: Vec<LeanDiagnostic>,
@@ -165,11 +173,31 @@ impl ExecutionResult {
     }
 
     pub fn is_trusted_success(&self) -> bool {
+        if self.output_truncated {
+            return false;
+        }
         if self.exit_code != Some(0) {
             return false;
         }
         if classify_status(self.plan.kind, true, &self.stdout, &self.stderr) != self.status {
             return false;
+        }
+        match self.plan.kind {
+            CommandKind::Smt => {
+                if let Some(cache) = &self.smt_output
+                    && *cache != parse_smt_output(&self.stdout, &self.stderr)
+                {
+                    return false;
+                }
+            }
+            CommandKind::Lean => {
+                if let Some(cache) = &self.lean_output
+                    && *cache != parse_lean_output(&self.stdout, &self.stderr)
+                {
+                    return false;
+                }
+            }
+            CommandKind::Kani => {}
         }
         let policy = self.verification_policy();
         if !policy.accepts(self.status) {
@@ -181,12 +209,7 @@ impl ExecutionResult {
                 if !output.error_lines.is_empty() || output.statuses.len() != 1 {
                     return false;
                 }
-                match output.verdict() {
-                    SmtVerdict::Sat => policy.success_status == ExecutionStatus::Sat,
-                    SmtVerdict::Unsat => policy.success_status == ExecutionStatus::Unsat,
-                    SmtVerdict::Unknown => policy.success_status == ExecutionStatus::Unknown,
-                    SmtVerdict::Untrusted(_) => false,
-                }
+                !matches!(output.verdict(), SmtVerdict::Untrusted(_))
             }
             CommandKind::Lean => {
                 let output = parse_lean_output(&self.stdout, &self.stderr);
@@ -197,6 +220,18 @@ impl ExecutionResult {
                 success && !failed
             }
         }
+    }
+
+    /// Recompute the SMT parse from this result's transcript (`None` for other
+    /// kinds); report diagnostics never read a stored cache.
+    pub fn parsed_smt_output(&self) -> Option<SmtOutput> {
+        (self.plan.kind == CommandKind::Smt).then(|| parse_smt_output(&self.stdout, &self.stderr))
+    }
+
+    /// Recompute the Lean parse from this result's transcript (`None` for other
+    /// kinds); report diagnostics never read a stored cache.
+    pub fn parsed_lean_output(&self) -> Option<LeanOutput> {
+        (self.plan.kind == CommandKind::Lean).then(|| parse_lean_output(&self.stdout, &self.stderr))
     }
 
     pub fn belongs_to(&self, plan: &InvocationPlan) -> bool {
@@ -938,9 +973,11 @@ fn kani_has_completion_record(stdout: &str, stderr: &str) -> bool {
 ///
 /// Stdout must be exactly one supported response: one status keyword (or a
 /// whitespace-separated list of status keywords, recorded token by token),
-/// optionally followed by one balanced `(:reason-unknown …)` or — only after a
-/// `sat` status — one balanced `(model …)` block. Anything else is recorded in
-/// `non_response_lines` and makes the transcript untrusted.
+/// optionally followed by one balanced `(:reason-unknown <value>)` block —
+/// whose value must be exactly one allowed symbol or one JSON-style quoted
+/// allowed symbol — or, only after a `sat` status, one balanced `(model …)`
+/// block. Anything else is recorded in `non_response_lines` and makes the
+/// transcript untrusted.
 pub fn parse_smt_output(stdout: &str, stderr: &str) -> SmtOutput {
     let mut status = None;
     let mut statuses = Vec::new();
@@ -995,22 +1032,23 @@ pub fn parse_smt_output(stdout: &str, stderr: &str) -> SmtOutput {
                 } else {
                     !statuses.is_empty()
                 };
-            if allowed {
-                seen_block = true;
-                if model_start {
+            if model_start {
+                if allowed {
+                    seen_block = true;
                     model_lines.extend(block);
                 } else {
-                    let joined = block.join("\n");
-                    let inner = joined
-                        .trim_start()
-                        .strip_prefix("(:reason-unknown")
-                        .unwrap_or("")
-                        .trim();
-                    let inner = inner.strip_suffix(')').unwrap_or(inner).trim();
-                    reason_unknown = Some(inner.trim_matches('"').to_string());
+                    non_response_lines.extend(block);
                 }
             } else {
-                non_response_lines.extend(block);
+                let joined = block.join("\n");
+                let value = smt_reason_value(&joined);
+                if allowed && let Some(value) = value {
+                    seen_block = true;
+                    reason_unknown = Some(value);
+                } else {
+                    non_response_lines.extend(block);
+                    reason_unknown = None;
+                }
             }
             continue;
         }
@@ -1045,6 +1083,31 @@ pub fn parse_smt_output(stdout: &str, stderr: &str) -> SmtOutput {
         reason_unknown,
         non_response_lines,
     }
+}
+
+fn smt_reason_value(joined: &str) -> Option<String> {
+    let trimmed = joined.trim_start();
+    let rest = trimmed.strip_prefix("(:reason-unknown")?;
+    let inner = rest.trim_end().strip_suffix(')')?.trim();
+    if inner.is_empty()
+        || inner.contains('\n')
+        || inner.contains('\r')
+        || inner.contains('(')
+        || inner.contains(')')
+    {
+        return None;
+    }
+    let value = if inner.starts_with('"') {
+        decode_quoted_string(inner)?
+    } else {
+        if inner.split_whitespace().count() != 1 || inner.chars().any(char::is_whitespace) {
+            return None;
+        }
+        inner.to_string()
+    };
+    SMT_REASON_UNKNOWN_VALUES
+        .contains(&value.as_str())
+        .then_some(value)
 }
 
 fn starts_with_token(line: &str, prefix: &str) -> bool {
@@ -1153,12 +1216,20 @@ pub fn parse_smt_status(stdout: &str) -> Option<ExecutionStatus> {
 }
 
 impl LeanOutput {
+    /// Number of error diagnostics plus malformed JSON records; a malformed
+    /// `{`-line counts as an error.
     pub fn error_count(&self) -> usize {
         self.diagnostics
             .iter()
             .filter(|diagnostic| diagnostic.severity == "error")
             .count()
             + self.malformed_lines.len()
+    }
+
+    /// Number of lines that started with `{` but were not one complete
+    /// top-level diagnostic record.
+    pub fn malformed_count(&self) -> usize {
+        self.malformed_lines.len()
     }
 
     pub fn theorem_diagnostics<'a>(&'a self, theorem: &LeanTheorem) -> Vec<&'a LeanDiagnostic> {
@@ -1195,7 +1266,11 @@ fn diagnostic_matches_theorem(diagnostic: &LeanDiagnostic, theorem: &LeanTheorem
 /// Parse Lean stdout/stderr into structured diagnostics and theorem references.
 /// Transcript-wide rules are applied to every line of both streams: any line
 /// containing `sorry` is an admission, and any line with an error marker counts
-/// as an error even when it does not parse into a diagnostic.
+/// as an error even when it does not parse into a diagnostic. A line whose
+/// first non-whitespace character is `{` must decode as one complete top-level
+/// JSON diagnostic record (`severity` one of `info | warning | error`, both it
+/// and `message` top-level strings); otherwise it is malformed and counts as an
+/// error.
 pub fn parse_lean_output(stdout: &str, stderr: &str) -> LeanOutput {
     let mut diagnostics = Vec::new();
     let mut theorem_hits = Vec::new();
@@ -1208,9 +1283,17 @@ pub fn parse_lean_output(stdout: &str, stderr: &str) -> LeanOutput {
             continue;
         }
         if trimmed.starts_with('{') {
-            let severity = decode_json_string_value(trimmed, "severity");
-            let message = decode_json_string_value(trimmed, "message");
-            let (Some(severity), Some(message)) = (severity, message) else {
+            let severity = decode_top_level_string_field(trimmed, "severity");
+            let message = decode_top_level_string_field(trimmed, "message");
+            let parsed = match (severity, message) {
+                (Ok(Some(severity)), Ok(Some(message)))
+                    if matches!(severity.as_str(), "info" | "warning" | "error") =>
+                {
+                    Some((severity, message))
+                }
+                _ => None,
+            };
+            let Some((severity, message)) = parsed else {
                 malformed_lines.push(trimmed.to_string());
                 continue;
             };

@@ -914,7 +914,7 @@ pub fn execute_report(
         });
         let lean_diagnostics = lean_result
             .as_ref()
-            .and_then(|result| result.lean_output.as_ref())
+            .and_then(|result| result.parsed_lean_output())
             .and_then(|output| {
                 lean_theorem.map(|theorem| {
                     output
@@ -989,7 +989,7 @@ pub fn execute_report(
             .unwrap_or_default();
         let diagnostics = lean_result
             .as_ref()
-            .and_then(|result| result.lean_output.as_ref())
+            .and_then(|result| result.parsed_lean_output())
             .map(|output| {
                 output
                     .diagnostics
@@ -1002,7 +1002,7 @@ pub fn execute_report(
             artifacts.lean_export.as_ref(),
             lean_result
                 .as_ref()
-                .and_then(|result| result.lean_output.as_ref()),
+                .and_then(|result| result.parsed_lean_output()),
         ) {
             (Some(export), Some(output)) => export
                 .theorems
@@ -1112,6 +1112,13 @@ mod tests {
         struct SuccessRunner;
         impl VerifierRunner for SuccessRunner {
             fn run(&self, plan: &crate::InvocationPlan) -> ExecutionResult {
+                let lean_stdout =
+                    r#"{"severity":"warning","message":"unsolved goals in theorem associativity"}"#;
+                let stdout = match plan.kind {
+                    crate::CommandKind::Smt => "unsat".into(),
+                    crate::CommandKind::Kani => "VERIFICATION:- SUCCESSFUL".into(),
+                    crate::CommandKind::Lean => lean_stdout.into(),
+                };
                 ExecutionResult {
                     plan: plan.clone(),
                     status: match plan.kind {
@@ -1120,11 +1127,9 @@ mod tests {
                             ExecutionStatus::Success
                         }
                     },
-                    stdout: match plan.kind {
-                        crate::CommandKind::Smt => "unsat".into(),
-                        crate::CommandKind::Kani => "VERIFICATION:- SUCCESSFUL".into(),
-                        crate::CommandKind::Lean => String::new(),
-                    },
+                    lean_output: (plan.kind == crate::CommandKind::Lean)
+                        .then(|| crate::parse_lean_output(lean_stdout, "")),
+                    stdout,
                     stderr: String::new(),
                     exit_code: Some(0),
                     backend_version: Some("tool 1.0".into()),
@@ -1135,21 +1140,6 @@ mod tests {
                         model: None,
                         reason_unknown: None,
                         non_response_lines: Vec::new(),
-                    }),
-                    lean_output: (plan.kind == crate::CommandKind::Lean).then(|| {
-                        crate::LeanOutput {
-                            diagnostics: vec![crate::LeanDiagnostic {
-                                file: Some("lean/KarpalVerify.lean".into()),
-                                line: Some(7),
-                                column: Some(2),
-                                severity: "warning".into(),
-                                message: "unsolved goals in theorem associativity".into(),
-                                theorem_hits: vec!["associativity".into()],
-                            }],
-                            theorem_hits: vec!["associativity".into()],
-                            sorry_count: 0,
-                            malformed_lines: Vec::new(),
-                        }
                     }),
                     artifact_digest_at_execution: plan
                         .binding
@@ -1267,6 +1257,11 @@ mod tests {
         struct TheoremNameRunner;
         impl VerifierRunner for TheoremNameRunner {
             fn run(&self, plan: &crate::InvocationPlan) -> ExecutionResult {
+                let lean_stdout = r#"{"severity":"error","message":"unsolved goals in theorem left_distributivity"}"#;
+                let stdout = match plan.kind {
+                    crate::CommandKind::Lean => lean_stdout.into(),
+                    _ => String::new(),
+                };
                 ExecutionResult {
                     plan: plan.clone(),
                     status: match plan.kind {
@@ -1274,7 +1269,9 @@ mod tests {
                         crate::CommandKind::Lean => ExecutionStatus::Failure,
                         crate::CommandKind::Kani => ExecutionStatus::Success,
                     },
-                    stdout: String::new(),
+                    lean_output: (plan.kind == crate::CommandKind::Lean)
+                        .then(|| crate::parse_lean_output(lean_stdout, "")),
+                    stdout,
                     stderr: String::new(),
                     exit_code: Some(1),
                     backend_version: Some("tool 1.0".into()),
@@ -1285,21 +1282,6 @@ mod tests {
                         model: None,
                         reason_unknown: None,
                         non_response_lines: Vec::new(),
-                    }),
-                    lean_output: (plan.kind == crate::CommandKind::Lean).then(|| {
-                        crate::LeanOutput {
-                            diagnostics: vec![crate::LeanDiagnostic {
-                                file: Some("lean/KarpalVerify.lean".into()),
-                                line: Some(9),
-                                column: Some(2),
-                                severity: "error".into(),
-                                message: "unsolved goals in theorem left_distributivity".into(),
-                                theorem_hits: vec!["left_distributivity".into()],
-                            }],
-                            theorem_hits: vec!["left_distributivity".into()],
-                            sorry_count: 0,
-                            malformed_lines: Vec::new(),
-                        }
                     }),
                     artifact_digest_at_execution: plan
                         .binding
@@ -1360,6 +1342,14 @@ mod tests {
         }
         impl VerifierRunner for LocationRunner {
             fn run(&self, plan: &crate::InvocationPlan) -> ExecutionResult {
+                let lean_stdout = format!(
+                    "lean/KarpalVerify.lean:{}:2: error: type mismatch",
+                    self.failure_line
+                );
+                let stdout = match plan.kind {
+                    crate::CommandKind::Lean => lean_stdout.clone(),
+                    _ => String::new(),
+                };
                 ExecutionResult {
                     plan: plan.clone(),
                     status: match plan.kind {
@@ -1367,7 +1357,9 @@ mod tests {
                         crate::CommandKind::Lean => ExecutionStatus::Failure,
                         crate::CommandKind::Kani => ExecutionStatus::Success,
                     },
-                    stdout: String::new(),
+                    lean_output: (plan.kind == crate::CommandKind::Lean)
+                        .then(|| crate::parse_lean_output(&lean_stdout, "")),
+                    stdout,
                     stderr: String::new(),
                     exit_code: Some(1),
                     backend_version: Some("tool 1.0".into()),
@@ -1378,21 +1370,6 @@ mod tests {
                         model: None,
                         reason_unknown: None,
                         non_response_lines: Vec::new(),
-                    }),
-                    lean_output: (plan.kind == crate::CommandKind::Lean).then(|| {
-                        crate::LeanOutput {
-                            diagnostics: vec![crate::LeanDiagnostic {
-                                file: Some("lean/KarpalVerify.lean".into()),
-                                line: Some(self.failure_line),
-                                column: Some(2),
-                                severity: "error".into(),
-                                message: "type mismatch".into(),
-                                theorem_hits: Vec::new(),
-                            }],
-                            theorem_hits: Vec::new(),
-                            sorry_count: 0,
-                            malformed_lines: Vec::new(),
-                        }
                     }),
                     artifact_digest_at_execution: plan
                         .binding

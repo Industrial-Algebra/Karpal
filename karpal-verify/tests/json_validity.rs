@@ -8,10 +8,10 @@ use std::fs;
 use karpal_proof::Property;
 use karpal_verify::{
     ArtifactLayout, CommandKind, ExecutionResult, ExecutionStatus, InvocationPlan, LeanConfig,
-    LeanDiagnostic, LeanManifest, LeanManifestPrelude, LeanManifestProject, LeanManifestTheorem,
-    LeanOutput, Obligation, ObligationBundle, ObligationReport, Origin, SmtConfig, SmtOutput, Sort,
-    Term, VerificationReport, VerificationSession, VerificationTier, VerifierRunner,
-    dry_run_bundle_artifacts, json,
+    LeanManifest, LeanManifestPrelude, LeanManifestProject, LeanManifestTheorem, Obligation,
+    ObligationBundle, ObligationReport, Origin, SmtConfig, SmtOutput, Sort, Term,
+    VerificationReport, VerificationSession, VerificationTier, VerifierRunner,
+    dry_run_bundle_artifacts, json, parse_lean_output,
 };
 
 struct TrickyProperty;
@@ -49,33 +49,28 @@ impl VerifierRunner for DiagnosticRunner {
                     .and_then(|binding| binding.input_digests().first().cloned()),
                 output_truncated: false,
             },
-            CommandKind::Lean => ExecutionResult {
-                plan: plan.clone(),
-                status: ExecutionStatus::Success,
-                stdout: String::new(),
-                stderr: String::new(),
-                exit_code: Some(0),
-                backend_version: None,
-                smt_output: None,
-                lean_output: Some(LeanOutput {
-                    diagnostics: vec![LeanDiagnostic {
-                        file: None,
-                        line: None,
-                        column: None,
-                        severity: "info".into(),
-                        message: self.message.clone(),
-                        theorem_hits: Vec::new(),
-                    }],
-                    theorem_hits: Vec::new(),
-                    sorry_count: 0,
-                    malformed_lines: Vec::new(),
-                }),
-                artifact_digest_at_execution: plan
-                    .binding
-                    .as_ref()
-                    .and_then(|binding| binding.input_digests().first().cloned()),
-                output_truncated: false,
-            },
+            CommandKind::Lean => {
+                let stdout = format!(
+                    "{{\"severity\":\"info\",\"message\":{}}}",
+                    json::string(&self.message)
+                );
+                let lean_output = parse_lean_output(&stdout, "");
+                ExecutionResult {
+                    plan: plan.clone(),
+                    status: ExecutionStatus::Success,
+                    stdout,
+                    stderr: String::new(),
+                    exit_code: Some(0),
+                    backend_version: None,
+                    smt_output: None,
+                    lean_output: Some(lean_output),
+                    artifact_digest_at_execution: plan
+                        .binding
+                        .as_ref()
+                        .and_then(|binding| binding.input_digests().first().cloned()),
+                    output_truncated: false,
+                }
+            }
             CommandKind::Kani => ExecutionResult {
                 plan: plan.clone(),
                 status: ExecutionStatus::Success,
