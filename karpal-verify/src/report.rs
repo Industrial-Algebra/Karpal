@@ -23,6 +23,198 @@ pub struct BackendFailure {
     pub backend: &'static str,
     pub obligation_id: Option<usize>,
     pub name: String,
+    pub reason: String,
+}
+
+/// Why an execution result does or does not count for the row it was found in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SlotCheck {
+    /// No plan of this kind for this row: unrun.
+    Absent,
+    /// Executed by a dry runner: unrun.
+    DryRun,
+    /// Kind, position, statement or artifact mismatch: a failure of this row.
+    WrongSlot(String),
+    /// A plan without an export-derived binding: a failure of this row.
+    Unbound,
+    /// Status Failure after the subject checks: a failure.
+    Failed,
+    /// Ran with the right subject, transcript not trusted: a failure.
+    Untrusted,
+    /// The only evidence that counts.
+    Certified(Certificate),
+}
+
+fn failure_reason(check: &SlotCheck) -> Option<String> {
+    match check {
+        SlotCheck::WrongSlot(reason) => Some(reason.clone()),
+        SlotCheck::Unbound => Some("unbound".into()),
+        SlotCheck::Failed => Some("failed".into()),
+        SlotCheck::Untrusted => Some("untrusted".into()),
+        SlotCheck::Absent | SlotCheck::DryRun | SlotCheck::Certified(_) => None,
+    }
+}
+
+fn is_failed_check(check: &SlotCheck) -> bool {
+    matches!(
+        check,
+        SlotCheck::WrongSlot(_) | SlotCheck::Unbound | SlotCheck::Failed | SlotCheck::Untrusted
+    )
+}
+
+/// Decide whether an execution result counts for the given row slot, in order:
+/// absent, dry run, kind, binding, position, statement, artifact, status,
+/// transcript trust.
+pub fn check_slot(
+    result: Option<&ExecutionResult>,
+    kind: crate::CommandKind,
+    position: Option<usize>,
+    obligation: &Obligation,
+) -> SlotCheck {
+    let Some(result) = result else {
+        return SlotCheck::Absent;
+    };
+    if result.status == ExecutionStatus::DryRun {
+        return SlotCheck::DryRun;
+    }
+    if result.plan.kind != kind {
+        return SlotCheck::WrongSlot("kind".into());
+    }
+    let Some(binding) = &result.plan.binding else {
+        return SlotCheck::Unbound;
+    };
+    match kind {
+        crate::CommandKind::Smt | crate::CommandKind::Kani => {
+            if binding.position() != position {
+                return SlotCheck::WrongSlot("position".into());
+            }
+        }
+        crate::CommandKind::Lean => {
+            if binding.position().is_some() {
+                return SlotCheck::WrongSlot("position".into());
+            }
+        }
+    }
+    let row = position.or_else(|| binding.position()).unwrap_or(0);
+    match result.certificate_for(row, obligation) {
+        Err(crate::TrustError::Mismatch { .. }) => SlotCheck::WrongSlot("statement".into()),
+        Err(crate::TrustError::ArtifactMismatch { .. }) => SlotCheck::WrongSlot("artifact".into()),
+        Err(crate::TrustError::Invalid(error)) => SlotCheck::WrongSlot(format!("invalid: {error}")),
+        Err(crate::TrustError::Unbound) => SlotCheck::Unbound,
+        Ok(certificate) => {
+            if result.status == ExecutionStatus::Failure {
+                return SlotCheck::Failed;
+            }
+            if !result.is_trusted_success() {
+                return SlotCheck::Untrusted;
+            }
+            match certificate {
+                Some(certificate) => SlotCheck::Certified(certificate),
+                None => SlotCheck::Untrusted,
+            }
+        }
+    }
+}
+
+fn module_name_for_result(result: &ExecutionResult, fallback: &str) -> String {
+    result
+        .plan
+        .input_files
+        .first()
+        .and_then(|path| std::path::Path::new(path).file_stem())
+        .and_then(|stem| stem.to_str())
+        .map(String::from)
+        .unwrap_or_else(|| fallback.to_string())
+}
+
+fn module_certificate(
+    result: &ExecutionResult,
+    module_name: &str,
+    artifact_path: Option<String>,
+    theorem_count: usize,
+) -> Certificate {
+    let mut cert = Certificate::new(
+        <crate::LeanCertificate as crate::VerificationBackend>::NAME,
+        format!("Lean module {module_name}"),
+        crate::LeanCertificate::module_ref(module_name),
+    )
+    .with_notes(format!(
+        "verified module containing {theorem_count} theorem(s)"
+    ));
+    if let Some(version) = &result.backend_version {
+        cert = cert.with_backend_version(version.clone());
+    }
+    if let Some(path) = artifact_path.or_else(|| result.plan.input_files.first().cloned()) {
+        cert = cert.with_artifact_path(path);
+    }
+    cert
+}
+
+fn module_check_inner(
+    result: Option<&ExecutionResult>,
+    expected_digests: Result<Vec<String>, crate::ObligationError>,
+    module_name: &str,
+    artifact_path: Option<String>,
+) -> SlotCheck {
+    let Some(result) = result else {
+        return SlotCheck::Absent;
+    };
+    if result.status == ExecutionStatus::DryRun {
+        return SlotCheck::DryRun;
+    }
+    if result.plan.kind != crate::CommandKind::Lean {
+        return SlotCheck::WrongSlot("position".into());
+    }
+    let Some(binding) = &result.plan.binding else {
+        return SlotCheck::Unbound;
+    };
+    if binding.position().is_some() {
+        return SlotCheck::WrongSlot("position".into());
+    }
+    let expected = match expected_digests {
+        Ok(expected) => expected,
+        Err(error) => return SlotCheck::WrongSlot(format!("invalid: {error}")),
+    };
+    if binding.statement_digests() != expected.as_slice() {
+        return SlotCheck::WrongSlot("statement".into());
+    }
+    let Some(expected_artifact) = binding.input_digests().first() else {
+        return SlotCheck::WrongSlot("artifact".into());
+    };
+    if result.artifact_digest_at_execution.as_deref() != Some(expected_artifact.as_str()) {
+        return SlotCheck::WrongSlot("artifact".into());
+    }
+    if result.status == ExecutionStatus::Failure {
+        return SlotCheck::Failed;
+    }
+    if !result.is_trusted_success() {
+        return SlotCheck::Untrusted;
+    }
+    let name = if module_name.is_empty() {
+        module_name_for_result(result, module_name)
+    } else {
+        module_name.to_string()
+    };
+    SlotCheck::Certified(module_certificate(
+        result,
+        &name,
+        artifact_path,
+        expected.len(),
+    ))
+}
+
+/// Check the Lean module slot against the bundle's entire ordered theorem
+/// digest list, its binding and the observed artifact digest.
+pub fn module_check(result: Option<&ExecutionResult>, bundle: &ObligationBundle) -> SlotCheck {
+    let expected = bundle
+        .obligations()
+        .iter()
+        .map(Obligation::digest)
+        .collect::<Result<Vec<_>, _>>();
+    let module_name = result
+        .map(|result| module_name_for_result(result, &bundle.name))
+        .unwrap_or_else(|| bundle.name.clone());
+    module_check_inner(result, expected, &module_name, None)
 }
 
 /// Per-obligation verification report.
@@ -54,31 +246,40 @@ impl ObligationReport {
             .is_none_or(|result| result.status == ExecutionStatus::DryRun)
     }
 
-    /// A trusted success only: the process exited 0, the status is the one the
-    /// policy accepts, the transcript is unambiguous, and the result sits in
-    /// the SMT slot at this row's position with a matching statement/artifact.
-    /// A status field alone never promotes an obligation (nor the aggregate,
-    /// nor an evidence tier).
+    pub fn smt_check(&self) -> SlotCheck {
+        check_slot(
+            self.result.as_ref(),
+            crate::CommandKind::Smt,
+            Some(self.obligation_id),
+            &self.obligation,
+        )
+    }
+
+    pub fn kani_check(&self) -> SlotCheck {
+        check_slot(
+            self.kani_result.as_ref(),
+            crate::CommandKind::Kani,
+            Some(self.obligation_id),
+            &self.obligation,
+        )
+    }
+
+    pub fn lean_check(&self) -> SlotCheck {
+        match &self.lean_certificate {
+            Some(certificate) => match self.obligation.digest() {
+                Ok(digest) if certificate.obligation_digest.as_deref() == Some(digest.as_str()) => {
+                    SlotCheck::Certified(certificate.clone())
+                }
+                Ok(_) => SlotCheck::WrongSlot("statement".into()),
+                Err(error) => SlotCheck::WrongSlot(format!("invalid: {error}")),
+            },
+            None => SlotCheck::Absent,
+        }
+    }
+
+    /// A trusted success only: a certified SMT slot for this row.
     pub fn succeeded(&self) -> bool {
-        self.result.as_ref().is_some_and(|result| {
-            if result.plan.kind != crate::CommandKind::Smt {
-                return false;
-            }
-            if let Some(id) = result.plan.obligation_id
-                && id != self.obligation_id
-            {
-                return false;
-            }
-            if !result.is_trusted_success() {
-                return false;
-            }
-            if result.plan.binding.is_some() {
-                return result
-                    .certificate_for(self.obligation_id, &self.obligation)
-                    .is_ok();
-            }
-            false
-        })
+        matches!(self.smt_check(), SlotCheck::Certified(_))
     }
 
     pub fn to_json(&self) -> String {
@@ -94,8 +295,8 @@ impl ObligationReport {
                 .as_ref()
                 .map(|path| format!("\"{}\"", crate::json::escape_string(path)))
                 .unwrap_or_else(|| "null".into()),
-            render_backend_json(self.result.as_ref()),
-            render_backend_json(self.kani_result.as_ref())
+            render_backend_json(self.result.as_ref(), &self.smt_check()),
+            render_backend_json(self.kani_result.as_ref(), &self.kani_check())
         )
     }
 
@@ -115,12 +316,12 @@ impl ObligationReport {
         let _ = writeln!(
             out,
             "- SMT: {}",
-            render_backend_markdown(self.result.as_ref())
+            render_backend_markdown(self.result.as_ref(), &self.smt_check())
         );
         let _ = writeln!(
             out,
             "- Kani: {}",
-            render_backend_markdown(self.kani_result.as_ref())
+            render_backend_markdown(self.kani_result.as_ref(), &self.kani_check())
         );
         out
     }
@@ -150,7 +351,7 @@ fn backend_status_name(status: ExecutionStatus) -> String {
     format!("{status:?}").to_ascii_lowercase()
 }
 
-fn render_backend_json(result: Option<&ExecutionResult>) -> String {
+fn render_backend_json(result: Option<&ExecutionResult>, check: &SlotCheck) -> String {
     match result {
         None => "{\"status\":\"unrun\"}".into(),
         Some(result) => {
@@ -164,18 +365,22 @@ fn render_backend_json(result: Option<&ExecutionResult>) -> String {
                 .first()
                 .map(|path| format!("\"{}\"", crate::json::escape_string(path)))
                 .unwrap_or_else(|| "null".into());
+            let reason = failure_reason(check)
+                .map(|reason| format!(",\"reason\":\"{}\"", crate::json::escape_string(&reason)))
+                .unwrap_or_default();
             format!(
-                "{{\"status\":\"{}\",\"trusted\":{},\"exit_code\":{},\"artifact\":{}}}",
+                "{{\"status\":\"{}\",\"trusted\":{},\"exit_code\":{},\"artifact\":{}{}}}",
                 backend_status_name(result.status),
-                result.is_trusted_success(),
+                matches!(check, SlotCheck::Certified(_)),
                 exit_code,
-                artifact
+                artifact,
+                reason
             )
         }
     }
 }
 
-fn render_backend_markdown(result: Option<&ExecutionResult>) -> String {
+fn render_backend_markdown(result: Option<&ExecutionResult>, check: &SlotCheck) -> String {
     match result {
         None => "unrun".into(),
         Some(result) => {
@@ -189,12 +394,16 @@ fn render_backend_markdown(result: Option<&ExecutionResult>) -> String {
                 .first()
                 .map(String::as_str)
                 .unwrap_or("-");
+            let reason = failure_reason(check)
+                .map(|reason| format!(", reason={reason}"))
+                .unwrap_or_default();
             format!(
-                "{} (trusted={}, exit={}, artifact={})",
+                "{} (trusted={}, exit={}, artifact={}{})",
                 backend_status_name(result.status),
-                result.is_trusted_success(),
+                matches!(check, SlotCheck::Certified(_)),
                 exit_code,
-                artifact
+                artifact,
+                reason
             )
         }
     }
@@ -212,6 +421,18 @@ pub struct VerificationReport {
 impl VerificationReport {
     pub fn obligation_count(&self) -> usize {
         self.obligations.len()
+    }
+
+    fn lean_check_for(&self, obligation: &ObligationReport) -> SlotCheck {
+        match &self.lean_module {
+            Some(module) => check_slot(
+                module.result.as_ref(),
+                crate::CommandKind::Lean,
+                Some(obligation.obligation_id),
+                &obligation.obligation,
+            ),
+            None => obligation.lean_check(),
+        }
     }
 
     pub fn success_count(&self) -> usize {
@@ -236,45 +457,54 @@ impl VerificationReport {
     pub fn failure_count(&self) -> usize {
         self.obligations
             .iter()
-            .filter(|report| !report.unrun() && !report.succeeded())
+            .filter(|report| {
+                is_failed_check(&report.smt_check())
+                    || is_failed_check(&report.kani_check())
+                    || (!report.unrun() && !report.succeeded())
+            })
             .count()
     }
 
     /// Every executed backend that did not finish as a trusted success, in
-    /// report order (SMT then Kani per obligation, then the Lean module).
+    /// report order (SMT, Kani then Lean per obligation, then the Lean module).
     pub fn failed_backend_details(&self) -> Vec<BackendFailure> {
         let mut failed = Vec::new();
         for obligation in &self.obligations {
-            if let Some(result) = &obligation.result
-                && result.status != ExecutionStatus::DryRun
-                && !result.is_trusted_success()
-            {
+            let smt_check = obligation.smt_check();
+            let smt_reason = failure_reason(&smt_check);
+            if let Some(reason) = &smt_reason {
                 failed.push(BackendFailure {
                     backend: "smt",
                     obligation_id: Some(obligation.obligation_id),
                     name: obligation.obligation_name.clone(),
+                    reason: reason.clone(),
                 });
             }
-            if let Some(result) = &obligation.kani_result
-                && result.status != ExecutionStatus::DryRun
-                && !result.is_trusted_success()
-            {
-                failed.push(BackendFailure {
-                    backend: "kani",
-                    obligation_id: Some(obligation.obligation_id),
-                    name: obligation.obligation_name.clone(),
-                });
+            let checks = [
+                ("kani", obligation.kani_check()),
+                ("lean", self.lean_check_for(obligation)),
+            ];
+            for (backend, check) in checks {
+                if let Some(reason) = failure_reason(&check) {
+                    failed.push(BackendFailure {
+                        backend,
+                        obligation_id: Some(obligation.obligation_id),
+                        name: obligation.obligation_name.clone(),
+                        reason,
+                    });
+                }
             }
         }
+        let row_failure_reported = failed.iter().any(|failure| failure.obligation_id.is_some());
         if let Some(module) = &self.lean_module
-            && let Some(result) = &module.result
-            && result.status != ExecutionStatus::DryRun
-            && !result.is_trusted_success()
+            && !row_failure_reported
+            && let Some(reason) = failure_reason(&self.module_check())
         {
             failed.push(BackendFailure {
                 backend: "lean",
                 obligation_id: None,
                 name: module.module_name.clone(),
+                reason,
             });
         }
         failed
@@ -288,10 +518,37 @@ impl VerificationReport {
             .collect()
     }
 
-    /// An aggregate success requires something to run and every executed
-    /// backend to have succeeded.
+    /// Check the Lean module slot against the report's ordered obligations.
+    pub fn module_check(&self) -> SlotCheck {
+        let Some(module) = &self.lean_module else {
+            return SlotCheck::Absent;
+        };
+        let expected = self
+            .obligations
+            .iter()
+            .map(|row| row.obligation.digest())
+            .collect::<Result<Vec<_>, _>>();
+        module_check_inner(
+            module.result.as_ref(),
+            expected,
+            &module.module_name,
+            module.artifact_path.clone(),
+        )
+    }
+
+    /// An aggregate success requires at least one execution, every row
+    /// executed and succeeded, and the Lean module slot not to have failed.
     pub fn is_success(&self) -> bool {
-        self.unrun_count() == 0 && self.failure_count() == 0 && self.failed_backends().is_empty()
+        self.executed_count() >= 1
+            && self.unrun_count() == 0
+            && self.failure_count() == 0
+            && !matches!(
+                self.module_check(),
+                SlotCheck::WrongSlot(_)
+                    | SlotCheck::Unbound
+                    | SlotCheck::Failed
+                    | SlotCheck::Untrusted
+            )
     }
 
     #[cfg(feature = "std")]
@@ -302,6 +559,12 @@ impl VerificationReport {
                 crate::json::escape_string(certificate.backend),
                 crate::json::escape_string(&certificate.witness_ref)
             )
+        }
+        fn certificate_json(check: &SlotCheck) -> String {
+            match check {
+                SlotCheck::Certified(certificate) => render_certificate_json(certificate),
+                _ => "null".into(),
+            }
         }
 
         let mut out = String::new();
@@ -320,6 +583,9 @@ impl VerificationReport {
             if idx > 0 {
                 out.push(',');
             }
+            let smt_check = obligation.smt_check();
+            let kani_check = obligation.kani_check();
+            let lean_check = self.lean_check_for(obligation);
             let _ = write!(
                 out,
                 "{{\"id\":{},\"name\":\"{}\",\"summary\":\"{}\",\"status\":\"{}\",\"artifact_path\":{},\"lean_theorem_ref\":{},\"lean_diagnostic_count\":{},\"certificate\":{},\"kani_certificate\":{},\"lean_certificate\":{},\"smt\":{},\"kani\":{}}}",
@@ -341,31 +607,24 @@ impl VerificationReport {
                     .map(|r| format!("\"{}\"", crate::json::escape_string(r)))
                     .unwrap_or_else(|| "null".into()),
                 obligation.lean_diagnostics.len(),
-                obligation
-                    .certificate
-                    .as_ref()
-                    .map(render_certificate_json)
-                    .unwrap_or_else(|| "null".into()),
-                obligation
-                    .kani_certificate
-                    .as_ref()
-                    .map(render_certificate_json)
-                    .unwrap_or_else(|| "null".into()),
-                obligation
-                    .lean_certificate
-                    .as_ref()
-                    .map(render_certificate_json)
-                    .unwrap_or_else(|| "null".into()),
-                render_backend_json(obligation.result.as_ref()),
-                render_backend_json(obligation.kani_result.as_ref())
+                certificate_json(&smt_check),
+                certificate_json(&kani_check),
+                certificate_json(&lean_check),
+                render_backend_json(obligation.result.as_ref(), &smt_check),
+                render_backend_json(obligation.kani_result.as_ref(), &kani_check)
             );
         }
         out.push(']');
+        let module_check = self.module_check();
         let lean_result = self
             .lean_module
             .as_ref()
             .and_then(|module| module.result.as_ref());
-        let _ = write!(out, ",\"lean\":{}", render_backend_json(lean_result));
+        let _ = write!(
+            out,
+            ",\"lean\":{}",
+            render_backend_json(lean_result, &module_check)
+        );
         if let Some(module) = &self.lean_module {
             let _ = write!(
                 out,
@@ -380,11 +639,7 @@ impl VerificationReport {
                 module.prelude_aliases.len(),
                 module.diagnostics.len(),
                 module.theorem_failures.len(),
-                module
-                    .certificate
-                    .as_ref()
-                    .map(render_certificate_json)
-                    .unwrap_or_else(|| "null".into())
+                certificate_json(&module_check)
             );
         }
         out.push('}');
@@ -413,6 +668,13 @@ impl VerificationReport {
         );
         let _ = writeln!(out, "|---|---|---|---|---|---|---|---|---|---|");
         for obligation in &self.obligations {
+            let smt_check = obligation.smt_check();
+            let kani_check = obligation.kani_check();
+            let lean_check = self.lean_check_for(obligation);
+            let certificate_backend = |check: &SlotCheck| match check {
+                SlotCheck::Certified(certificate) => certificate.backend,
+                _ => "-",
+            };
             let _ = writeln!(
                 out,
                 "| `{}` | `{}` | `{}` | `{}` | `{}` | `{}` | `{}` | `{}` | {} | {} |",
@@ -428,25 +690,14 @@ impl VerificationReport {
                 } else {
                     obligation.lean_diagnostics.join("; ")
                 },
-                obligation
-                    .certificate
-                    .as_ref()
-                    .map(|c| c.backend)
-                    .unwrap_or("-"),
-                obligation
-                    .kani_certificate
-                    .as_ref()
-                    .map(|c| c.backend)
-                    .unwrap_or("-"),
-                obligation
-                    .lean_certificate
-                    .as_ref()
-                    .map(|c| c.backend)
-                    .unwrap_or("-"),
-                render_backend_markdown(obligation.result.as_ref()),
-                render_backend_markdown(obligation.kani_result.as_ref())
+                certificate_backend(&smt_check),
+                certificate_backend(&kani_check),
+                certificate_backend(&lean_check),
+                render_backend_markdown(obligation.result.as_ref(), &smt_check),
+                render_backend_markdown(obligation.kani_result.as_ref(), &kani_check)
             );
         }
+        let module_check = self.module_check();
         let lean_result = self
             .lean_module
             .as_ref()
@@ -455,7 +706,7 @@ impl VerificationReport {
         let _ = writeln!(
             out,
             "Lean backend: {}",
-            render_backend_markdown(lean_result)
+            render_backend_markdown(lean_result, &module_check)
         );
         if let Some(module) = &self.lean_module {
             let _ = writeln!(out);
@@ -469,15 +720,11 @@ impl VerificationReport {
                 "Lean theorem failures: {}",
                 module.theorem_failures.len()
             );
-            let _ = writeln!(
-                out,
-                "Lean certificate: `{}`",
-                module
-                    .certificate
-                    .as_ref()
-                    .map(|c| c.witness_ref.as_str())
-                    .unwrap_or("-")
-            );
+            let certificate_witness = match &module_check {
+                SlotCheck::Certified(certificate) => certificate.witness_ref.as_str(),
+                _ => "-",
+            };
+            let _ = writeln!(out, "Lean certificate: `{certificate_witness}`");
         }
         out
     }
@@ -512,59 +759,71 @@ fn wrong_subject_result(plan: &crate::InvocationPlan, reason: &str) -> Execution
     }
 }
 
-fn wrong_slot_plan(
+fn wrong_kind_plan(
     artifacts: &ArtifactBatch,
-    kind: crate::CommandKind,
+    expected: crate::CommandKind,
     id: usize,
-) -> Option<(&crate::InvocationPlan, &'static str)> {
-    if kind == crate::CommandKind::Smt
-        && let Some(plan) = artifacts
+) -> Option<&crate::InvocationPlan> {
+    for kind in [
+        crate::CommandKind::Smt,
+        crate::CommandKind::Lean,
+        crate::CommandKind::Kani,
+    ] {
+        if kind == expected {
+            continue;
+        }
+        let count = artifacts
             .plans
             .iter()
-            .find(|plan| plan.obligation_id == Some(id) && plan.kind != kind)
-    {
-        return Some((plan, "kind"));
-    }
-    if let Some(plan) = artifacts
-        .plans
-        .iter()
-        .find(|plan| plan.kind == kind && plan.obligation_id != Some(id))
-    {
-        return Some((plan, "position"));
+            .filter(|plan| plan.kind == kind && plan.obligation_id == Some(id))
+            .count();
+        if count > 1 {
+            return artifacts
+                .plans
+                .iter()
+                .find(|plan| plan.kind == kind && plan.obligation_id == Some(id));
+        }
     }
     None
+}
+
+fn run_row_plan(
+    runner: &impl VerifierRunner,
+    plan: &crate::InvocationPlan,
+    row: usize,
+) -> ExecutionResult {
+    if let Some(binding) = &plan.binding
+        && binding.position() != Some(row)
+    {
+        return wrong_subject_result(plan, "position");
+    }
+    run_checked(runner, plan)
+}
+
+fn certificate_from_check(check: SlotCheck, artifact_path: Option<String>) -> Option<Certificate> {
+    match check {
+        SlotCheck::Certified(mut cert) => {
+            if cert.artifact_path.is_none()
+                && let Some(path) = artifact_path
+            {
+                cert = cert.with_artifact_path(path);
+            }
+            Some(cert)
+        }
+        _ => None,
+    }
 }
 
 fn evaluate_slot(
     result: ExecutionResult,
     expected_kind: crate::CommandKind,
-    expected_position: Option<usize>,
     position: usize,
     obligation: &Obligation,
 ) -> ExecutionResult {
-    if result.plan.kind != expected_kind {
-        return wrong_subject_result(&result.plan, "kind");
-    }
-    if let Some(position) = expected_position
-        && result.plan.obligation_id != Some(position)
-    {
-        return wrong_subject_result(&result.plan, "position");
-    }
-    if matches!(
-        result.status,
-        ExecutionStatus::DryRun | ExecutionStatus::Failure
-    ) {
-        return result;
-    }
-    match result.certificate_for(position, obligation) {
-        Err(crate::TrustError::Invalid(_)) | Err(crate::TrustError::Mismatch { .. }) => {
-            wrong_subject_result(&result.plan, "statement")
-        }
-        Err(crate::TrustError::ArtifactMismatch { .. }) => {
-            wrong_subject_result(&result.plan, "artifact")
-        }
-        Err(crate::TrustError::Unbound) => wrong_subject_result(&result.plan, "unbound"),
-        Ok(_) => result,
+    match check_slot(Some(&result), expected_kind, Some(position), obligation) {
+        SlotCheck::WrongSlot(reason) => wrong_subject_result(&result.plan, &reason),
+        SlotCheck::Unbound => wrong_subject_result(&result.plan, "unbound"),
+        _ => result,
     }
 }
 
@@ -578,7 +837,7 @@ pub fn execute_report(
         .records
         .iter()
         .find(|record| record.path.ends_with(".lean"));
-    let mut lean_result = lean_record.and_then(|record| {
+    let lean_result = lean_record.and_then(|record| {
         artifacts
             .plans
             .iter()
@@ -586,7 +845,17 @@ pub fn execute_report(
                 plan.kind == crate::CommandKind::Lean
                     && plan.input_files.iter().any(|f| f == &record.path)
             })
-            .map(|plan| run_checked(runner, plan))
+            .map(|plan| {
+                if plan
+                    .binding
+                    .as_ref()
+                    .is_some_and(|binding| binding.position().is_some())
+                {
+                    wrong_subject_result(plan, "position")
+                } else {
+                    run_checked(runner, plan)
+                }
+            })
     });
 
     let mut obligations = Vec::new();
@@ -597,18 +866,21 @@ pub fn execute_report(
             .map(|record| record.path.clone());
         let (result, certificate) = match artifacts.plan(crate::CommandKind::Smt, id) {
             Some(plan) => {
-                let raw = run_checked(runner, plan);
-                let checked = evaluate_slot(raw, crate::CommandKind::Smt, Some(id), id, obligation);
-                let certificate = if checked.status == ExecutionStatus::DryRun {
-                    None
-                } else {
-                    certificate_for_obligation(&checked, id, obligation, artifact_path.clone())
-                        .unwrap_or(None)
-                };
+                let raw = run_row_plan(runner, plan, id);
+                let checked = evaluate_slot(raw, crate::CommandKind::Smt, id, obligation);
+                let certificate = certificate_from_check(
+                    check_slot(
+                        Some(&checked),
+                        crate::CommandKind::Smt,
+                        Some(id),
+                        obligation,
+                    ),
+                    artifact_path.clone(),
+                );
                 (Some(checked), certificate)
             }
-            None => match wrong_slot_plan(artifacts, crate::CommandKind::Smt, id) {
-                Some((plan, reason)) => (Some(wrong_subject_result(plan, reason)), None),
+            None => match wrong_kind_plan(artifacts, crate::CommandKind::Smt, id) {
+                Some(plan) => (Some(wrong_subject_result(plan, "kind")), None),
                 None => (None, None),
             },
         };
@@ -617,19 +889,21 @@ pub fn execute_report(
             .map(|record| record.path.clone());
         let (kani_result, kani_certificate) = match artifacts.plan(crate::CommandKind::Kani, id) {
             Some(plan) => {
-                let raw = run_checked(runner, plan);
-                let checked =
-                    evaluate_slot(raw, crate::CommandKind::Kani, Some(id), id, obligation);
-                let certificate = if checked.status == ExecutionStatus::DryRun {
-                    None
-                } else {
-                    certificate_for_obligation(&checked, id, obligation, kani_artifact_path.clone())
-                        .unwrap_or(None)
-                };
-                (Some(checked), certificate)
+                let raw = run_row_plan(runner, plan, id);
+                let checked = evaluate_slot(raw, crate::CommandKind::Kani, id, obligation);
+                let kani_certificate = certificate_from_check(
+                    check_slot(
+                        Some(&checked),
+                        crate::CommandKind::Kani,
+                        Some(id),
+                        obligation,
+                    ),
+                    kani_artifact_path.clone(),
+                );
+                (Some(checked), kani_certificate)
             }
-            None => match wrong_slot_plan(artifacts, crate::CommandKind::Kani, id) {
-                Some((plan, reason)) => (Some(wrong_subject_result(plan, reason)), None),
+            None => match wrong_kind_plan(artifacts, crate::CommandKind::Kani, id) {
+                Some(plan) => (Some(wrong_subject_result(plan, "kind")), None),
                 None => (None, None),
             },
         };
@@ -651,19 +925,15 @@ pub fn execute_report(
                 })
             })
             .unwrap_or_default();
-        let mut lean_certificate = None;
-        if let Some(result) = lean_result.take() {
-            let checked = evaluate_slot(result, crate::CommandKind::Lean, None, id, obligation);
-            if checked.status != ExecutionStatus::DryRun {
-                lean_certificate = certificate_for_witness(
-                    &checked,
-                    id,
-                    obligation,
-                    lean_record.map(|record| record.path.clone()),
-                );
-            }
-            lean_result = Some(checked);
-        }
+        let lean_certificate = certificate_from_check(
+            check_slot(
+                lean_result.as_ref(),
+                crate::CommandKind::Lean,
+                Some(id),
+                obligation,
+            ),
+            lean_record.map(|record| record.path.clone()),
+        );
 
         obligations.push(ObligationReport {
             obligation_id: id,
@@ -742,14 +1012,20 @@ pub fn execute_report(
                 .collect::<Vec<_>>(),
             _ => Vec::new(),
         };
-        let certificate = lean_result.as_ref().and_then(|result| {
-            certificate_for_module(
-                result,
+        let expected = bundle
+            .obligations()
+            .iter()
+            .map(Obligation::digest)
+            .collect::<Result<Vec<_>, _>>();
+        let certificate = certificate_from_check(
+            module_check_inner(
+                lean_result.as_ref(),
+                expected,
                 &record.name,
                 Some(record.path.clone()),
-                theorem_refs.len(),
-            )
-        });
+            ),
+            Some(record.path.clone()),
+        );
 
         ModuleReport {
             module_name: record.name.clone(),
@@ -770,74 +1046,6 @@ pub fn execute_report(
         obligations,
         lean_module,
     }
-}
-
-fn certificate_for_obligation(
-    result: &ExecutionResult,
-    position: usize,
-    obligation: &Obligation,
-    artifact_path: Option<String>,
-) -> Result<Option<Certificate>, crate::TrustError> {
-    let Some(mut cert) = result.certificate_for(position, obligation)? else {
-        return Ok(None);
-    };
-    if cert.artifact_path.is_none()
-        && let Some(path) = artifact_path
-    {
-        cert = cert.with_artifact_path(path);
-    }
-    Ok(Some(cert))
-}
-
-fn certificate_for_witness(
-    result: &ExecutionResult,
-    position: usize,
-    obligation: &Obligation,
-    artifact_path: Option<String>,
-) -> Option<Certificate> {
-    let mut cert = match certificate_for_obligation(result, position, obligation, artifact_path) {
-        Ok(Some(cert)) => cert,
-        Ok(None) | Err(_) => return None,
-    };
-    if let Some(version) = &result.backend_version {
-        cert = cert.with_backend_version(version.clone());
-    }
-    if let Some(path) = result.plan.input_files.first().cloned()
-        && cert.artifact_path.is_none()
-    {
-        cert = cert.with_artifact_path(path);
-    }
-    Some(cert)
-}
-
-fn certificate_for_module(
-    result: &ExecutionResult,
-    module_name: &str,
-    artifact_path: Option<String>,
-    theorem_count: usize,
-) -> Option<Certificate> {
-    if !result.is_trusted_success() {
-        return None;
-    }
-
-    let mut cert = Certificate::new(
-        <crate::LeanCertificate as crate::VerificationBackend>::NAME,
-        format!("Lean module {module_name}"),
-        crate::LeanCertificate::module_ref(module_name),
-    )
-    .with_notes(format!(
-        "verified module containing {theorem_count} theorem(s)"
-    ));
-
-    if let Some(version) = &result.backend_version {
-        cert = cert.with_backend_version(version.clone());
-    }
-
-    if let Some(path) = artifact_path {
-        cert = cert.with_artifact_path(path);
-    }
-
-    Some(cert)
 }
 
 #[cfg(test)]
