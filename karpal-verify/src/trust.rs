@@ -82,6 +82,7 @@ pub enum TrustError {
         expected: String,
         found: Option<String>,
     },
+    Unbound,
 }
 
 impl core::fmt::Display for TrustError {
@@ -98,6 +99,7 @@ impl core::fmt::Display for TrustError {
                 "artifact digest mismatch: expected {expected}, found {}",
                 found.as_deref().unwrap_or("none")
             ),
+            Self::Unbound => write!(f, "plan is unbound and certifies nothing"),
         }
     }
 }

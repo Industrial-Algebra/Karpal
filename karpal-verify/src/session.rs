@@ -556,7 +556,10 @@ mod tests {
                     sorry_count: 0,
                     malformed_lines: Vec::new(),
                 }),
-                artifact_digest_at_execution: plan.artifact_digest.clone(),
+                artifact_digest_at_execution: plan
+                    .binding
+                    .as_ref()
+                    .and_then(|binding| binding.input_digests().first().cloned()),
                 output_truncated: false,
             }
         }

@@ -84,11 +84,9 @@ pub fn verify_schubert() -> VerificationReport {
                         input_files: Vec::new(),
                         obligation_id: Some(index),
                         // Unbound on purpose: this result is synthetic, so it
-                        // carries no artifact and no statement digest, and
-                        // `is_trusted_success` is false for it.
-                        artifact_digest: None,
-                        statement_digest: None,
-                        theorem_digests: Vec::new(),
+                        // carries no binding and `is_trusted_success` is false
+                        // for it.
+                        binding: None,
                     },
                     status: ExecutionStatus::Success,
                     stdout: String::new(),

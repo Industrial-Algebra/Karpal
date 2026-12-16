@@ -2,9 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use crate::{
-    InvocationError, InvocationPlan, KaniConfig, LeanConfig, LeanExport, LeanProject,
-    ObligationBundle, ObligationError, SmtConfig, export_kani_bundle,
-    export_lean_bundle_structured, export_smt_bundle, hash::sha256_hex, trust::obligation_digest,
+    CommandKind, InvocationError, InvocationPlan, KaniConfig, LeanConfig, LeanDriver, LeanExport,
+    LeanProject, ObligationBundle, ObligationError, SmtConfig, command::PlanBinding,
+    export_kani_bundle, export_lean_bundle_structured, export_smt_bundle, hash::sha256_hex,
+    trust::obligation_digest,
 };
 
 #[cfg(not(feature = "std"))]
@@ -374,16 +375,24 @@ pub fn write_bundle_artifacts(
     {
         let sanitized = sanitize_file_name(&name);
         let path = layout.smt_dir.join(format!("{id:04}-{sanitized}.smt2"));
-        let artifact_digest = sha256_hex(script.as_bytes());
         fs::write(&path, &script)?;
-        let plan = InvocationPlan::smt(smt, &path)?
-            .with_obligation_id(id)
-            .with_artifact_digest(artifact_digest);
-        let plan = match bundle.obligations().get(id) {
-            Some(obligation) => plan.with_statement_digest(obligation_digest(obligation)),
-            None => plan,
-        };
-        plans.push(plan);
+        let obligation = bundle.obligations().get(id).ok_or_else(|| {
+            ArtifactError::Invalid(ObligationError::UnsupportedExport {
+                backend: "artifact",
+                reason: format!("exported SMT script {id} has no obligation in the bundle"),
+            })
+        })?;
+        let binding = PlanBinding::for_statement(
+            CommandKind::Smt,
+            id,
+            obligation_digest(obligation),
+            vec![sha256_hex(script.as_bytes())],
+        );
+        plans.push(
+            InvocationPlan::smt(smt, &path)?
+                .with_obligation_id(id)
+                .bound(binding),
+        );
         records.push(ArtifactRecord {
             id: Some(id),
             name,
@@ -399,16 +408,24 @@ pub fn write_bundle_artifacts(
     {
         let sanitized = sanitize_file_name(&harness.harness_name);
         let path = layout.kani_dir.join(format!("{id:04}-{sanitized}.rs"));
-        let artifact_digest = sha256_hex(harness.source.as_bytes());
         fs::write(&path, &harness.source)?;
-        let plan = InvocationPlan::kani(&kani, &path, &harness.harness_name)?
-            .with_obligation_id(id)
-            .with_artifact_digest(artifact_digest);
-        let plan = match bundle.obligations().get(id) {
-            Some(obligation) => plan.with_statement_digest(obligation_digest(obligation)),
-            None => plan,
-        };
-        plans.push(plan);
+        let obligation = bundle.obligations().get(id).ok_or_else(|| {
+            ArtifactError::Invalid(ObligationError::UnsupportedExport {
+                backend: "artifact",
+                reason: format!("exported Kani harness {id} has no obligation in the bundle"),
+            })
+        })?;
+        let binding = PlanBinding::for_statement(
+            CommandKind::Kani,
+            id,
+            obligation_digest(obligation),
+            vec![sha256_hex(harness.source.as_bytes())],
+        );
+        plans.push(
+            InvocationPlan::kani(&kani, &path, &harness.harness_name)?
+                .with_obligation_id(id)
+                .bound(binding),
+        );
         records.push(ArtifactRecord {
             id: Some(id),
             name: format!("{}_kani", harness.obligation_name),
@@ -422,17 +439,8 @@ pub fn write_bundle_artifacts(
     let lean_project = lean_export.project();
     let lean_manifest = LeanManifest::from_export(&lean_export, &lean_project);
     let lean_path = layout.lean_dir.join(format!("{lean_module_name}.lean"));
+    let lean_plan = InvocationPlan::lean(lean, &lean_path)?;
     fs::write(&lean_path, &lean_export.source)?;
-    let theorem_digests = bundle
-        .obligations()
-        .iter()
-        .map(obligation_digest)
-        .collect::<Vec<_>>();
-    plans.push(
-        InvocationPlan::lean(lean, &lean_path)?
-            .with_artifact_digest(sha256_hex(lean_export.source.as_bytes()))
-            .with_theorem_digests(theorem_digests),
-    );
     records.push(ArtifactRecord {
         id: None,
         name: lean_module_name.into(),
@@ -469,6 +477,50 @@ pub fn write_bundle_artifacts(
         kind: ArtifactKind::Lean,
     });
 
+    let module_digest = sha256_hex(lean_export.source.as_bytes());
+    let input_digests = match lean.driver {
+        LeanDriver::Direct => vec![module_digest],
+        LeanDriver::LakeEnv => {
+            let lakefile_bytes = fs::read(&lakefile_path).map_err(|error| {
+                ArtifactError::Invalid(ObligationError::UnsupportedExport {
+                    backend: "artifact",
+                    reason: format!(
+                        "cannot read project input {}: {error}",
+                        lakefile_path.display()
+                    ),
+                })
+            })?;
+            let toolchain_bytes = fs::read(&toolchain_path).map_err(|error| {
+                ArtifactError::Invalid(ObligationError::UnsupportedExport {
+                    backend: "artifact",
+                    reason: format!(
+                        "cannot read project input {}: {error}",
+                        toolchain_path.display()
+                    ),
+                })
+            })?;
+            vec![
+                module_digest,
+                sha256_hex(&lakefile_bytes),
+                sha256_hex(&toolchain_bytes),
+            ]
+        }
+        LeanDriver::LakeBuild => {
+            return Err(ArtifactError::Invocation(
+                InvocationError::UnsupportedDriver {
+                    driver: "LakeBuild",
+                    reason: "the runner cannot bind a project build to one module; use LakeEnv or Direct",
+                },
+            ));
+        }
+    };
+    let theorem_digests = bundle
+        .obligations()
+        .iter()
+        .map(obligation_digest)
+        .collect::<Vec<_>>();
+    plans.push(lean_plan.bound(PlanBinding::for_module(input_digests, theorem_digests)));
+
     Ok(ArtifactBatch {
         root: path_to_string(&layout.root),
         records,
@@ -501,15 +553,23 @@ pub fn dry_run_bundle_artifacts(
     {
         let sanitized = sanitize_file_name(&name);
         let path = layout.smt_dir.join(format!("{id:04}-{sanitized}.smt2"));
-        let artifact_digest = sha256_hex(script.as_bytes());
-        let plan = InvocationPlan::smt(smt, &path)?
-            .with_obligation_id(id)
-            .with_artifact_digest(artifact_digest);
-        let plan = match bundle.obligations().get(id) {
-            Some(obligation) => plan.with_statement_digest(obligation_digest(obligation)),
-            None => plan,
-        };
-        plans.push(plan);
+        let obligation = bundle.obligations().get(id).ok_or_else(|| {
+            ArtifactError::Invalid(ObligationError::UnsupportedExport {
+                backend: "artifact",
+                reason: format!("exported SMT script {id} has no obligation in the bundle"),
+            })
+        })?;
+        let binding = PlanBinding::for_statement(
+            CommandKind::Smt,
+            id,
+            obligation_digest(obligation),
+            vec![sha256_hex(script.as_bytes())],
+        );
+        plans.push(
+            InvocationPlan::smt(smt, &path)?
+                .with_obligation_id(id)
+                .bound(binding),
+        );
         records.push(ArtifactRecord {
             id: Some(id),
             name,
@@ -525,15 +585,23 @@ pub fn dry_run_bundle_artifacts(
     {
         let sanitized = sanitize_file_name(&harness.harness_name);
         let path = layout.kani_dir.join(format!("{id:04}-{sanitized}.rs"));
-        let artifact_digest = sha256_hex(harness.source.as_bytes());
-        let plan = InvocationPlan::kani(&kani, &path, &harness.harness_name)?
-            .with_obligation_id(id)
-            .with_artifact_digest(artifact_digest);
-        let plan = match bundle.obligations().get(id) {
-            Some(obligation) => plan.with_statement_digest(obligation_digest(obligation)),
-            None => plan,
-        };
-        plans.push(plan);
+        let obligation = bundle.obligations().get(id).ok_or_else(|| {
+            ArtifactError::Invalid(ObligationError::UnsupportedExport {
+                backend: "artifact",
+                reason: format!("exported Kani harness {id} has no obligation in the bundle"),
+            })
+        })?;
+        let binding = PlanBinding::for_statement(
+            CommandKind::Kani,
+            id,
+            obligation_digest(obligation),
+            vec![sha256_hex(harness.source.as_bytes())],
+        );
+        plans.push(
+            InvocationPlan::kani(&kani, &path, &harness.harness_name)?
+                .with_obligation_id(id)
+                .bound(binding),
+        );
         records.push(ArtifactRecord {
             id: Some(id),
             name: format!("{}_kani", harness.obligation_name),
@@ -547,16 +615,30 @@ pub fn dry_run_bundle_artifacts(
     let lean_project = lean_export.project();
     let lean_manifest = LeanManifest::from_export(&lean_export, &lean_project);
     let lean_path = layout.lean_dir.join(format!("{lean_module_name}.lean"));
+    let lean_plan = InvocationPlan::lean(lean, &lean_path)?;
     let theorem_digests = bundle
         .obligations()
         .iter()
         .map(obligation_digest)
         .collect::<Vec<_>>();
-    plans.push(
-        InvocationPlan::lean(lean, &lean_path)?
-            .with_artifact_digest(sha256_hex(lean_export.source.as_bytes()))
-            .with_theorem_digests(theorem_digests),
-    );
+    let module_digest = sha256_hex(lean_export.source.as_bytes());
+    let input_digests = match lean.driver {
+        LeanDriver::Direct => vec![module_digest],
+        LeanDriver::LakeEnv => vec![
+            module_digest,
+            sha256_hex(lean_project.render_lakefile().as_bytes()),
+            sha256_hex(lean_project.render_toolchain().as_bytes()),
+        ],
+        LeanDriver::LakeBuild => {
+            return Err(ArtifactError::Invocation(
+                InvocationError::UnsupportedDriver {
+                    driver: "LakeBuild",
+                    reason: "the runner cannot bind a project build to one module; use LakeEnv or Direct",
+                },
+            ));
+        }
+    };
+    plans.push(lean_plan.bound(PlanBinding::for_module(input_digests, theorem_digests)));
     records.push(ArtifactRecord {
         id: None,
         name: lean_module_name.into(),

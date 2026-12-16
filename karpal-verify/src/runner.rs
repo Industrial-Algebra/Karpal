@@ -205,42 +205,49 @@ impl ExecutionResult {
 
     pub fn certificate_for(
         &self,
+        position: usize,
         obligation: &Obligation,
     ) -> Result<Option<Certificate>, TrustError> {
+        let Some(binding) = &self.plan.binding else {
+            return Err(TrustError::Unbound);
+        };
+        if binding.backend() != self.plan.kind {
+            return Err(TrustError::Mismatch {
+                expected: format!("{:?}", binding.backend()),
+                found: Some(format!("{:?}", self.plan.kind)),
+            });
+        }
         let expected = obligation.digest().map_err(TrustError::Invalid)?;
-        let theorem_index = if self.plan.statement_digest.as_deref() == Some(expected.as_str()) {
-            None
-        } else if self.plan.kind == CommandKind::Lean
-            && self
-                .plan
-                .theorem_digests
-                .iter()
-                .any(|digest| digest == &expected)
+        let theorem_index = if binding.position() == Some(position)
+            && binding.statement_digests().len() == 1
+            && binding.statement_digests()[0] == expected
         {
-            Some(
-                self.plan
-                    .theorem_digests
-                    .iter()
-                    .position(|digest| digest == &expected)
-                    .unwrap_or_default(),
-            )
+            None
+        } else if binding.position().is_none()
+            && binding.statement_digests().get(position) == Some(&expected)
+        {
+            Some(position)
         } else {
             return Err(TrustError::Mismatch {
                 expected,
-                found: self.plan.statement_digest.clone(),
+                found: Some(format!(
+                    "position {:?}, statement digests {:?}",
+                    binding.position(),
+                    binding.statement_digests()
+                )),
             });
         };
         // A certificate is evidence about bytes that were hashed and executed;
-        // a plan with no artifact binding has none, so it certifies nothing.
-        let Some(expected_artifact) = self.plan.artifact_digest.as_deref() else {
+        // a binding with no input digest has no bytes to certify.
+        let Some(expected_artifact) = binding.input_digests().first() else {
             return Err(TrustError::ArtifactMismatch {
                 expected: "a bound artifact digest".into(),
                 found: None,
             });
         };
-        if self.artifact_digest_at_execution.as_deref() != Some(expected_artifact) {
+        if self.artifact_digest_at_execution.as_deref() != Some(expected_artifact.as_str()) {
             return Err(TrustError::ArtifactMismatch {
-                expected: expected_artifact.to_string(),
+                expected: expected_artifact.clone(),
                 found: self.artifact_digest_at_execution.clone(),
             });
         }
@@ -566,81 +573,145 @@ impl VerifierRunner for LocalProcessRunner {
         let mut artifact_digest_at_execution = None;
         let mut execution_args = plan.args.clone();
         let mut snapshot_guard = None;
+        let fail = |stderr: String, digest: Option<String>| ExecutionResult {
+            plan: plan.clone(),
+            status: ExecutionStatus::Failure,
+            stdout: String::new(),
+            stderr,
+            exit_code: None,
+            backend_version: None,
+            smt_output: None,
+            lean_output: None,
+            artifact_digest_at_execution: digest,
+            output_truncated: false,
+        };
+
+        if let Some(binding) = &plan.binding {
+            if plan.input_files.len() != binding.input_digests().len() {
+                return fail(
+                    format!(
+                        "input set differs from the binding: {} files, {} digests",
+                        plan.input_files.len(),
+                        binding.input_digests().len()
+                    ),
+                    None,
+                );
+            }
+            if plan.input_files.is_empty() {
+                return fail("the input is not the last argument".into(), None);
+            }
+            let input = &plan.input_files[0];
+            let working_directory = plan.working_directory.as_deref();
+            if plan
+                .args
+                .last()
+                .is_none_or(|arg| !argument_names_input(arg, input, working_directory))
+            {
+                return fail("the input is not the last argument".into(), None);
+            }
+            let last_index = plan.args.len() - 1;
+            for (index, arg) in plan.args.iter().enumerate() {
+                if index == last_index {
+                    continue;
+                }
+                if argument_names_input(arg, input, working_directory) {
+                    return fail(
+                        format!("ambiguous input: argument {index} also names the checked input"),
+                        None,
+                    );
+                }
+            }
+            for (index, arg) in plan.args.iter().enumerate() {
+                if index == last_index {
+                    continue;
+                }
+                let path = if Path::new(arg).is_absolute() {
+                    PathBuf::from(arg)
+                } else if let Some(directory) = working_directory {
+                    Path::new(directory).join(arg)
+                } else {
+                    PathBuf::from(arg)
+                };
+                if fs::metadata(&path).ok().map(|m| m.is_file()) != Some(true) {
+                    continue;
+                }
+                if let Ok(bytes) = fs::read(&path)
+                    && sha256_hex(&bytes) == binding.input_digests()[0]
+                {
+                    return fail(
+                        format!("ambiguous input: argument {index} also names the checked input"),
+                        None,
+                    );
+                }
+            }
+            for (path, expected) in plan
+                .input_files
+                .iter()
+                .skip(1)
+                .zip(binding.input_digests().iter().skip(1))
+            {
+                let bytes = match fs::metadata(path) {
+                    Ok(metadata) if metadata.is_file() => match fs::read(path) {
+                        Ok(bytes) => bytes,
+                        Err(_) => {
+                            return fail(
+                                format!("project input changed after export: {path}"),
+                                None,
+                            );
+                        }
+                    },
+                    _ => {
+                        return fail(format!("project input changed after export: {path}"), None);
+                    }
+                };
+                if sha256_hex(&bytes) != *expected {
+                    return fail(format!("project input changed after export: {path}"), None);
+                }
+            }
+        }
 
         if let Some(input) = plan.input_files.first() {
             let bytes = match fs::read(input) {
                 Ok(bytes) => bytes,
                 Err(_) => {
-                    return ExecutionResult {
-                        plan: plan.clone(),
-                        status: ExecutionStatus::Failure,
-                        stdout: String::new(),
-                        stderr: format!("artifact missing: {input}"),
-                        exit_code: None,
-                        backend_version: None,
-                        smt_output: None,
-                        lean_output: None,
-                        artifact_digest_at_execution: None,
-                        output_truncated: false,
-                    };
+                    return fail(format!("artifact missing: {input}"), None);
                 }
             };
             let digest = sha256_hex(&bytes);
             artifact_digest_at_execution = Some(digest.clone());
-            if let Some(expected) = &plan.artifact_digest
-                && digest.as_str() != expected.as_str()
-            {
-                return ExecutionResult {
-                    plan: plan.clone(),
-                    status: ExecutionStatus::Failure,
-                    stdout: String::new(),
-                    stderr: format!("artifact changed after export: {expected} != {digest}"),
-                    exit_code: None,
-                    backend_version: None,
-                    smt_output: None,
-                    lean_output: None,
-                    artifact_digest_at_execution,
-                    output_truncated: false,
-                };
+            if let Some(binding) = &plan.binding {
+                let expected = &binding.input_digests()[0];
+                if digest.as_str() != expected.as_str() {
+                    return fail(
+                        format!("artifact changed after export: {expected} != {digest}"),
+                        artifact_digest_at_execution,
+                    );
+                }
             }
             let snapshot = match snapshot_file(&bytes, &digest, input) {
                 Ok(path) => path,
                 Err(error) => {
-                    return ExecutionResult {
-                        plan: plan.clone(),
-                        status: ExecutionStatus::Failure,
-                        stdout: String::new(),
-                        stderr: error,
-                        exit_code: None,
-                        backend_version: None,
-                        smt_output: None,
-                        lean_output: None,
-                        artifact_digest_at_execution,
-                        output_truncated: false,
-                    };
+                    return fail(error, artifact_digest_at_execution);
                 }
             };
             let snapshot_string = snapshot.to_string_lossy().into_owned();
-            let mut replaced = false;
-            for arg in &mut execution_args {
-                if argument_names_input(arg, input, plan.working_directory.as_deref()) {
-                    *arg = snapshot_string.clone();
-                    replaced = true;
+            if plan.binding.is_some() {
+                let last = execution_args.len() - 1;
+                execution_args[last] = snapshot_string;
+            } else {
+                let mut replaced = false;
+                for arg in &mut execution_args {
+                    if argument_names_input(arg, input, plan.working_directory.as_deref()) {
+                        *arg = snapshot_string.clone();
+                        replaced = true;
+                    }
                 }
-            }
-            if !replaced {
-                return ExecutionResult {
-                    plan: plan.clone(),
-                    status: ExecutionStatus::Failure,
-                    stdout: String::new(),
-                    stderr: "plan does not pass its input file".into(),
-                    exit_code: None,
-                    backend_version: None,
-                    smt_output: None,
-                    lean_output: None,
-                    artifact_digest_at_execution,
-                    output_truncated: false,
-                };
+                if !replaced {
+                    return fail(
+                        "plan does not pass its input file".into(),
+                        artifact_digest_at_execution,
+                    );
+                }
             }
             snapshot_guard = Some(SnapshotGuard { path: snapshot });
         }
@@ -1388,9 +1459,7 @@ mod tests {
             working_directory: None,
             input_files: vec!["input".into()],
             obligation_id: None,
-            statement_digest: None,
-            artifact_digest: None,
-            theorem_digests: Vec::new(),
+            binding: None,
         }
     }
 
@@ -1427,9 +1496,12 @@ mod tests {
             crate::Sort::Int,
             "combine",
         );
-        let plan = sample_plan(CommandKind::Smt)
-            .with_statement_digest(obligation_digest(&obligation))
-            .with_artifact_digest("artifact-digest-under-test");
+        let plan = sample_plan(CommandKind::Smt).bound(crate::command::PlanBinding::for_statement(
+            CommandKind::Smt,
+            0,
+            obligation_digest(&obligation),
+            vec!["artifact-digest-under-test".into()],
+        ));
         let result = ExecutionResult {
             plan,
             status: ExecutionStatus::Unsat,
@@ -1443,7 +1515,7 @@ mod tests {
             output_truncated: false,
         };
         let cert = result
-            .certificate_for(&obligation)
+            .certificate_for(0, &obligation)
             .expect("bound statement should not error")
             .expect("successful result should yield certificate");
         assert_eq!(cert.backend, "smtlib2");

@@ -57,7 +57,10 @@ impl VerifierRunner for FailingBackendsStub {
                     non_response_lines: Vec::new(),
                 }),
                 lean_output: None,
-                artifact_digest_at_execution: plan.artifact_digest.clone(),
+                artifact_digest_at_execution: plan
+                    .binding
+                    .as_ref()
+                    .and_then(|binding| binding.input_digests().first().cloned()),
                 output_truncated: false,
             },
             CommandKind::Lean | CommandKind::Kani => ExecutionResult {
@@ -69,7 +72,10 @@ impl VerifierRunner for FailingBackendsStub {
                 backend_version: None,
                 smt_output: None,
                 lean_output: None,
-                artifact_digest_at_execution: plan.artifact_digest.clone(),
+                artifact_digest_at_execution: plan
+                    .binding
+                    .as_ref()
+                    .and_then(|binding| binding.input_digests().first().cloned()),
                 output_truncated: false,
             },
         }
@@ -97,7 +103,10 @@ impl VerifierRunner for SuccessStub {
                     non_response_lines: Vec::new(),
                 }),
                 lean_output: None,
-                artifact_digest_at_execution: plan.artifact_digest.clone(),
+                artifact_digest_at_execution: plan
+                    .binding
+                    .as_ref()
+                    .and_then(|binding| binding.input_digests().first().cloned()),
                 output_truncated: false,
             },
             CommandKind::Lean => ExecutionResult {
@@ -114,7 +123,10 @@ impl VerifierRunner for SuccessStub {
                     sorry_count: 0,
                     malformed_lines: Vec::new(),
                 }),
-                artifact_digest_at_execution: plan.artifact_digest.clone(),
+                artifact_digest_at_execution: plan
+                    .binding
+                    .as_ref()
+                    .and_then(|binding| binding.input_digests().first().cloned()),
                 output_truncated: false,
             },
             CommandKind::Kani => ExecutionResult {
@@ -126,7 +138,10 @@ impl VerifierRunner for SuccessStub {
                 backend_version: None,
                 smt_output: None,
                 lean_output: None,
-                artifact_digest_at_execution: plan.artifact_digest.clone(),
+                artifact_digest_at_execution: plan
+                    .binding
+                    .as_ref()
+                    .and_then(|binding| binding.input_digests().first().cloned()),
                 output_truncated: false,
             },
         }
@@ -154,7 +169,10 @@ impl VerifierRunner for OneSatStub {
                     non_response_lines: Vec::new(),
                 }),
                 lean_output: None,
-                artifact_digest_at_execution: plan.artifact_digest.clone(),
+                artifact_digest_at_execution: plan
+                    .binding
+                    .as_ref()
+                    .and_then(|binding| binding.input_digests().first().cloned()),
                 output_truncated: false,
             }
         } else {

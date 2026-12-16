@@ -9,9 +9,10 @@ mod sh;
 use std::{path::Path, sync::Mutex};
 
 use karpal_verify::{
-    CommandKind, DryRunner, ExecutionResult, ExecutionStatus, LeanOutput, LocalProcessRunner,
-    Obligation, ObligationReport, Origin, SmtOutput, SmtVerdict, Sort, VerificationReport,
-    VerifierRunner, hash::sha256_hex,
+    ArtifactLayout, CommandKind, DryRunner, ExecutionResult, ExecutionStatus, LeanConfig,
+    LeanOutput, LocalProcessRunner, Obligation, ObligationBundle, ObligationReport, Origin,
+    SmtConfig, SmtOutput, SmtVerdict, Sort, VerificationReport, VerifierRunner,
+    dry_run_bundle_artifacts, write_bundle_artifacts,
 };
 
 static SPAWN_LOCK: Mutex<()> = Mutex::new(());
@@ -20,34 +21,46 @@ fn test_obligation() -> Obligation {
     Obligation::associativity("law", Origin::new("crate", "item"), Sort::Int, "op")
 }
 
-fn obligation_digest(obligation: &Obligation) -> String {
-    sha256_hex(obligation.canonical().as_bytes())
-}
-
 fn run_script(kind: CommandKind, script: &str) -> ExecutionResult {
     let _guard = SPAWN_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let _data = sh::acquire();
     let tool = sh::sh_tool(script);
-    // The plan binds a real artifact and passes it as the tool's argument, so
-    // the certificate path is exercised end to end (the scripts ignore it).
-    let (artifact, artifact_digest) = sh::data_file("(; bound artifact)\n");
-    let artifact = artifact
-        .to_str()
-        .expect("fixture path is UTF-8")
-        .to_string();
-    let mut plan =
-        sh::plan_on(kind, &tool).with_statement_digest(obligation_digest(&test_obligation()));
-    plan.input_files = vec![artifact.clone()];
-    plan.artifact_digest = Some(artifact_digest);
-    plan.args.push(artifact);
+    let bundle =
+        ObligationBundle::new("policy", Origin::new("crate", "item")).with(test_obligation());
+    let layout = ArtifactLayout::new(tool.with_extension("bound"));
+    let tool = tool.to_str().expect("fixture path is UTF-8");
+    let batch = write_bundle_artifacts(
+        &bundle,
+        &layout,
+        "Policy",
+        &SmtConfig::new(tool),
+        &LeanConfig::new(tool),
+    )
+    .expect("bound artifacts should be written");
+    let plan = match kind {
+        CommandKind::Smt => batch
+            .plan(CommandKind::Smt, 0)
+            .expect("SMT plan should exist")
+            .clone(),
+        CommandKind::Lean => batch
+            .plans
+            .iter()
+            .find(|plan| plan.kind == CommandKind::Lean)
+            .expect("Lean plan should exist")
+            .clone(),
+        CommandKind::Kani => batch
+            .plan(CommandKind::Kani, 0)
+            .expect("Kani plan should exist")
+            .clone(),
+    };
     let result = LocalProcessRunner::new().run(&plan);
     sh::cleanup();
     assert!(
         result.exit_code.is_some(),
         "fixture {} failed to spawn: stderr={}",
-        tool.display(),
+        plan.executable,
         result.stderr
     );
     result
@@ -60,7 +73,7 @@ fn unsat_on_a_failing_process_is_failure_without_certificate() {
     assert_eq!(result.exit_code, Some(1));
     assert!(
         result
-            .certificate_for(&test_obligation())
+            .certificate_for(0, &test_obligation())
             .expect("statement is bound")
             .is_none()
     );
@@ -144,7 +157,7 @@ fn single_unsat_on_success_is_trusted() {
     assert!(result.is_trusted_success());
     assert!(
         result
-            .certificate_for(&test_obligation())
+            .certificate_for(0, &test_obligation())
             .expect("statement is bound")
             .is_some()
     );
@@ -155,7 +168,7 @@ fn sat_and_unknown_are_not_successes_for_an_unsat_policy() {
     let sat = run_script(CommandKind::Smt, "printf 'sat\\n'\nexit 0\n");
     assert_eq!(sat.status, ExecutionStatus::Sat);
     assert!(
-        sat.certificate_for(&test_obligation())
+        sat.certificate_for(0, &test_obligation())
             .expect("statement is bound")
             .is_none()
     );
@@ -164,7 +177,7 @@ fn sat_and_unknown_are_not_successes_for_an_unsat_policy() {
     assert_eq!(unknown.status, ExecutionStatus::Unknown);
     assert!(
         unknown
-            .certificate_for(&test_obligation())
+            .certificate_for(0, &test_obligation())
             .expect("statement is bound")
             .is_none()
     );
@@ -187,7 +200,7 @@ fn lean_sorry_warning_is_failure_without_certificate() {
     );
     assert!(
         result
-            .certificate_for(&test_obligation())
+            .certificate_for(0, &test_obligation())
             .expect("statement is bound")
             .is_none()
     );
@@ -271,20 +284,19 @@ fn a_failed_process_with_a_success_status_never_counts_as_success() {
     for exit in [Some(1), Some(0)] {
         let result = hand_built_result(ExecutionStatus::Unsat, exit);
         let report = report_of(Some(result));
-        assert_eq!(
+        // An unbound hand-built plan certifies nothing, whatever its exit code.
+        assert!(
             !report.is_success(),
-            exit != Some(0),
-            "exit {exit:?}: the aggregate must mirror the certificate rule"
+            "exit {exit:?}: an unbound row cannot make the aggregate succeed"
         );
-        assert_eq!(
-            report.obligations[0].succeeded(),
-            exit == Some(0),
-            "exit {exit:?}: `succeeded` must require a trusted success"
+        assert!(
+            !report.obligations[0].succeeded(),
+            "exit {exit:?}: an unbound plan must not pass `succeeded`"
         );
         assert_eq!(
             report.success_count(),
-            usize::from(exit == Some(0)),
-            "exit {exit:?}: `success_count` must count trusted successes only"
+            0,
+            "exit {exit:?}: `success_count` must count bound trusted successes only"
         );
     }
     assert!(!report_of(None).is_success());
@@ -296,11 +308,33 @@ fn a_failed_process_with_a_success_status_never_counts_as_success() {
 #[test]
 fn lean_sorry_count_gates_trust_even_with_a_success_status() {
     let obligation = test_obligation();
+    let bundle =
+        ObligationBundle::new("policy", Origin::new("crate", "item")).with(obligation.clone());
+    let batch = dry_run_bundle_artifacts(
+        &bundle,
+        &ArtifactLayout::new(std::env::temp_dir().join(format!(
+            "karpal-verify-runner-policy-lean-{}",
+            std::process::id()
+        ))),
+        "Policy",
+        &SmtConfig::default(),
+        &LeanConfig::new("/nonexistent/lean"),
+    )
+    .expect("dry run artifacts should be created");
+    let lean_plan = batch
+        .plans
+        .iter()
+        .find(|plan| plan.kind == CommandKind::Lean)
+        .expect("Lean plan should exist")
+        .clone();
+    let lean_digest = lean_plan
+        .binding
+        .as_ref()
+        .and_then(|binding| binding.input_digests().first().cloned())
+        .expect("Lean plan is bound");
     let mut result = hand_built_result(ExecutionStatus::Success, Some(0));
-    result.plan = sh::plan_on(CommandKind::Lean, Path::new("/nonexistent/lean"))
-        .with_statement_digest(obligation_digest(&obligation))
-        .with_artifact_digest("lean-module-digest-under-test");
-    result.artifact_digest_at_execution = Some("lean-module-digest-under-test".into());
+    result.plan = lean_plan;
+    result.artifact_digest_at_execution = Some(lean_digest);
     result.stdout = "sample.lean:4:2: warning: declaration uses 'sorry'\n".into();
     result.smt_output = None;
     result.lean_output = Some(LeanOutput {
@@ -312,7 +346,7 @@ fn lean_sorry_count_gates_trust_even_with_a_success_status() {
     assert!(!result.is_trusted_success());
     assert!(
         result
-            .certificate_for(&obligation)
+            .certificate_for(0, &obligation)
             .expect("statement is bound")
             .is_none()
     );
@@ -326,7 +360,7 @@ fn lean_sorry_count_gates_trust_even_with_a_success_status() {
     assert!(result.is_trusted_success());
     assert!(
         result
-            .certificate_for(&obligation)
+            .certificate_for(0, &obligation)
             .expect("statement is bound")
             .is_some()
     );

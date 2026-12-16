@@ -145,8 +145,6 @@ pub fn plan_on(kind: CommandKind, tool: &Path) -> InvocationPlan {
         working_directory: None,
         input_files: Vec::new(),
         obligation_id: None,
-        statement_digest: None,
-        artifact_digest: None,
-        theorem_digests: Vec::new(),
+        binding: None,
     }
 }

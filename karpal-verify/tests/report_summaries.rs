@@ -63,7 +63,10 @@ fn a_failed_smt_execution_is_a_failed_backend() {
                 backend_version: None,
                 smt_output: Some(parse_smt_output("", "failed")),
                 lean_output: None,
-                artifact_digest_at_execution: plan.artifact_digest.clone(),
+                artifact_digest_at_execution: plan
+                    .binding
+                    .as_ref()
+                    .and_then(|binding| binding.input_digests().first().cloned()),
                 output_truncated: false,
             }
         }
@@ -141,7 +144,10 @@ fn failures_are_listed_in_report_order() {
                             backend_version: None,
                             smt_output: Some(parse_smt_output("", "failed")),
                             lean_output: None,
-                            artifact_digest_at_execution: plan.artifact_digest.clone(),
+                            artifact_digest_at_execution: plan
+                                .binding
+                                .as_ref()
+                                .and_then(|binding| binding.input_digests().first().cloned()),
                             output_truncated: false,
                         }
                     } else {
@@ -154,7 +160,10 @@ fn failures_are_listed_in_report_order() {
                             backend_version: None,
                             smt_output: Some(parse_smt_output("unsat", "")),
                             lean_output: None,
-                            artifact_digest_at_execution: plan.artifact_digest.clone(),
+                            artifact_digest_at_execution: plan
+                                .binding
+                                .as_ref()
+                                .and_then(|binding| binding.input_digests().first().cloned()),
                             output_truncated: false,
                         }
                     }
@@ -171,7 +180,10 @@ fn failures_are_listed_in_report_order() {
                             backend_version: None,
                             smt_output: None,
                             lean_output: None,
-                            artifact_digest_at_execution: plan.artifact_digest.clone(),
+                            artifact_digest_at_execution: plan
+                                .binding
+                                .as_ref()
+                                .and_then(|binding| binding.input_digests().first().cloned()),
                             output_truncated: false,
                         }
                     } else {
@@ -184,7 +196,10 @@ fn failures_are_listed_in_report_order() {
                             backend_version: None,
                             smt_output: None,
                             lean_output: None,
-                            artifact_digest_at_execution: plan.artifact_digest.clone(),
+                            artifact_digest_at_execution: plan
+                                .binding
+                                .as_ref()
+                                .and_then(|binding| binding.input_digests().first().cloned()),
                             output_truncated: false,
                         }
                     }
@@ -198,7 +213,10 @@ fn failures_are_listed_in_report_order() {
                     backend_version: None,
                     smt_output: None,
                     lean_output: None,
-                    artifact_digest_at_execution: plan.artifact_digest.clone(),
+                    artifact_digest_at_execution: plan
+                        .binding
+                        .as_ref()
+                        .and_then(|binding| binding.input_digests().first().cloned()),
                     output_truncated: false,
                 },
             }
@@ -237,9 +255,7 @@ fn a_truncated_smt_stdout_is_not_trusted() {
         working_directory: None,
         input_files: Vec::new(),
         obligation_id: None,
-        statement_digest: None,
-        artifact_digest: None,
-        theorem_digests: Vec::new(),
+        binding: None,
     };
     let stdout = "unsat\n(model\n  (define-fun x () Int 1)";
     let result = ExecutionResult {

@@ -9,10 +9,10 @@ mod sh;
 use std::fs;
 
 use karpal_verify::{
-    ArtifactLayout, CommandKind, ExecutionResult, ExecutionStatus, InvocationPlan, LeanConfig,
-    LocalProcessRunner, Obligation, ObligationBundle, Origin, SmtConfig, Sort, TrustError,
-    VerifierRunner, dry_run_bundle_artifacts, execute_report, hash::sha256_hex,
-    write_bundle_artifacts,
+    ArtifactLayout, CommandKind, ExecutionResult, ExecutionStatus, InvocationError, InvocationPlan,
+    LeanConfig, LeanDriver, LocalProcessRunner, Obligation, ObligationBundle, ObligationReport,
+    Origin, SmtConfig, Sort, TrustError, VerifierRunner, dry_run_bundle_artifacts, execute_report,
+    hash::sha256_hex, parse_lean_output, parse_smt_output, write_bundle_artifacts,
 };
 
 fn digest(obligation: &Obligation) -> String {
@@ -28,6 +28,47 @@ fn one_obligation_bundle(name: &str) -> ObligationBundle {
     ))
 }
 
+fn two_row_bundle() -> ObligationBundle {
+    let origin = || Origin::new("karpal-verify", "plan_binding");
+    ObligationBundle::new("two_rows", origin())
+        .with(Obligation::associativity(
+            "alpha",
+            origin(),
+            Sort::Int,
+            "combine",
+        ))
+        .with(Obligation::associativity(
+            "beta",
+            origin(),
+            Sort::Int,
+            "combine",
+        ))
+}
+
+fn temp_root(label: &str) -> std::path::PathBuf {
+    let root = std::env::temp_dir().join(format!(
+        "karpal_verify_plan_binding_{label}_{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&root);
+    root
+}
+
+fn trusted_lean_result(plan: &InvocationPlan, input_digest: String) -> ExecutionResult {
+    ExecutionResult {
+        plan: plan.clone(),
+        status: ExecutionStatus::Success,
+        stdout: String::new(),
+        stderr: String::new(),
+        exit_code: Some(0),
+        backend_version: None,
+        smt_output: None,
+        lean_output: Some(parse_lean_output("", "")),
+        artifact_digest_at_execution: Some(input_digest),
+        output_truncated: false,
+    }
+}
+
 #[test]
 fn plans_carry_statement_and_artifact_digests() {
     let bundle = ObligationBundle::monoid(
@@ -37,11 +78,7 @@ fn plans_carry_statement_and_artifact_digests() {
         "combine",
         "e",
     );
-    let root = std::env::temp_dir().join(format!(
-        "karpal_verify_plan_binding_digests_{}",
-        std::process::id()
-    ));
-    let _ = fs::remove_dir_all(&root);
+    let root = temp_root("digests");
     let layout = ArtifactLayout::new(&root);
     let batch = write_bundle_artifacts(
         &bundle,
@@ -55,33 +92,26 @@ fn plans_carry_statement_and_artifact_digests() {
     let mut smt_or_kani = 0usize;
     let mut lean_plans = 0usize;
     for plan in &batch.plans {
+        let binding = plan.binding.as_ref().expect("plan is bound");
         match plan.kind {
             CommandKind::Smt | CommandKind::Kani => {
                 let id = plan.obligation_id.expect("plan carries obligation id");
                 let obligation = &bundle.obligations()[id];
-                assert_eq!(
-                    plan.statement_digest.as_deref(),
-                    Some(digest(obligation).as_str())
-                );
+                assert_eq!(binding.backend(), plan.kind);
+                assert_eq!(binding.position(), Some(id));
+                assert_eq!(binding.statement_digests(), [digest(obligation)].as_slice());
                 let bytes = fs::read(&plan.input_files[0]).expect("artifact should be readable");
-                assert_eq!(
-                    plan.artifact_digest.as_deref(),
-                    Some(sha256_hex(&bytes).as_str())
-                );
+                assert_eq!(binding.input_digests(), [sha256_hex(&bytes)].as_slice());
                 smt_or_kani += 1;
             }
             CommandKind::Lean => {
-                assert_eq!(plan.statement_digest, None);
-                let source = fs::read_to_string(&plan.input_files[0])
+                assert_eq!(binding.backend(), CommandKind::Lean);
+                assert_eq!(binding.position(), None);
+                let expected = bundle.obligations().iter().map(digest).collect::<Vec<_>>();
+                assert_eq!(binding.statement_digests(), expected.as_slice());
+                let source = fs::read(&plan.input_files[0])
                     .expect("lean module artifact should be readable");
-                assert_eq!(
-                    plan.artifact_digest.as_deref(),
-                    Some(sha256_hex(source.as_bytes()).as_str())
-                );
-                assert_eq!(
-                    plan.theorem_digests,
-                    bundle.obligations().iter().map(digest).collect::<Vec<_>>()
-                );
+                assert_eq!(binding.input_digests(), [sha256_hex(&source)].as_slice());
                 lean_plans += 1;
             }
         }
@@ -95,16 +125,479 @@ fn plans_carry_statement_and_artifact_digests() {
     let _ = fs::remove_dir_all(&root);
 }
 
+#[test]
+fn the_binding_records_the_written_bytes_and_the_position() {
+    let bundle = two_row_bundle();
+    let expected_theorems = vec![
+        digest(&bundle.obligations()[0]),
+        digest(&bundle.obligations()[1]),
+    ];
+    for driver in [LeanDriver::Direct, LeanDriver::LakeEnv] {
+        let label = match driver {
+            LeanDriver::Direct => "direct",
+            LeanDriver::LakeEnv => "lake_env",
+            LeanDriver::LakeBuild => "lake_build",
+        };
+        let root = temp_root(&format!("records_{label}"));
+        let layout = ArtifactLayout::new(&root);
+        let lean_config = LeanConfig::default().with_driver(driver.clone());
+        let batch = write_bundle_artifacts(
+            &bundle,
+            &layout,
+            "TwoRows",
+            &SmtConfig::default(),
+            &lean_config,
+        )
+        .expect("artifacts should be written");
+
+        let mut smt_or_kani = 0usize;
+        let mut lean_plans = 0usize;
+        for plan in &batch.plans {
+            let binding = plan.binding.as_ref().expect("plan is bound");
+            match plan.kind {
+                CommandKind::Smt | CommandKind::Kani => {
+                    let id = plan.obligation_id.expect("plan carries obligation id");
+                    assert_eq!(binding.backend(), plan.kind);
+                    assert_eq!(binding.position(), Some(id));
+                    assert_eq!(
+                        binding.statement_digests(),
+                        [digest(&bundle.obligations()[id])].as_slice()
+                    );
+                    let bytes =
+                        fs::read(&plan.input_files[0]).expect("artifact should be readable");
+                    assert_eq!(binding.input_digests(), [sha256_hex(&bytes)].as_slice());
+                    smt_or_kani += 1;
+                }
+                CommandKind::Lean => {
+                    assert_eq!(binding.backend(), CommandKind::Lean);
+                    assert_eq!(binding.position(), None);
+                    assert_eq!(
+                        binding.statement_digests(),
+                        expected_theorems.as_slice(),
+                        "the module binding lists theorem digests in bundle order"
+                    );
+                    let module_bytes =
+                        fs::read(&plan.input_files[0]).expect("lean module should be readable");
+                    assert_eq!(
+                        binding.input_digests()[0],
+                        sha256_hex(&module_bytes),
+                        "module digest is the first input digest"
+                    );
+                    match driver {
+                        LeanDriver::Direct => assert_eq!(binding.input_digests().len(), 1),
+                        LeanDriver::LakeEnv => {
+                            assert_eq!(binding.input_digests().len(), 3);
+                            let lakefile = fs::read(&plan.input_files[1])
+                                .expect("lakefile should be readable");
+                            let toolchain = fs::read(&plan.input_files[2])
+                                .expect("lean-toolchain should be readable");
+                            assert_eq!(binding.input_digests()[1], sha256_hex(&lakefile));
+                            assert_eq!(binding.input_digests()[2], sha256_hex(&toolchain));
+                        }
+                        LeanDriver::LakeBuild => unreachable!("LakeBuild cannot bind"),
+                    }
+                    lean_plans += 1;
+                }
+            }
+        }
+        assert_eq!(smt_or_kani, 4, "two SMT and two Kani plans expected");
+        assert_eq!(lean_plans, 1);
+
+        let dry = dry_run_bundle_artifacts(
+            &bundle,
+            &ArtifactLayout::new(root.join("dry")),
+            "TwoRows",
+            &SmtConfig::default(),
+            &lean_config,
+        )
+        .expect("dry run artifacts should be created");
+        assert_eq!(dry.plans.len(), batch.plans.len());
+        for (written, planned) in batch.plans.iter().zip(&dry.plans) {
+            assert_eq!(written.kind, planned.kind);
+            assert_eq!(written.obligation_id, planned.obligation_id);
+            assert_eq!(
+                planned.binding, written.binding,
+                "dry run must bind the bytes it would write"
+            );
+        }
+        let _ = fs::remove_dir_all(&root);
+    }
+}
+
+#[test]
+fn a_binding_cannot_be_built_by_a_caller() {
+    // The struct literal below compiles with binding: None, but a caller cannot
+    // construct a PlanBinding at all (see the compile_fail doc test on
+    // PlanBinding in command.rs).
+    let plan = InvocationPlan {
+        kind: CommandKind::Smt,
+        executable: "z3".into(),
+        args: Vec::new(),
+        working_directory: None,
+        input_files: Vec::new(),
+        obligation_id: None,
+        binding: None,
+    };
+    assert_eq!(plan.binding, None);
+}
+
+#[test]
+fn a_hand_built_plan_certifies_nothing() {
+    let obligation = Obligation::associativity(
+        "law",
+        Origin::new("karpal-verify", "plan_binding"),
+        Sort::Int,
+        "combine",
+    );
+    for kind in [CommandKind::Smt, CommandKind::Lean, CommandKind::Kani] {
+        let plan = InvocationPlan {
+            kind,
+            executable: "tool".into(),
+            args: vec!["input".into()],
+            working_directory: None,
+            input_files: vec!["input".into()],
+            obligation_id: Some(0),
+            binding: None,
+        };
+        let (status, stdout, smt_output, lean_output) = match kind {
+            CommandKind::Smt => (
+                ExecutionStatus::Unsat,
+                "unsat",
+                Some(parse_smt_output("unsat", "")),
+                None,
+            ),
+            CommandKind::Lean => (
+                ExecutionStatus::Success,
+                "",
+                None,
+                Some(parse_lean_output("", "")),
+            ),
+            CommandKind::Kani => (
+                ExecutionStatus::Success,
+                "VERIFICATION:- SUCCESSFUL",
+                None,
+                None,
+            ),
+        };
+        let result = ExecutionResult {
+            plan,
+            status,
+            stdout: stdout.into(),
+            stderr: String::new(),
+            exit_code: Some(0),
+            backend_version: None,
+            smt_output,
+            lean_output,
+            artifact_digest_at_execution: None,
+            output_truncated: false,
+        };
+        assert!(
+            result.is_trusted_success(),
+            "{kind:?} transcript should be trusted"
+        );
+        assert_eq!(
+            result.certificate_for(0, &obligation),
+            Err(TrustError::Unbound),
+            "{kind:?} unbound plan must certify nothing"
+        );
+        let report = ObligationReport {
+            obligation_id: 0,
+            obligation: obligation.clone(),
+            obligation_name: "law".into(),
+            summary: obligation.summary(),
+            artifact_path: None,
+            lean_theorem_ref: None,
+            lean_diagnostics: Vec::new(),
+            result: Some(result),
+            certificate: None,
+            kani_result: None,
+            kani_certificate: None,
+            lean_certificate: None,
+        };
+        assert!(
+            !report.succeeded(),
+            "{kind:?} unbound row must not be promoted by succeeded()"
+        );
+    }
+}
+
+#[test]
+fn certificate_for_matches_the_position_not_membership() {
+    let bundle = two_row_bundle();
+    let batch = dry_run_bundle_artifacts(
+        &bundle,
+        &ArtifactLayout::new(temp_root("position_not_membership")),
+        "TwoRows",
+        &SmtConfig::default(),
+        &LeanConfig::default(),
+    )
+    .expect("dry run artifacts should be created");
+    let alpha = &bundle.obligations()[0];
+    let beta = &bundle.obligations()[1];
+
+    let lean_plan = batch
+        .plans
+        .iter()
+        .find(|plan| plan.kind == CommandKind::Lean)
+        .expect("Lean plan should exist")
+        .clone();
+    let lean_digest = lean_plan
+        .binding
+        .as_ref()
+        .and_then(|binding| binding.input_digests().first().cloned())
+        .expect("Lean plan is bound");
+    let lean_result = trusted_lean_result(&lean_plan, lean_digest);
+    assert!(matches!(
+        lean_result.certificate_for(1, alpha),
+        Err(TrustError::Mismatch { .. })
+    ));
+    assert!(matches!(
+        lean_result.certificate_for(2, alpha),
+        Err(TrustError::Mismatch { .. })
+    ));
+    let cert = lean_result
+        .certificate_for(0, alpha)
+        .expect("alpha at position 0 should not error")
+        .expect("alpha at position 0 should receive a certificate");
+    assert_eq!(
+        cert.obligation_digest.as_deref(),
+        Some(digest(alpha).as_str())
+    );
+    assert!(
+        cert.witness_ref.ends_with(":0"),
+        "module witness should carry the theorem index: {}",
+        cert.witness_ref
+    );
+
+    let beta_plan = batch
+        .plan(CommandKind::Smt, 1)
+        .expect("SMT plan for beta should exist")
+        .clone();
+    let beta_digest = beta_plan
+        .binding
+        .as_ref()
+        .and_then(|binding| binding.input_digests().first().cloned())
+        .expect("SMT plan is bound");
+    let smt_result = ExecutionResult {
+        plan: beta_plan,
+        status: ExecutionStatus::Unsat,
+        stdout: "unsat".into(),
+        stderr: String::new(),
+        exit_code: Some(0),
+        backend_version: None,
+        smt_output: Some(parse_smt_output("unsat", "")),
+        lean_output: None,
+        artifact_digest_at_execution: Some(beta_digest),
+        output_truncated: false,
+    };
+    assert!(matches!(
+        smt_result.certificate_for(0, beta),
+        Err(TrustError::Mismatch { .. })
+    ));
+    assert!(
+        smt_result
+            .certificate_for(1, beta)
+            .expect("beta at position 1 should not error")
+            .is_some()
+    );
+}
+
+#[test]
+fn a_bound_plan_whose_kind_was_edited_is_refused() {
+    let bundle = one_obligation_bundle("law");
+    let batch = dry_run_bundle_artifacts(
+        &bundle,
+        &ArtifactLayout::new(temp_root("edited_kind")),
+        "One",
+        &SmtConfig::default(),
+        &LeanConfig::default(),
+    )
+    .expect("dry run artifacts should be created");
+    let smt_plan = batch
+        .plan(CommandKind::Smt, 0)
+        .expect("SMT plan should exist")
+        .clone();
+    let edited = InvocationPlan {
+        kind: CommandKind::Lean,
+        ..smt_plan.clone()
+    };
+    let digest = smt_plan
+        .binding
+        .as_ref()
+        .and_then(|binding| binding.input_digests().first().cloned())
+        .expect("SMT plan is bound");
+    let result = trusted_lean_result(&edited, digest);
+    match result.certificate_for(0, &bundle.obligations()[0]) {
+        Err(TrustError::Mismatch { expected, found }) => {
+            assert_eq!(expected, "Smt");
+            assert_eq!(found.as_deref(), Some("Lean"));
+        }
+        other => panic!("expected kind mismatch, got {other:?}"),
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn an_extra_argument_naming_the_input_is_refused() {
+    let _data = sh::acquire();
+    let root = temp_root("extra_argument");
+    let marker = root.join("marker");
+    let script = format!("touch '{}'\nprintf 'unsat\\n'\nexit 0\n", marker.display());
+    let tool = sh::sh_tool(&script);
+    let tool = tool.to_str().expect("fixture path is UTF-8");
+    // The constructor receives three configured arguments, so it pushes the
+    // checked script at index 3; injecting the copy at that index keeps the
+    // checked input last and makes index 3 the offending argument.
+    let smt = SmtConfig::new(tool)
+        .with_arg("--a")
+        .with_arg("--b")
+        .with_arg("--c");
+    let bundle = one_obligation_bundle("x");
+    let layout = ArtifactLayout::new(&root);
+    let batch = write_bundle_artifacts(&bundle, &layout, "One", &smt, &LeanConfig::default())
+        .expect("artifacts should be written");
+    let mut plan = batch
+        .plan(CommandKind::Smt, 0)
+        .expect("SMT plan should exist")
+        .clone();
+    assert_eq!(plan.args.len(), 4);
+    let copy = root.join("copy.smt2");
+    fs::copy(&plan.input_files[0], &copy).expect("script copy should succeed");
+    plan.args.insert(
+        plan.args.len() - 1,
+        copy.to_str().expect("copy path is UTF-8").into(),
+    );
+    assert_eq!(plan.args.len(), 5);
+
+    let result = LocalProcessRunner::new().run(&plan);
+    assert_eq!(result.status, ExecutionStatus::Failure);
+    assert_eq!(result.exit_code, None);
+    assert_eq!(
+        result.stderr,
+        "ambiguous input: argument 3 also names the checked input"
+    );
+    assert!(!marker.exists(), "the fixture must never have been spawned");
+    sh::cleanup();
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_displaced_input_is_refused() {
+    let _data = sh::acquire();
+    let root = temp_root("displaced_input");
+    let marker = root.join("marker");
+    let script = format!("touch '{}'\nprintf 'unsat\\n'\nexit 0\n", marker.display());
+    let tool = sh::sh_tool(&script);
+    let tool = tool.to_str().expect("fixture path is UTF-8");
+    let smt = SmtConfig::new(tool).with_arg("--smt2");
+    let bundle = one_obligation_bundle("x");
+    let layout = ArtifactLayout::new(&root);
+    let batch = write_bundle_artifacts(&bundle, &layout, "One", &smt, &LeanConfig::default())
+        .expect("artifacts should be written");
+    let mut plan = batch
+        .plan(CommandKind::Smt, 0)
+        .expect("SMT plan should exist")
+        .clone();
+    assert_eq!(plan.args.len(), 2);
+    plan.args.rotate_left(1);
+
+    let result = LocalProcessRunner::new().run(&plan);
+    assert_eq!(result.status, ExecutionStatus::Failure);
+    assert_eq!(result.exit_code, None);
+    assert_eq!(result.stderr, "the input is not the last argument");
+    assert!(!marker.exists(), "the fixture must never have been spawned");
+    sh::cleanup();
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[cfg(unix)]
+#[test]
+fn project_inputs_are_hashed_against_the_binding() {
+    let _data = sh::acquire();
+    let root = temp_root("project_inputs");
+    let marker = root.join("marker");
+    let tool = sh::sh_tool(&format!("touch '{}'\nexit 0\n", marker.display()));
+    let tool = tool.to_str().expect("fixture path is UTF-8");
+    let bundle = one_obligation_bundle("x");
+    let layout = ArtifactLayout::new(&root);
+    let lean = LeanConfig::default()
+        .with_driver(LeanDriver::LakeEnv)
+        .with_lake_executable(tool);
+    let batch = write_bundle_artifacts(
+        &bundle,
+        &layout,
+        "LakeProject",
+        &SmtConfig::default(),
+        &lean,
+    )
+    .expect("artifacts should be written");
+    let plan = batch
+        .plans
+        .iter()
+        .find(|plan| plan.kind == CommandKind::Lean)
+        .expect("Lean plan should exist")
+        .clone();
+    assert_eq!(plan.input_files.len(), 3);
+    let lakefile_path = plan.input_files[1].clone();
+    let original = fs::read(&lakefile_path).expect("lakefile should be readable");
+    fs::write(&lakefile_path, b"// changed after export\n").expect("lakefile should be modified");
+
+    let changed = LocalProcessRunner::new().run(&plan);
+    assert_eq!(changed.status, ExecutionStatus::Failure);
+    assert_eq!(changed.exit_code, None);
+    assert_eq!(
+        changed.stderr,
+        format!("project input changed after export: {lakefile_path}")
+    );
+    assert!(
+        !marker.exists(),
+        "the fixture must not run when a project input changed"
+    );
+
+    fs::write(&lakefile_path, &original).expect("lakefile should be restored");
+    let restored = LocalProcessRunner::new().run(&plan);
+    assert_eq!(restored.status, ExecutionStatus::Success);
+    assert_eq!(restored.exit_code, Some(0));
+    assert!(
+        marker.exists(),
+        "the restored plan should execute the fixture"
+    );
+    sh::cleanup();
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn lake_build_is_refused_at_construction() {
+    let root = temp_root("lake_build");
+    let module = root.join("lean").join("KarpalVerify.lean");
+    let error = InvocationPlan::lean(
+        &LeanConfig::default().with_driver(LeanDriver::LakeBuild),
+        &module,
+    )
+    .expect_err("LakeBuild must be refused at construction");
+    assert!(
+        matches!(
+            error,
+            InvocationError::UnsupportedDriver {
+                driver: "LakeBuild",
+                ..
+            }
+        ),
+        "unexpected error: {error:?}"
+    );
+    assert!(
+        !root.exists(),
+        "refused construction must create no file or directory"
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn a_rewritten_artifact_is_not_executed() {
     let _data = sh::acquire();
     let bundle = one_obligation_bundle("x");
-    let root = std::env::temp_dir().join(format!(
-        "karpal_verify_plan_binding_rewritten_{}",
-        std::process::id()
-    ));
-    let _ = fs::remove_dir_all(&root);
+    let root = temp_root("rewritten");
     fs::create_dir_all(&root).expect("root should be created");
     let marker = root.join("marker");
     let script = format!("touch '{}'\nprintf 'unsat\\n'\nexit 0\n", marker.display());
@@ -144,7 +637,7 @@ fn a_rewritten_artifact_is_not_executed() {
     );
     let obligation = &bundle.obligations()[0];
     assert!(matches!(
-        result.certificate_for(obligation),
+        result.certificate_for(0, obligation),
         Err(TrustError::ArtifactMismatch { .. })
     ));
 
@@ -163,11 +656,7 @@ fn a_certificate_is_served_only_for_the_bound_statement() {
         Sort::Int,
         "combine",
     );
-    let root = std::env::temp_dir().join(format!(
-        "karpal_verify_plan_binding_certificate_{}",
-        std::process::id()
-    ));
-    let _ = fs::remove_dir_all(&root);
+    let root = temp_root("certificate");
     let tool = sh::sh_tool("printf 'unsat\\n'\nexit 0\n");
     let smt = SmtConfig::new(tool.to_str().expect("fixture path is UTF-8"));
     let layout = ArtifactLayout::new(&root);
@@ -188,7 +677,7 @@ fn a_certificate_is_served_only_for_the_bound_statement() {
     assert!(result.is_trusted_success());
 
     let cert = result
-        .certificate_for(&bound)
+        .certificate_for(0, &bound)
         .expect("bound statement should not error")
         .expect("trusted success should serve a certificate");
     assert_eq!(
@@ -196,29 +685,32 @@ fn a_certificate_is_served_only_for_the_bound_statement() {
         Some(digest(&bound).as_str())
     );
 
+    let expected_found = Some(format!(
+        "position Some(0), statement digests {:?}",
+        vec![digest(&bound)]
+    ));
     let error = result
-        .certificate_for(&other)
+        .certificate_for(0, &other)
         .expect_err("a different statement must be refused");
     assert_eq!(
         error,
         TrustError::Mismatch {
             expected: digest(&other),
-            found: Some(digest(&bound)),
+            found: expected_found.clone(),
         }
     );
 
+    let kani_plan = batch
+        .plan(CommandKind::Kani, 0)
+        .expect("Kani plan should exist")
+        .clone();
+    let kani_digest = kani_plan
+        .binding
+        .as_ref()
+        .and_then(|binding| binding.input_digests().first().cloned())
+        .expect("Kani plan is bound");
     let kani_result = ExecutionResult {
-        plan: InvocationPlan {
-            kind: CommandKind::Kani,
-            executable: "kani".into(),
-            args: Vec::new(),
-            working_directory: None,
-            input_files: Vec::new(),
-            obligation_id: Some(0),
-            statement_digest: Some(digest(&bound)),
-            artifact_digest: Some("kani-harness-digest-under-test".into()),
-            theorem_digests: Vec::new(),
-        },
+        plan: kani_plan,
         status: ExecutionStatus::Success,
         stdout: "VERIFICATION:- SUCCESSFUL".into(),
         stderr: String::new(),
@@ -226,26 +718,27 @@ fn a_certificate_is_served_only_for_the_bound_statement() {
         backend_version: None,
         smt_output: None,
         lean_output: None,
-        artifact_digest_at_execution: Some("kani-harness-digest-under-test".into()),
+        artifact_digest_at_execution: Some(kani_digest),
         output_truncated: false,
     };
     assert!(
         kani_result
-            .certificate_for(&bound)
+            .certificate_for(0, &bound)
             .expect("bound statement should not error")
             .is_some()
     );
     let kani_error = kani_result
-        .certificate_for(&other)
+        .certificate_for(0, &other)
         .expect_err("a Kani plan bound to another statement must be refused");
     assert_eq!(
         kani_error,
         TrustError::Mismatch {
             expected: digest(&other),
-            found: Some(digest(&bound)),
+            found: expected_found,
         }
     );
 
+    sh::cleanup();
     let _ = fs::remove_dir_all(&root);
 }
 
