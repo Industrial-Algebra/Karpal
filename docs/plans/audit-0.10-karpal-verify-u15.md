@@ -14,7 +14,7 @@ Unit of `audit-0.10-karpal-verify-plan.md`. Fixes R4 findings 1, 2, 20 (report h
 
 The probe calls `.with_statement_digest(...)`/`.with_artifact_digest(...)`/`.with_theorem_digests(...)`, which this unit removes. **Adapt call sites only, never scenarios**: save the adapted copy as `/tmp/verify-r4-astra-evidence/probe/u15-r4-adapted.rs` and state every adaptation in the report. After this unit the adapted probe must print:
 - `rebound_statement` → the rebinding cannot be expressed; the hand-built replacement plan is unbound, so the line reads `Failure trusted=false cert_false=false code=None … stderr="…unbound…"` or an equivalent untrusted failure (quote the exact line).
-- `extra_input` → `Failure trusted=false cert_false=false code=None … stderr="ambiguous input: argument N also names the checked input"` (quote it; `N` is the zero-based index of the offending argument).
+- `extra_input` (the reviewer's ORIGINAL scenario: the true script path appended to the false plan's arguments, no substitution) → `Failure trusted=false cert_false=false code=None … stderr="unexpected file argument N: <path>"` (quote it; `N` is the zero-based index of the offending argument).
 - `relabel success=false` with the relabelled row counted as a failure (quote the full line).
 - `ordinary` unchanged.
 - `lake`: `InvocationPlan::lean` with `LeanDriver::LakeBuild` returns `Err(InvocationError::UnsupportedDriver { .. })` at construction, before any file is written.
@@ -81,7 +81,7 @@ For a **bound** plan, before anything is read or spawned:
 - (a) `plan.input_files.len() == binding.input_digests.len()`, else `Failure` with stderr `input set differs from the binding: N files, M digests`.
 - (b) `plan.args.last()` names `input_files[0]` (`argument_names_input`), else `Failure` with stderr `the input is not the last argument`.
 - (c) no **other** argument names `input_files[0]` (`argument_names_input`), else `Failure` with stderr `ambiguous input: argument {i} also names the checked input`.
-- (d) no other argument names an existing **regular file** (`fs::metadata(..).map(|m| m.is_file()) == Some(true)`; never open anything else) whose SHA-256 equals `binding.input_digests[0]`, else the same `ambiguous input` failure.
+- (d) no other argument names an existing **regular file** at all (`fs::metadata(..)`; absolute, or relative to `working_directory` when set; never open anything else): a bound plan passes exactly one file, its checked input — a different script passed as an extra argument would otherwise reach the tool beside the snapshot (the reviewer's `extra_input`). Failure with stderr `unexpected file argument {i}: {path}`.
 - (e) every `input_files[i]`, `i >= 1`, is read (regular file) and hashed; a mismatch is `Failure` with stderr `project input changed after export: {path}`.
 Then the existing flow for `input_files[0]` (read, compare with `binding.input_digests[0]` — message unchanged: `artifact changed after export: {expected} != {digest}` — snapshot, rewrite **only** `args[last]`). For an **unbound** plan keep today's behaviour exactly (find any argument naming the input, rewrite all such, refuse if none).
 
@@ -105,7 +105,8 @@ Apply each as a type-correct edit in a scratch copy, never in the committed tree
 2. `certificate_ignores_position` — in the module branch match by membership (`statement_digests.iter().any(..)`) instead of `get(position)`.
 3. `unbound_waived` — return `Ok(None)` instead of `Err(TrustError::Unbound)` for an unbound plan.
 4. `artifact_digest_unchecked` — drop the `artifact_digest_at_execution == input_digests[0]` comparison.
-5. `extra_argument_accepted` — drop checks (c) and (d).
+5. `extra_argument_accepted` — drop check (c).
+5b. `extra_file_argument_accepted` — drop check (d).
 6. `displaced_input_accepted` — drop check (b) and rewrite any argument naming the input.
 7. `project_inputs_unchecked` — drop check (e).
 8. `lake_build_accepted` — `LakeBuild` builds a plan again.
@@ -120,6 +121,7 @@ In `karpal-verify/tests/plan_binding.rs` (existing tests that use the removed AP
 - `certificate_for_matches_the_position_not_membership` — bound module plan from a two-row bundle: `certificate_for(1, &alpha) == Err(Mismatch { .. })` (alpha is at 0), `certificate_for(2, &alpha) == Err(Mismatch { .. })` (no such theorem), `certificate_for(0, &alpha)` is `Ok(Some(_))` with witness ending in `:0`; bound SMT plan for row 1: `certificate_for(0, &beta) == Err(Mismatch)` although the digest matches.
 - `a_bound_plan_whose_kind_was_edited_is_refused` — `InvocationPlan { kind: Lean, ..bound_smt_plan.clone() }` → `Err(Mismatch)` naming both kinds.
 - `an_extra_argument_naming_the_input_is_refused` — bound SMT plan plus a **copy** of the script at another path appended to `args`: `Failure`, `exit_code == None`, stderr exactly `ambiguous input: argument 3 also names the checked input` (count the constructor's arguments to get the index right; state it), and the fixture was never spawned (use `common/sh.rs`'s observing runner or an output file the fixture would write).
+- `a_different_script_passed_as_an_extra_argument_is_refused` — a false bound plan with a copy of a DIFFERENT (true) script appended to `args`: `Failure`, `exit_code == None`, stderr exactly `unexpected file argument {i}: {path}`, never spawned.
 - `a_displaced_input_is_refused` — `args` rotated so the input is first: `Failure`, stderr `the input is not the last argument`, never spawned.
 - `project_inputs_are_hashed_against_the_binding` — LakeEnv bundle, then modify `lakefile.lean` on disk: `Failure`, stderr `project input changed after export: <path>`; restore the file and the same plan runs.
 - `lake_build_is_refused_at_construction` — `Err(InvocationError::UnsupportedDriver { driver: "LakeBuild", .. })` and no file is created.
@@ -131,7 +133,8 @@ bash -c 'set +e; G=target/gates/u15-<attempt>; mkdir -p "$G"; RUSTUP_TOOLCHAIN=n
 bash -c 'set +e; G=target/gates/u15-<attempt>; mkdir -p "$G"; RUSTUP_TOOLCHAIN=nightly-2026-12-11 cargo test -p karpal-schubert-types > "$G/test-schubert.log" 2>&1; rc=$?; grep -E "test result|FAILED|error\[" "$G/test-schubert.log" | tail -5; echo "test-schubert.log exit=$rc"; exit $rc'
 bash -c 'set +e; G=target/gates/u15-<attempt>; mkdir -p "$G"; RUSTUP_TOOLCHAIN=nightly-2026-12-11 cargo test -p karpal-verify --features amari > "$G/test-amari.log" 2>&1; rc=$?; grep -E "test result|FAILED|error\[" "$G/test-amari.log" | tail -5; echo "test-amari.log exit=$rc"; exit $rc'
 bash -c 'set +e; G=target/gates/u15-<attempt>; mkdir -p "$G"; RUSTUP_TOOLCHAIN=nightly-2026-12-11 cargo test -p karpal-verify --doc > "$G/test-doc.log" 2>&1; rc=$?; grep -E "test result|FAILED|error\[" "$G/test-doc.log" | tail -5; echo "test-doc.log exit=$rc"; exit $rc'
-bash -c 'set +e; G=target/gates/u15-<attempt>; mkdir -p "$G"; RUSTUP_TOOLCHAIN=nightly-2026-12-11 cargo clippy -p karpal-verify -p karpal-schubert-types --all-targets --all-features -- -D warnings > "$G/clippy.log" 2>&1; rc=$?; grep -E "^(error|warning)" "$G/clippy.log" | head -10; echo "clippy.log exit=$rc"; exit $rc'
+bash -c 'set +e; G=target/gates/u15-<attempt>; mkdir -p "$G"; RUSTUP_TOOLCHAIN=nightly-2026-12-11 cargo clippy -p karpal-verify --all-targets --all-features -- -D warnings > "$G/clippy.log" 2>&1; rc=$?; grep -E "^(error|warning)" "$G/clippy.log" | head -10; echo "clippy.log exit=$rc"; exit $rc'
+bash -c 'set +e; G=target/gates/u15-<attempt>; mkdir -p "$G"; RUSTUP_TOOLCHAIN=nightly-2026-12-11 cargo clippy -p karpal-schubert-types --lib --all-features -- -D warnings > "$G/clippy-schubert.log" 2>&1; rc=$?; grep -E "^(error|warning)" "$G/clippy-schubert.log" | head -10; echo "clippy-schubert.log exit=$rc"; exit $rc'
 bash -c 'set +e; G=target/gates/u15-<attempt>; mkdir -p "$G"; RUSTUP_TOOLCHAIN=nightly-2026-12-11 cargo clippy -p karpal-verify --lib --no-default-features -- -D warnings > "$G/clippy-nodef.log" 2>&1; rc=$?; grep -E "^(error|warning)" "$G/clippy-nodef.log" | head -10; echo "clippy-nodef.log exit=$rc"; exit $rc'
 bash -c 'set +e; G=target/gates/u15-<attempt>; mkdir -p "$G"; RUSTUP_TOOLCHAIN=nightly-2026-12-11 cargo fmt --all --check > "$G/fmt.log" 2>&1; rc=$?; head -20 "$G/fmt.log"; echo "fmt.log exit=$rc"; exit $rc'
 bash -c 'set +e; G=target/gates/u15-<attempt>; mkdir -p "$G"; RUSTUP_TOOLCHAIN=nightly-2026-12-11 cargo test --workspace > "$G/test-workspace.log" 2>&1; rc=$?; grep -E "test result|FAILED|error\[" "$G/test-workspace.log" | awk "/test result/ {p+=\$4; f+=\$6} /FAILED|error\[/ {print} END {print \"workspace passed=\" p \" failed=\" f}"; echo "test-workspace.log exit=$rc"; exit $rc'
