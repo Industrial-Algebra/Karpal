@@ -42,6 +42,83 @@ pub fn string(s: &str) -> String {
     out
 }
 
+/// Decode the string value of `key` from a single JSON diagnostic record.
+///
+/// This is a decoder for diagnostic records, not a general JSON parser: it
+/// locates `"key"` followed by whitespace and `:`, then a JSON string value,
+/// and decodes the JSON escapes `\"`, `\\`, `\/`, `\b`, `\f`, `\n`, `\r`,
+/// `\t`, and `\uXXXX` (combining UTF-16 surrogate pairs). An unpaired
+/// surrogate, an invalid escape, or a non-string/missing value yields `None`.
+pub fn decode_json_string_value(line: &str, key: &str) -> Option<String> {
+    let needle = string(key);
+    let key_start = line.find(&needle)?;
+    let mut rest = line[key_start + needle.len()..].chars().peekable();
+
+    while rest.peek().is_some_and(|c| c.is_whitespace()) {
+        rest.next();
+    }
+    if rest.next()? != ':' {
+        return None;
+    }
+    while rest.peek().is_some_and(|c| c.is_whitespace()) {
+        rest.next();
+    }
+    if rest.next()? != '"' {
+        return None;
+    }
+
+    let mut out = String::new();
+    loop {
+        let ch = rest.next()?;
+        match ch {
+            '"' => return Some(out),
+            '\\' => {
+                let escape = rest.next()?;
+                match escape {
+                    '"' => out.push('"'),
+                    '\\' => out.push('\\'),
+                    '/' => out.push('/'),
+                    'b' => out.push('\u{08}'),
+                    'f' => out.push('\u{0c}'),
+                    'n' => out.push('\n'),
+                    'r' => out.push('\r'),
+                    't' => out.push('\t'),
+                    'u' => {
+                        let high = read_hex4(&mut rest)?;
+                        let code_point = if (0xD800..=0xDBFF).contains(&high) {
+                            if rest.next()? != '\\' || rest.next()? != 'u' {
+                                return None;
+                            }
+                            let low = read_hex4(&mut rest)?;
+                            if !(0xDC00..=0xDFFF).contains(&low) {
+                                return None;
+                            }
+                            0x10000 + ((high - 0xD800) << 10) + (low - 0xDC00)
+                        } else if (0xDC00..=0xDFFF).contains(&high) {
+                            return None;
+                        } else {
+                            high
+                        };
+                        out.push(char::from_u32(code_point)?);
+                    }
+                    _ => return None,
+                }
+            }
+            c if (c as u32) < 0x20 => return None,
+            c => out.push(c),
+        }
+    }
+}
+
+fn read_hex4(chars: &mut impl Iterator<Item = char>) -> Option<u32> {
+    let mut value = 0u32;
+    for _ in 0..4 {
+        let digit = chars.next()?.to_digit(16)?;
+        value = (value << 4) | digit;
+    }
+    Some(value)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -71,5 +148,37 @@ mod tests {
     #[test]
     fn non_ascii_passes_through() {
         assert_eq!(escape_string("αβ→"), "αβ→");
+    }
+
+    #[test]
+    fn decodes_escapes() {
+        let line = r#"{"k":"a\"b\\c\nd\u0041\/\b\f\r\t"}"#;
+        assert_eq!(
+            decode_json_string_value(line, "k").as_deref(),
+            Some("a\"b\\c\ndA/\u{08}\u{0c}\r\t")
+        );
+    }
+
+    #[test]
+    fn decodes_a_surrogate_pair_to_one_scalar() {
+        let line = r#"{"message":"\uD83D\uDE00"}"#;
+        assert_eq!(
+            decode_json_string_value(line, "message").as_deref(),
+            Some("\u{1f600}")
+        );
+    }
+
+    #[test]
+    fn rejects_unpaired_surrogates_invalid_escapes_missing_keys_and_tolerates_whitespace() {
+        assert_eq!(decode_json_string_value(r#"{"k":"\uD83D"}"#, "k"), None);
+        assert_eq!(decode_json_string_value(r#"{"k":"\uDE00"}"#, "k"), None);
+        assert_eq!(decode_json_string_value(r#"{"k":"\uD83Dx"}"#, "k"), None);
+        assert_eq!(decode_json_string_value(r#"{"k":"\q"}"#, "k"), None);
+        assert_eq!(decode_json_string_value(r#"{"k":"\uZZZZ"}"#, "k"), None);
+        assert_eq!(decode_json_string_value(r#"{"other":"v"}"#, "k"), None);
+        assert_eq!(
+            decode_json_string_value(r#"{ "k" : "v" }"#, "k").as_deref(),
+            Some("v")
+        );
     }
 }

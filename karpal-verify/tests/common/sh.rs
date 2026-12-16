@@ -18,6 +18,7 @@ use std::{
         OnceLock,
         atomic::{AtomicUsize, Ordering},
     },
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 #[cfg(unix)]
@@ -34,22 +35,47 @@ fn fixture_root() -> &'static Path {
     })
 }
 
-/// Write `script` to a unique executable file under the per-process temp root
-/// and return its path; the file runs the script and exits with its status.
-/// Caller removes nothing (the directory name embeds the pid).
+/// Write `script` once to a unique executable file under the per-process temp
+/// root and return its path. The name embeds the pid, process-wide counter, and
+/// nanosecond timestamp. The written bytes are re-read and compared, so a torn
+/// write is reported as a fixture failure. Callers invoke it as
+/// `/bin/sh <path> <args>` (via `plan_on`), so the script file is never executed
+/// directly.
 pub fn sh_tool(script: &str) -> PathBuf {
     static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
     let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-    let path = fixture_root().join(format!("tool_{id}.sh"));
-    fs::write(&path, format!("#!/bin/sh\n{script}")).expect("sh fixture should be written");
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("system clock should be after the epoch")
+        .as_nanos();
+    let path = fixture_root().join(format!("tool_{}_{id}_{nanos}.sh", std::process::id()));
+    let content = format!("#!/bin/sh\n{script}");
+    fs::write(&path, &content)
+        .unwrap_or_else(|error| panic!("sh fixture write failed for {}: {error}", path.display()));
     #[cfg(unix)]
     {
         let mut permissions = fs::metadata(&path)
-            .expect("sh fixture metadata should be readable")
+            .unwrap_or_else(|error| {
+                panic!("sh fixture metadata failed for {}: {error}", path.display())
+            })
             .permissions();
         permissions.set_mode(0o755);
-        fs::set_permissions(&path, permissions).expect("sh fixture should be executable");
+        fs::set_permissions(&path, permissions).unwrap_or_else(|error| {
+            panic!("sh fixture chmod failed for {}: {error}", path.display())
+        });
     }
+    let read_back = fs::read_to_string(&path).unwrap_or_else(|error| {
+        panic!(
+            "sh fixture read-back failed for {}: {error}",
+            path.display()
+        )
+    });
+    assert_eq!(
+        read_back,
+        content,
+        "sh fixture content verification failed for {}",
+        path.display()
+    );
     path
 }
 
@@ -70,11 +96,12 @@ pub fn data_file(content: &str) -> (PathBuf, String) {
 pub fn plan_on(kind: CommandKind, tool: &Path) -> InvocationPlan {
     InvocationPlan {
         kind,
-        executable: tool
-            .to_str()
-            .expect("sh fixture path must be UTF-8")
-            .to_string(),
-        args: Vec::new(),
+        executable: "/bin/sh".to_string(),
+        args: vec![
+            tool.to_str()
+                .expect("sh fixture path must be UTF-8")
+                .to_string(),
+        ],
         working_directory: None,
         input_files: Vec::new(),
         obligation_id: None,

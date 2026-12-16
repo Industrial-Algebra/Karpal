@@ -10,7 +10,8 @@ mod sh;
 use karpal_verify::LocalProcessRunner;
 use karpal_verify::{
     CommandKind, ExecutionResult, ExecutionStatus, InvocationPlan, LeanDiagnostic, LeanOutput,
-    SmtVerdict, VerifierRunner, parse_lean_output, parse_smt_output,
+    Obligation, Origin, SmtOutput, SmtVerdict, Sort, VerifierRunner, hash::sha256_hex,
+    parse_lean_output, parse_smt_output,
 };
 
 #[cfg(unix)]
@@ -178,7 +179,7 @@ fn a_stored_lean_success_with_an_error_diagnostic_is_untrusted() {
     let result = ExecutionResult {
         plan: sample_plan(CommandKind::Lean),
         status: ExecutionStatus::Success,
-        stdout: String::new(),
+        stdout: "KarpalVerify.lean:3:1: error: bad proof\n".into(),
         stderr: String::new(),
         exit_code: Some(0),
         backend_version: None,
@@ -194,6 +195,7 @@ fn a_stored_lean_success_with_an_error_diagnostic_is_untrusted() {
             }],
             theorem_hits: Vec::new(),
             sorry_count: 0,
+            malformed_lines: Vec::new(),
         }),
         artifact_digest_at_execution: None,
     };
@@ -218,7 +220,90 @@ fn sample_plan(kind: CommandKind) -> InvocationPlan {
 fn run_script(kind: CommandKind, script: &str) -> ExecutionResult {
     let tool = sh::sh_tool(script);
     let plan = sh::plan_on(kind, &tool);
-    LocalProcessRunner::new().run(&plan)
+    let result = LocalProcessRunner::new().run(&plan);
+    assert!(
+        result.exit_code.is_some(),
+        "fixture {} failed to spawn: stderr={}",
+        tool.display(),
+        result.stderr
+    );
+    result
+}
+
+#[cfg(unix)]
+fn run_bound_script(kind: CommandKind, script: &str, obligation: &Obligation) -> ExecutionResult {
+    let tool = sh::sh_tool(script);
+    let (artifact, artifact_digest) = sh::data_file("(; bound artifact)\n");
+    let artifact = artifact
+        .to_str()
+        .expect("fixture path is UTF-8")
+        .to_string();
+    let mut plan = sh::plan_on(kind, &tool)
+        .with_statement_digest(sha256_hex(obligation.canonical().as_bytes()));
+    plan.input_files = vec![artifact.clone()];
+    plan.artifact_digest = Some(artifact_digest);
+    plan.args.push(artifact);
+    let result = LocalProcessRunner::new().run(&plan);
+    assert!(
+        result.exit_code.is_some(),
+        "fixture {} failed to spawn: stderr={}",
+        tool.display(),
+        result.stderr
+    );
+    result
+}
+
+fn test_obligation() -> Obligation {
+    Obligation::associativity("law", Origin::new("crate", "item"), Sort::Int, "op")
+}
+
+fn stored_smt_result(
+    stdout: &str,
+    status: ExecutionStatus,
+    smt_output: Option<SmtOutput>,
+) -> ExecutionResult {
+    ExecutionResult {
+        plan: sample_plan(CommandKind::Smt),
+        status,
+        stdout: stdout.into(),
+        stderr: String::new(),
+        exit_code: Some(0),
+        backend_version: None,
+        smt_output,
+        lean_output: None,
+        artifact_digest_at_execution: None,
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn fixtures_are_written_once_and_spawn_through_a_stable_interpreter() {
+    for _ in 0..40 {
+        let tool = sh::sh_tool("printf 'unsat\\n'\nexit 0\n");
+        let plan = sh::plan_on(CommandKind::Smt, &tool);
+        assert_eq!(
+            plan.executable,
+            "/bin/sh",
+            "fixture {} must run through /bin/sh",
+            tool.display()
+        );
+        assert_eq!(
+            plan.args.first().map(String::as_str),
+            tool.to_str(),
+            "fixture {} must be passed as the interpreter script argument",
+            tool.display()
+        );
+        let result = LocalProcessRunner::new().run(&plan);
+        assert!(
+            result.exit_code.is_some(),
+            "fixture {} failed to spawn: stderr={}",
+            tool.display(),
+            result.stderr
+        );
+        assert_eq!(result.exit_code, Some(0), "fixture {}", tool.display());
+        assert_eq!(result.status, ExecutionStatus::Unsat);
+        assert!(result.is_trusted_success());
+    }
 }
 
 #[test]
@@ -263,4 +348,281 @@ fn a_status_the_policy_rejects_is_untrusted_even_with_a_clean_transcript() {
         artifact_digest_at_execution: None,
     };
     assert!(!kani.is_trusted_success());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_status_keyword_with_trailing_text_is_not_a_response() {
+    let result = run_script(
+        CommandKind::Smt,
+        "printf 'sat ; prior result\\nunsat\\n'\nexit 0\n",
+    );
+    assert_eq!(result.status, ExecutionStatus::Failure);
+    let output = result
+        .smt_output
+        .as_ref()
+        .expect("SMT output should be parsed");
+    assert_eq!(output.non_response_lines, vec!["sat ; prior result"]);
+    assert!(matches!(output.verdict(), SmtVerdict::Untrusted(_)));
+    assert!(!result.is_trusted_success());
+}
+
+#[cfg(unix)]
+#[test]
+fn an_error_on_a_status_line_is_not_a_response() {
+    let result = run_script(
+        CommandKind::Smt,
+        "printf 'sat (error \"oops\")\\nunsat\\n'\nexit 0\n",
+    );
+    assert_eq!(result.status, ExecutionStatus::Failure);
+    let output = result
+        .smt_output
+        .as_ref()
+        .expect("SMT output should be parsed");
+    assert_eq!(output.non_response_lines, vec!["sat (error \"oops\")"]);
+    assert!(!result.is_trusted_success());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_keyword_inside_a_model_block_is_not_a_status() {
+    for script in [
+        "printf 'sat\\n(model\\nunsat\\n)\\n'\nexit 0\n",
+        "printf 'sat\\n(model\\n(unsat))\\n'\nexit 0\n",
+    ] {
+        let result = run_script(CommandKind::Smt, script);
+        assert_eq!(result.status, ExecutionStatus::Sat);
+        let output = result
+            .smt_output
+            .as_ref()
+            .expect("SMT output should be parsed");
+        assert_eq!(output.statuses, vec![ExecutionStatus::Sat]);
+        assert_eq!(output.status, Some(ExecutionStatus::Sat));
+        assert!(
+            output
+                .model
+                .as_deref()
+                .is_some_and(|model| model.contains("unsat")),
+            "model should contain the model-block text: {:?}",
+            output.model
+        );
+        assert!(output.error_lines.is_empty());
+        assert_eq!(output.verdict(), SmtVerdict::Sat);
+        assert!(output.non_response_lines.is_empty());
+        assert!(
+            !result.is_trusted_success(),
+            "Sat is trusted only for a Sat policy, not the Unsat policy"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn text_that_is_not_a_response_is_untrusted() {
+    let result = run_script(
+        CommandKind::Smt,
+        "printf 'unsupported ; diagnostic\\nunsat\\n'\nexit 0\n",
+    );
+    assert_eq!(result.status, ExecutionStatus::Failure);
+    let output = result
+        .smt_output
+        .as_ref()
+        .expect("SMT output should be parsed");
+    assert_eq!(output.non_response_lines, vec!["unsupported ; diagnostic"]);
+    assert!(!result.is_trusted_success());
+}
+
+#[test]
+fn a_stored_parse_that_disagrees_with_the_transcript_is_ignored() {
+    let stored_unsat = stored_smt_result(
+        "sat",
+        ExecutionStatus::Unsat,
+        Some(parse_smt_output("unsat", "")),
+    );
+    assert!(!stored_unsat.is_trusted_success());
+
+    let without_stored_parse = stored_smt_result("sat", ExecutionStatus::Unsat, None);
+    assert!(!without_stored_parse.is_trusted_success());
+
+    // The converse: a trusted transcript is trusted even when the stored parse
+    // disagrees or is absent, because the decision recomputes from the transcript.
+    let trusted_with_stale_parse = stored_smt_result(
+        "unsat",
+        ExecutionStatus::Unsat,
+        Some(parse_smt_output("sat", "")),
+    );
+    assert!(trusted_with_stale_parse.is_trusted_success());
+    let trusted_without_stored_parse = stored_smt_result("unsat", ExecutionStatus::Unsat, None);
+    assert!(trusted_without_stored_parse.is_trusted_success());
+}
+
+#[test]
+fn verdict_rejects_a_stored_parse_with_inconsistent_fields() {
+    let output = SmtOutput {
+        status: Some(ExecutionStatus::Sat),
+        statuses: vec![ExecutionStatus::Unsat],
+        error_lines: Vec::new(),
+        model: None,
+        reason_unknown: None,
+        non_response_lines: Vec::new(),
+    };
+    assert!(matches!(output.verdict(), SmtVerdict::Untrusted(_)));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_reason_block_is_the_only_other_allowed_text() {
+    let result = run_script(
+        CommandKind::Smt,
+        "printf 'unsat\\n(:reason-unknown \"incomplete\")\\n'\nexit 0\n",
+    );
+    assert_eq!(result.status, ExecutionStatus::Unsat);
+    assert!(result.is_trusted_success());
+    let output = result
+        .smt_output
+        .as_ref()
+        .expect("SMT output should be parsed");
+    assert_eq!(output.reason_unknown.as_deref(), Some("incomplete"));
+    assert!(output.non_response_lines.is_empty());
+
+    let trailing = run_script(
+        CommandKind::Smt,
+        "printf 'unsat\\n(:reason-unknown \"x\") extra\\n'\nexit 0\n",
+    );
+    assert!(!trailing.is_trusted_success());
+    assert!(
+        !trailing
+            .smt_output
+            .as_ref()
+            .expect("SMT output should be parsed")
+            .non_response_lines
+            .is_empty()
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_json_error_diagnostic_with_spaces_is_an_error() {
+    let obligation = test_obligation();
+    let result = run_bound_script(
+        CommandKind::Lean,
+        "printf '%s\\n' '{\"severity\": \"error\", \"message\":\"failed\"}'\nexit 0\n",
+        &obligation,
+    );
+    assert_eq!(result.status, ExecutionStatus::Failure);
+    assert_eq!(
+        result
+            .lean_output
+            .as_ref()
+            .expect("Lean output should be parsed")
+            .error_count(),
+        1
+    );
+    // It must decode: a diagnostic with the decoded severity and message,
+    // not an undecodable line counted as malformed.
+    let output = result
+        .lean_output
+        .as_ref()
+        .expect("Lean output should be parsed");
+    assert!(
+        output.malformed_lines.is_empty(),
+        "a valid JSON diagnostic must decode: {:?}",
+        output.malformed_lines
+    );
+    assert!(
+        output
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.severity == "error"
+                && diagnostic.message.contains("failed")),
+        "decoded error diagnostic expected: {:?}",
+        output.diagnostics
+    );
+    assert!(!result.is_trusted_success());
+    assert!(
+        result
+            .certificate_for(&obligation)
+            .expect("statement is bound")
+            .is_none()
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn an_escaped_sorry_inside_json_is_an_admission() {
+    let result = run_script(
+        CommandKind::Lean,
+        "printf '%s\\n' '{\"severity\":\"warning\",\"message\":\"uses \\u0073orry\"}' >&2\nexit 0\n",
+    );
+    assert_eq!(result.status, ExecutionStatus::Failure);
+    assert_eq!(
+        result
+            .lean_output
+            .as_ref()
+            .expect("Lean output should be parsed")
+            .sorry_count,
+        1
+    );
+    assert!(!result.is_trusted_success());
+}
+
+#[cfg(unix)]
+#[test]
+fn an_undecodable_json_line_is_untrusted() {
+    let result = run_script(
+        CommandKind::Lean,
+        "printf '%s\\n' '{\"severity\": \"error\", \"message\": \"\\uZZZZ\"}'\nexit 0\n",
+    );
+    assert_eq!(result.status, ExecutionStatus::Failure);
+    let output = result
+        .lean_output
+        .as_ref()
+        .expect("Lean output should be parsed");
+    assert_eq!(output.malformed_lines.len(), 1);
+    assert_eq!(output.error_count(), 1);
+    assert!(!result.is_trusted_success());
+}
+
+#[test]
+fn a_surrogate_pair_in_json_decodes() {
+    let decoded =
+        karpal_verify::json::decode_json_string_value(r#"{"message":"\uD83D\uDE00"}"#, "message");
+    assert_eq!(decoded.as_deref(), Some("😀"));
+    let parsed = parse_lean_output(r#"{"severity":"warning","message":"\uD83D\uDE00"}"#, "");
+    assert_eq!(parsed.error_count(), 0);
+    assert_eq!(parsed.sorry_count, 0);
+    assert_eq!(parsed.diagnostics[0].message, "😀");
+}
+
+#[test]
+fn the_stored_status_guards_are_now_truly_redundant() {
+    let stored_statuses = [
+        ExecutionStatus::Unsat,
+        ExecutionStatus::Sat,
+        ExecutionStatus::Unknown,
+        ExecutionStatus::Failure,
+        ExecutionStatus::Success,
+    ];
+    let stored_parses = [
+        None,
+        Some(parse_smt_output("unsat", "")),
+        Some(parse_smt_output("sat", "")),
+    ];
+    for status in stored_statuses {
+        for stored in &stored_parses {
+            let result = stored_smt_result("sat", status, stored.clone());
+            assert!(
+                !result.is_trusted_success(),
+                "raw `sat` transcript must stay untrusted with stored status {status:?}"
+            );
+        }
+    }
+    // The decision no longer reads the stored fields in either direction.
+    for stored in &stored_parses {
+        let result = stored_smt_result("unsat", ExecutionStatus::Unsat, stored.clone());
+        assert!(
+            result.is_trusted_success(),
+            "raw `unsat` transcript is trusted regardless of stored fields"
+        );
+    }
 }

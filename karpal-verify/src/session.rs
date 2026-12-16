@@ -534,6 +534,7 @@ mod tests {
                     error_lines: Vec::new(),
                     model: None,
                     reason_unknown: None,
+                    non_response_lines: Vec::new(),
                 }),
                 lean_output: (plan.kind == crate::CommandKind::Lean).then(|| LeanOutput {
                     diagnostics: vec![LeanDiagnostic {
@@ -546,6 +547,7 @@ mod tests {
                     }],
                     theorem_hits: vec!["associativity".into()],
                     sorry_count: 0,
+                    malformed_lines: Vec::new(),
                 }),
                 artifact_digest_at_execution: plan.artifact_digest.clone(),
             }
