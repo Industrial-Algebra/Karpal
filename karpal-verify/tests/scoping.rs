@@ -79,10 +79,10 @@ fn exporters_agree_with_the_checker_on_function_position() {
         ));
     assert_eq!(obligation.validate(), Ok(()));
 
-    let smt = export_smt_obligation(&obligation);
+    let smt = export_smt_obligation(&obligation).expect("valid obligation should export");
     let lean_bundle = ObligationBundle::new("scoping", origin()).with(obligation.clone());
-    let lean = export_lean_bundle("KarpalVerify", &lean_bundle);
-    let kani = export_kani_harness(&obligation);
+    let lean = export_lean_bundle("KarpalVerify", &lean_bundle).expect("scoping bundle exports");
+    let kani = export_kani_harness(&obligation).expect("valid obligation should export");
     assert!(smt.contains("k"), "SMT export should name the symbol k");
     assert!(
         smt.contains("(define-fun f"),
@@ -90,8 +90,8 @@ fn exporters_agree_with_the_checker_on_function_position() {
     );
     assert!(lean.contains("k"), "Lean export should name the symbol k");
     assert!(
-        lean.contains("let f : Int → Int := fun (x : Int) => k;"),
-        "Lean should place the definition inside the theorem:\n{lean}"
+        lean.contains("private def scoping_case__f (x : Int) : Int := k"),
+        "Lean should define the mangled symbol before the theorem:\n{lean}"
     );
     assert!(
         !lean.contains("\ndef f"),

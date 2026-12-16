@@ -702,7 +702,7 @@ fn the_report_has_no_module_fallback() {
             .is_none()
     );
 
-    let true_source = export_lean_bundle("Demo", &true_bundle);
+    let true_source = export_lean_bundle("Demo", &true_bundle).expect("true bundle exports");
     fs::write(&module_path, true_source).expect("module should be rewritten");
 
     let second = execute_report(&false_bundle, &batch, &LocalProcessRunner::new());

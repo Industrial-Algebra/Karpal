@@ -13,7 +13,7 @@ use core::time::Duration;
 #[cfg(feature = "std")]
 use std::{
     fs,
-    io::Write,
+    io::{self, Write},
     path::{Path, PathBuf},
     process::{Command, Stdio},
     time::Instant,
@@ -1099,21 +1099,55 @@ fn extract_theorem_hits(text: &str) -> Vec<String> {
 }
 
 #[cfg(feature = "std")]
+/// How long the version probe keeps retrying an executable the kernel reports
+/// as busy, and how long it waits between attempts.
+const BUSY_EXECUTABLE_BUDGET: Duration = Duration::from_secs(1);
+const BUSY_EXECUTABLE_STEP: Duration = Duration::from_millis(5);
+
+/// Runs `--version` (then `-version`) against `executable` and returns the
+/// first line it prints, or `None` when neither probe produces one.
+///
+/// A file that some process still holds open for writing cannot be executed:
+/// `execve` fails with [`std::io::ErrorKind::ExecutableFileBusy`] (`ETXTBSY`).
+/// Writing a script and then executing it in one thread is safe by itself, but
+/// the descriptor table is shared by every thread of the process, so a
+/// concurrent `spawn` in another thread copies it — the write descriptor
+/// included — and that copy lives until the child calls `execve`. The write
+/// count follows the open file description, so it outlives the writer's
+/// `close` for exactly as long as that unrelated child takes to exec. The
+/// window is microseconds wide and is real for any multithreaded runner (a
+/// test harness, parallel obligations). The probe therefore waits a bounded
+/// time for the executable to become runnable instead of reporting no version
+/// — and since it precedes every main execution, that wait also covers the
+/// main execution of a freshly written executable.
 fn probe_backend_version(executable: &str, working_directory: Option<&str>) -> Option<String> {
     let probes = [["--version"], ["-version"]];
+    let give_up_at = Instant::now() + BUSY_EXECUTABLE_BUDGET;
     for args in probes {
-        let mut command = Command::new(executable);
-        command.args(args);
-        if let Some(dir) = working_directory {
-            command.current_dir(dir);
-        }
-        if let Ok(output) = command.output()
-            && output.status.success()
-        {
-            let text = String::from_utf8_lossy(&output.stdout).trim().to_string();
-            if !text.is_empty() {
-                return Some(text.lines().next().unwrap_or_default().to_string());
+        loop {
+            let mut command = Command::new(executable);
+            command.args(args);
+            if let Some(dir) = working_directory {
+                command.current_dir(dir);
             }
+            match command.output() {
+                Ok(output) if output.status.success() => {
+                    let text = String::from_utf8_lossy(&output.stdout).trim().to_string();
+                    if !text.is_empty() {
+                        return Some(text.lines().next().unwrap_or_default().to_string());
+                    }
+                }
+                // The executable is being written (or was, microseconds ago):
+                // wait for it to become runnable while the budget lasts.
+                Err(err) if err.kind() == io::ErrorKind::ExecutableFileBusy => {
+                    if Instant::now() < give_up_at {
+                        std::thread::sleep(BUSY_EXECUTABLE_STEP);
+                        continue;
+                    }
+                }
+                Ok(_) | Err(_) => {}
+            }
+            break;
         }
     }
     None

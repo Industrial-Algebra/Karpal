@@ -63,7 +63,7 @@ fn kani_provider_executes_generated_bool_harness() {
         VerificationTier::External,
         Term::bool(true),
     );
-    let harness = export_kani_harness(&obligation);
+    let harness = export_kani_harness(&obligation).expect("valid obligation should export");
 
     let dir = smoke_dir("kani_provider");
     let harness_path = dir.join(format!("{}.rs", harness.harness_name));

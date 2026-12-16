@@ -1353,6 +1353,61 @@ fn integer_overflow_is_unevaluable() {
             Term::int(i64::MIN),
         ),
     );
-    let kani = export_kani_harness(&obligation);
+    let kani = export_kani_harness(&obligation).expect("valid obligation should export");
     assert!(kani.source.contains("checked_add"));
+}
+
+#[test]
+fn the_generated_kani_expression_compiles() {
+    let obligation = Obligation::for_property::<IsAssociative>(
+        "generated_expression",
+        origin(),
+        VerificationTier::External,
+        Term::eq(
+            Term::add(Term::int(i64::MAX), Term::int(1)),
+            Term::int(i64::MIN),
+        ),
+    );
+    let harness = export_kani_harness(&obligation).expect("valid obligation should export");
+    let assert_line = harness
+        .source
+        .lines()
+        .find(|line| line.trim_start().starts_with("kani::assert("))
+        .expect("harness should contain a kani::assert line");
+    let inner = assert_line
+        .trim()
+        .strip_prefix("kani::assert(")
+        .and_then(|rest| rest.strip_suffix(");"))
+        .expect("kani::assert line should be well formed");
+    let split = inner
+        .rfind(", \"")
+        .expect("kani::assert line should carry a message separator");
+    let expression = &inner[..split];
+
+    let dir = std::env::temp_dir();
+    let stem = format!("karpal_verify_kani_expression_{}", std::process::id());
+    let source_path = dir.join(format!("{stem}.rs"));
+    let output_path = dir.join(format!("lib{stem}.rlib"));
+    let source = format!(
+        "fn check(_: bool) {{}}\n#[allow(dead_code)]\nfn generated() {{ check({expression}); }}\n"
+    );
+    std::fs::write(&source_path, source).expect("generated expression source should be written");
+    let output = std::process::Command::new("rustc")
+        .args(["--edition", "2021", "--crate-type", "lib"])
+        .arg(&source_path)
+        .arg("-o")
+        .arg(&output_path)
+        .output()
+        .unwrap_or_else(|error| panic!("failed to spawn rustc: {error}"));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let _ = std::fs::remove_file(&source_path);
+    let _ = std::fs::remove_file(&output_path);
+    assert!(
+        output.status.success(),
+        "generated Kani expression should compile: {stderr}"
+    );
+    assert!(
+        !stderr.contains("error["),
+        "generated Kani expression produced a compile error: {stderr}"
+    );
 }

@@ -336,7 +336,11 @@ pub fn write_bundle_artifacts(
     let mut plans = Vec::new();
     let kani = KaniConfig::default();
 
-    for (id, (name, script)) in export_smt_bundle(bundle).into_iter().enumerate() {
+    for (id, (name, script)) in export_smt_bundle(bundle)
+        .map_err(ArtifactError::Invalid)?
+        .into_iter()
+        .enumerate()
+    {
         let sanitized = sanitize_file_name(&name);
         let path = layout.smt_dir.join(format!("{id:04}-{sanitized}.smt2"));
         let artifact_digest = sha256_hex(script.as_bytes());
@@ -357,7 +361,11 @@ pub fn write_bundle_artifacts(
         });
     }
 
-    for (id, harness) in export_kani_bundle(bundle).into_iter().enumerate() {
+    for (id, harness) in export_kani_bundle(bundle)
+        .map_err(ArtifactError::Invalid)?
+        .into_iter()
+        .enumerate()
+    {
         let sanitized = sanitize_file_name(&harness.harness_name);
         let path = layout.kani_dir.join(format!("{id:04}-{sanitized}.rs"));
         let artifact_digest = sha256_hex(harness.source.as_bytes());
@@ -378,7 +386,8 @@ pub fn write_bundle_artifacts(
         });
     }
 
-    let lean_export = export_lean_bundle_structured(lean_module_name, bundle);
+    let lean_export =
+        export_lean_bundle_structured(lean_module_name, bundle).map_err(ArtifactError::Invalid)?;
     let lean_project = lean_export.project();
     let lean_manifest = LeanManifest::from_export(&lean_export, &lean_project);
     let lean_path = layout.lean_dir.join(format!("{lean_module_name}.lean"));
@@ -454,7 +463,11 @@ pub fn dry_run_bundle_artifacts(
     let mut plans = Vec::new();
     let kani = KaniConfig::default();
 
-    for (id, (name, script)) in export_smt_bundle(bundle).into_iter().enumerate() {
+    for (id, (name, script)) in export_smt_bundle(bundle)
+        .map_err(ArtifactError::Invalid)?
+        .into_iter()
+        .enumerate()
+    {
         let sanitized = sanitize_file_name(&name);
         let path = layout.smt_dir.join(format!("{id:04}-{sanitized}.smt2"));
         let artifact_digest = sha256_hex(script.as_bytes());
@@ -474,7 +487,11 @@ pub fn dry_run_bundle_artifacts(
         });
     }
 
-    for (id, harness) in export_kani_bundle(bundle).into_iter().enumerate() {
+    for (id, harness) in export_kani_bundle(bundle)
+        .map_err(ArtifactError::Invalid)?
+        .into_iter()
+        .enumerate()
+    {
         let sanitized = sanitize_file_name(&harness.harness_name);
         let path = layout.kani_dir.join(format!("{id:04}-{sanitized}.rs"));
         let artifact_digest = sha256_hex(harness.source.as_bytes());
@@ -494,7 +511,8 @@ pub fn dry_run_bundle_artifacts(
         });
     }
 
-    let lean_export = export_lean_bundle_structured(lean_module_name, bundle);
+    let lean_export =
+        export_lean_bundle_structured(lean_module_name, bundle).map_err(ArtifactError::Invalid)?;
     let lean_project = lean_export.project();
     let lean_manifest = LeanManifest::from_export(&lean_export, &lean_project);
     let lean_path = layout.lean_dir.join(format!("{lean_module_name}.lean"));

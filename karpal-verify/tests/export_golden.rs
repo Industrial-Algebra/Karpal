@@ -67,7 +67,7 @@ fn smt_export_for_group_left_inverse_matches_expected_shape() {
     )
     .expect("roles should resolve");
 
-    let rendered = export_smt_obligation(&obligation);
+    let rendered = export_smt_obligation(&obligation).expect("valid obligation should export");
 
     assert_eq!(rendered, golden(GoldenFixture::GroupLeftInverseSmt));
 }
@@ -82,7 +82,8 @@ fn lean_export_for_semiring_left_distributivity_matches_expected_shape() {
     )
     .expect("roles should resolve");
 
-    let rendered = export_lean_module("KarpalVerify", &[obligation]);
+    let rendered =
+        export_lean_module("KarpalVerify", &[obligation]).expect("valid obligation should export");
 
     assert_eq!(rendered, golden(GoldenFixture::LeftDistributivityLean));
 }
@@ -95,7 +96,8 @@ fn lean_manifest_json_matches_expected_shape() {
         Sort::Int,
         "combine",
     );
-    let export = karpal_verify::Lean4::export("KarpalVerify", &[obligation]);
+    let export = karpal_verify::Lean4::export("KarpalVerify", &[obligation])
+        .expect("valid obligation should export");
     let project = LeanProject::for_export(&export);
     let manifest = LeanManifest::from_export(&export, &project).with_report_files(
         LeanManifestReportFiles::new("target/verify/report.json", "target/verify/report.md")

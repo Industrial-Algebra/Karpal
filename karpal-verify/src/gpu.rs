@@ -345,9 +345,9 @@ mod tests {
         .with_kernel_determinism("reduce_kernel")
         .into_bundle();
 
-        let smt = export_smt_bundle(&bundle);
-        let lean = export_lean_bundle("GpuVerify", &bundle);
-        let kani = export_kani_bundle(&bundle);
+        let smt = export_smt_bundle(&bundle).expect("gpu test bundle exports");
+        let lean = export_lean_bundle("GpuVerify", &bundle).expect("gpu test bundle exports");
+        let kani = export_kani_bundle(&bundle).expect("gpu test bundle exports");
 
         assert_eq!(smt.len(), 4);
         assert!(lean.contains("deterministic_kernel"));
@@ -396,9 +396,9 @@ mod tests {
         .with_numerical_correctness("matmul_kernel", 2048, 16)
         .into_bundle();
 
-        let smt = export_smt_bundle(&bundle);
-        let lean = export_lean_bundle("GpuVerify", &bundle);
-        let kani = export_kani_bundle(&bundle);
+        let smt = export_smt_bundle(&bundle).expect("gpu test bundle exports");
+        let lean = export_lean_bundle("GpuVerify", &bundle).expect("gpu test bundle exports");
+        let kani = export_kani_bundle(&bundle).expect("gpu test bundle exports");
 
         assert_eq!(smt.len(), 3);
         assert!(

@@ -5,13 +5,14 @@
 use alloc::{
     format,
     string::{String, ToString},
+    vec,
     vec::Vec,
 };
 #[cfg(feature = "std")]
-use std::{format, string::String, vec::Vec};
+use std::{format, string::String, vec, vec::Vec};
 
 use crate::{
-    Obligation, ObligationBundle,
+    Obligation, ObligationBundle, ObligationError,
     obligation::{ArithOp, Declaration, Sort, Term},
 };
 
@@ -20,21 +21,36 @@ pub struct SmtLib2;
 
 impl SmtLib2 {
     /// Export a single obligation as an SMT-LIB2 script.
-    pub fn export(obligation: &Obligation) -> String {
+    pub fn export(obligation: &Obligation) -> Result<String, ObligationError> {
         export_obligation(obligation)
     }
 
     /// Export a bundle as one SMT-LIB2 script per obligation.
-    pub fn export_bundle(bundle: &ObligationBundle) -> Vec<(String, String)> {
+    pub fn export_bundle(
+        bundle: &ObligationBundle,
+    ) -> Result<Vec<(String, String)>, ObligationError> {
+        bundle.validate()?;
         bundle
             .obligations()
             .iter()
-            .map(|obligation| (obligation.name.clone(), export_obligation(obligation)))
+            .map(|obligation| {
+                Ok((
+                    obligation.name.clone(),
+                    render_validated_obligation(obligation)?,
+                ))
+            })
             .collect()
     }
 }
 
-pub fn export_obligation(obligation: &Obligation) -> String {
+pub fn export_obligation(obligation: &Obligation) -> Result<String, ObligationError> {
+    obligation.validate()?;
+    render_validated_obligation(obligation)
+}
+
+pub(crate) fn render_validated_obligation(
+    obligation: &Obligation,
+) -> Result<String, ObligationError> {
     let mut lines = Vec::new();
     lines.push(format!("; obligation: {}", obligation.name));
     lines.push(format!("; property: {}", obligation.property));
@@ -50,22 +66,14 @@ pub fn export_obligation(obligation: &Obligation) -> String {
                     render_sort(sort)
                 ));
             }
-            Declaration::Symbol(symbol) => {
+            Declaration::Symbol(symbol) if symbol.body.is_none() => {
                 let name = render_identifier(&symbol.name);
                 if symbol.parameters.is_empty() {
-                    match &symbol.body {
-                        None => lines.push(format!(
-                            "(declare-const {} {})",
-                            name,
-                            render_sort(&symbol.result)
-                        )),
-                        Some(body) => lines.push(format!(
-                            "(define-const {} {} {})",
-                            name,
-                            render_sort(&symbol.result),
-                            render_term(body)
-                        )),
-                    }
+                    lines.push(format!(
+                        "(declare-const {} {})",
+                        name,
+                        render_sort(&symbol.result)
+                    ));
                 } else {
                     let sorts = symbol
                         .parameters
@@ -73,37 +81,48 @@ pub fn export_obligation(obligation: &Obligation) -> String {
                         .map(|parameter| render_sort(&parameter.sort))
                         .collect::<Vec<_>>()
                         .join(" ");
-                    match &symbol.body {
-                        None => lines.push(format!(
-                            "(declare-fun {} ({}) {})",
-                            name,
-                            sorts,
-                            render_sort(&symbol.result)
-                        )),
-                        Some(body) => {
-                            let params = symbol
-                                .parameters
-                                .iter()
-                                .map(|parameter| {
-                                    format!(
-                                        "({} {})",
-                                        render_identifier(&parameter.name),
-                                        render_sort(&parameter.sort)
-                                    )
-                                })
-                                .collect::<Vec<_>>()
-                                .join(" ");
-                            lines.push(format!(
-                                "(define-fun {} ({}) {} {})",
-                                name,
-                                params,
-                                render_sort(&symbol.result),
-                                render_term(body)
-                            ));
-                        }
-                    }
+                    lines.push(format!(
+                        "(declare-fun {} ({}) {})",
+                        name,
+                        sorts,
+                        render_sort(&symbol.result)
+                    ));
                 }
             }
+            Declaration::Symbol(_) => {}
+        }
+    }
+
+    for symbol in obligation.definitions_in_order()? {
+        let name = render_identifier(&symbol.name);
+        let body = symbol.body.as_ref().ok_or(ObligationError::EmptyName)?;
+        if symbol.parameters.is_empty() {
+            lines.push(format!(
+                "(define-const {} {} {})",
+                name,
+                render_sort(&symbol.result),
+                render_term(body)
+            ));
+        } else {
+            let params = symbol
+                .parameters
+                .iter()
+                .map(|parameter| {
+                    format!(
+                        "({} {})",
+                        render_identifier(&parameter.name),
+                        render_sort(&parameter.sort)
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(" ");
+            lines.push(format!(
+                "(define-fun {} ({}) {} {})",
+                name,
+                params,
+                render_sort(&symbol.result),
+                render_term(body)
+            ));
         }
     }
 
@@ -118,7 +137,7 @@ pub fn export_obligation(obligation: &Obligation) -> String {
     ));
     lines.push("(check-sat)".to_string());
     lines.push("(get-model)".to_string());
-    lines.join("\n")
+    Ok(lines.join("\n"))
 }
 
 fn render_identifier(name: &str) -> String {
@@ -145,53 +164,104 @@ fn render_sort(sort: &Sort) -> String {
     }
 }
 
+enum SmtRenderAction<'a> {
+    Term(&'a Term),
+    Static(&'static str),
+    Owned(String),
+}
+
 fn render_term(term: &Term) -> String {
-    match term {
-        Term::Var(name) => render_identifier(name),
-        Term::Bool(true) => "true".to_string(),
-        Term::Bool(false) => "false".to_string(),
-        Term::Int(value) => value.to_string(),
-        Term::App { function, args } => {
-            let function = render_identifier(function);
-            if args.is_empty() {
-                function
-            } else {
-                format!(
-                    "({} {})",
-                    function,
-                    args.iter().map(render_term).collect::<Vec<_>>().join(" ")
-                )
-            }
+    let mut out = String::new();
+    let mut stack: Vec<SmtRenderAction<'_>> = vec![SmtRenderAction::Term(term)];
+    while let Some(action) = stack.pop() {
+        match action {
+            SmtRenderAction::Static(text) => out.push_str(text),
+            SmtRenderAction::Owned(text) => out.push_str(&text),
+            SmtRenderAction::Term(current) => match current {
+                Term::Var(name) => out.push_str(&render_identifier(name)),
+                Term::Bool(true) => out.push_str("true"),
+                Term::Bool(false) => out.push_str("false"),
+                Term::Int(value) => out.push_str(&value.to_string()),
+                Term::App { function, args } => {
+                    let function = render_identifier(function);
+                    if args.is_empty() {
+                        out.push_str(&function);
+                    } else {
+                        stack.push(SmtRenderAction::Static(")"));
+                        for arg in args.iter().rev() {
+                            stack.push(SmtRenderAction::Term(arg));
+                            stack.push(SmtRenderAction::Static(" "));
+                        }
+                        stack.push(SmtRenderAction::Owned(format!("({function}")));
+                    }
+                }
+                Term::Arith { op, args } => {
+                    let symbol = match op {
+                        ArithOp::Add => "+",
+                        ArithOp::Sub => "-",
+                        ArithOp::Mul => "*",
+                        ArithOp::Neg => "-",
+                    };
+                    stack.push(SmtRenderAction::Static(")"));
+                    for (index, arg) in args.iter().enumerate().rev() {
+                        stack.push(SmtRenderAction::Term(arg));
+                        if index > 0 {
+                            stack.push(SmtRenderAction::Static(" "));
+                        }
+                    }
+                    stack.push(SmtRenderAction::Owned(format!("({symbol} ")));
+                }
+                Term::Eq(left, right) => {
+                    stack.push(SmtRenderAction::Static(")"));
+                    stack.push(SmtRenderAction::Term(right));
+                    stack.push(SmtRenderAction::Static(" "));
+                    stack.push(SmtRenderAction::Term(left));
+                    stack.push(SmtRenderAction::Static("(= "));
+                }
+                Term::And(terms) => match terms.as_slice() {
+                    [] => out.push_str("true"),
+                    [only] => stack.push(SmtRenderAction::Term(only)),
+                    _ => {
+                        stack.push(SmtRenderAction::Static(")"));
+                        for (index, term) in terms.iter().enumerate().rev() {
+                            stack.push(SmtRenderAction::Term(term));
+                            if index > 0 {
+                                stack.push(SmtRenderAction::Static(" "));
+                            }
+                        }
+                        stack.push(SmtRenderAction::Static("(and "));
+                    }
+                },
+                Term::Or(terms) => match terms.as_slice() {
+                    [] => out.push_str("false"),
+                    [only] => stack.push(SmtRenderAction::Term(only)),
+                    _ => {
+                        stack.push(SmtRenderAction::Static(")"));
+                        for (index, term) in terms.iter().enumerate().rev() {
+                            stack.push(SmtRenderAction::Term(term));
+                            if index > 0 {
+                                stack.push(SmtRenderAction::Static(" "));
+                            }
+                        }
+                        stack.push(SmtRenderAction::Static("(or "));
+                    }
+                },
+                Term::Not(inner) => {
+                    stack.push(SmtRenderAction::Static(")"));
+                    stack.push(SmtRenderAction::Term(inner));
+                    stack.push(SmtRenderAction::Static("(not "));
+                }
+                Term::Implies(lhs, rhs) => {
+                    stack.push(SmtRenderAction::Static(")"));
+                    stack.push(SmtRenderAction::Term(rhs));
+                    stack.push(SmtRenderAction::Static(" "));
+                    stack.push(SmtRenderAction::Term(lhs));
+                    stack.push(SmtRenderAction::Static("(=> "));
+                }
+            },
         }
-        Term::Arith { op, args } => {
-            let rendered = args.iter().map(render_term).collect::<Vec<_>>().join(" ");
-            match op {
-                ArithOp::Add => format!("(+ {})", rendered),
-                ArithOp::Sub => format!("(- {})", rendered),
-                ArithOp::Mul => format!("(* {})", rendered),
-                ArithOp::Neg => format!("(- {})", rendered),
-            }
-        }
-        Term::Eq(left, right) => format!("(= {} {})", render_term(left), render_term(right)),
-        Term::And(terms) => match terms.as_slice() {
-            [] => "true".to_string(),
-            [term] => render_term(term),
-            _ => format!(
-                "(and {})",
-                terms.iter().map(render_term).collect::<Vec<_>>().join(" ")
-            ),
-        },
-        Term::Or(terms) => match terms.as_slice() {
-            [] => "false".to_string(),
-            [term] => render_term(term),
-            _ => format!(
-                "(or {})",
-                terms.iter().map(render_term).collect::<Vec<_>>().join(" ")
-            ),
-        },
-        Term::Not(inner) => format!("(not {})", render_term(inner)),
-        Term::Implies(lhs, rhs) => format!("(=> {} {})", render_term(lhs), render_term(rhs)),
     }
+    out
 }
 
 #[cfg(test)]
@@ -211,7 +281,7 @@ mod tests {
         .with_variable("x", Sort::Int)
         .with_variable("y", Sort::Int);
 
-        let text = export_obligation(&obligation);
+        let text = export_obligation(&obligation).expect("valid obligation should export");
         assert!(text.contains("(declare-const x Int)"));
         assert!(text.contains("(assert (not (= x y)))"));
         assert!(text.contains("(check-sat)"));
