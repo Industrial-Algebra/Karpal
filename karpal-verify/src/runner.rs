@@ -565,6 +565,9 @@ fn deadline_failure(
 /// expires while a grandchild still holds a pipe write end, the reader threads
 /// are detached and finish when the last write end closes; the result does not
 /// wait for them.
+///
+/// A bound plan passes exactly one file — its checked input; anything else
+/// that resolves to a file is not an invocation this runner will bind.
 #[cfg(feature = "std")]
 impl VerifierRunner for LocalProcessRunner {
     fn run(&self, plan: &InvocationPlan) -> ExecutionResult {
@@ -635,14 +638,10 @@ impl VerifierRunner for LocalProcessRunner {
                 if fs::metadata(&path).ok().map(|m| m.is_file()) != Some(true) {
                     continue;
                 }
-                if let Ok(bytes) = fs::read(&path)
-                    && sha256_hex(&bytes) == binding.input_digests()[0]
-                {
-                    return fail(
-                        format!("ambiguous input: argument {index} also names the checked input"),
-                        None,
-                    );
-                }
+                return fail(
+                    format!("unexpected file argument {index}: {}", path.display()),
+                    None,
+                );
             }
             for (path, expected) in plan
                 .input_files

@@ -9,11 +9,11 @@ mod sh;
 use std::fs;
 
 use karpal_verify::{
-    ArtifactError, ArtifactLayout, CommandKind, ExecutionResult, ExecutionStatus, InvocationError,
-    InvocationPlan, LeanConfig, LeanDriver, LocalProcessRunner, Obligation, ObligationBundle,
-    ObligationReport, Origin, SmtConfig, Sort, TrustError, VerifierRunner,
-    dry_run_bundle_artifacts, execute_report, hash::sha256_hex, parse_lean_output,
-    parse_smt_output, write_bundle_artifacts,
+    ArtifactError, ArtifactLayout, CommandKind, ExecutionResult, ExecutionStatus, HasIdentity,
+    InvocationError, InvocationPlan, LeanConfig, LeanDriver, LocalProcessRunner, Obligation,
+    ObligationBundle, ObligationReport, Origin, SmtConfig, Sort, Term, TrustError,
+    VerificationTier, VerifierRunner, dry_run_bundle_artifacts, execute_report, hash::sha256_hex,
+    parse_lean_output, parse_smt_output, write_bundle_artifacts,
 };
 
 fn digest(obligation: &Obligation) -> String {
@@ -44,6 +44,16 @@ fn two_row_bundle() -> ObligationBundle {
             Sort::Int,
             "combine",
         ))
+}
+
+fn truth_bundle(name: &str, value: bool) -> ObligationBundle {
+    let origin = Origin::new("karpal-verify", name);
+    ObligationBundle::new(name, origin.clone()).with(Obligation::for_property::<HasIdentity>(
+        name,
+        origin,
+        VerificationTier::External,
+        Term::bool(value),
+    ))
 }
 
 fn temp_root(label: &str) -> std::path::PathBuf {
@@ -447,8 +457,8 @@ fn an_extra_argument_naming_the_input_is_refused() {
     let tool = sh::sh_tool(&script);
     let tool = tool.to_str().expect("fixture path is UTF-8");
     // The constructor receives three configured arguments, so it pushes the
-    // checked script at index 3; injecting the copy at that index keeps the
-    // checked input last and makes index 3 the offending argument.
+    // checked script at index 3; injecting the same path at that index keeps
+    // the checked input last and makes index 3 the offending argument.
     let smt = SmtConfig::new(tool)
         .with_arg("--a")
         .with_arg("--b")
@@ -462,8 +472,68 @@ fn an_extra_argument_naming_the_input_is_refused() {
         .expect("SMT plan should exist")
         .clone();
     assert_eq!(plan.args.len(), 4);
-    let copy = root.join("copy.smt2");
-    fs::copy(&plan.input_files[0], &copy).expect("script copy should succeed");
+    plan.args
+        .insert(plan.args.len() - 1, plan.input_files[0].clone());
+    assert_eq!(plan.args.len(), 5);
+
+    let result = LocalProcessRunner::new().run(&plan);
+    assert_eq!(result.status, ExecutionStatus::Failure);
+    assert_eq!(result.exit_code, None);
+    assert_eq!(
+        result.stderr,
+        "ambiguous input: argument 3 also names the checked input"
+    );
+    assert!(!marker.exists(), "the fixture must never have been spawned");
+    sh::cleanup();
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_different_script_passed_as_an_extra_argument_is_refused() {
+    let _data = sh::acquire();
+    let root = temp_root("different_extra_argument");
+    let marker = root.join("marker");
+    let script = format!("touch '{}'\nprintf 'unsat\\n'\nexit 0\n", marker.display());
+    let tool = sh::sh_tool(&script);
+    let tool = tool.to_str().expect("fixture path is UTF-8");
+    let smt = SmtConfig::new(tool)
+        .with_arg("--a")
+        .with_arg("--b")
+        .with_arg("--c");
+    let true_batch = write_bundle_artifacts(
+        &truth_bundle("true_goal", true),
+        &ArtifactLayout::new(root.join("true")),
+        "True",
+        &smt,
+        &LeanConfig::default(),
+    )
+    .expect("true artifacts should be written");
+    let false_batch = write_bundle_artifacts(
+        &truth_bundle("false_goal", false),
+        &ArtifactLayout::new(root.join("false")),
+        "False",
+        &smt,
+        &LeanConfig::default(),
+    )
+    .expect("false artifacts should be written");
+    let true_script = true_batch
+        .plan(CommandKind::Smt, 0)
+        .expect("true SMT plan should exist")
+        .input_files[0]
+        .clone();
+    let mut plan = false_batch
+        .plan(CommandKind::Smt, 0)
+        .expect("false SMT plan should exist")
+        .clone();
+    assert_ne!(
+        fs::read(&true_script).expect("true script should be readable"),
+        fs::read(&plan.input_files[0]).expect("false script should be readable"),
+        "the true and false scripts must have different bytes"
+    );
+    let copy = root.join("true_copy.smt2");
+    fs::copy(&true_script, &copy).expect("true script copy should succeed");
+    assert_eq!(plan.args.len(), 4);
     plan.args.insert(
         plan.args.len() - 1,
         copy.to_str().expect("copy path is UTF-8").into(),
@@ -475,7 +545,7 @@ fn an_extra_argument_naming_the_input_is_refused() {
     assert_eq!(result.exit_code, None);
     assert_eq!(
         result.stderr,
-        "ambiguous input: argument 3 also names the checked input"
+        format!("unexpected file argument 3: {}", copy.display())
     );
     assert!(!marker.exists(), "the fixture must never have been spawned");
     sh::cleanup();
