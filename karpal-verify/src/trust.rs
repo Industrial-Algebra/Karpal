@@ -222,17 +222,18 @@ impl<B, P, T> Certified<B, P, T> {
     ///
     /// The caller must ensure:
     ///
-    /// 1. `certificate.obligation_digest` is the digest of an obligation whose
-    ///    **conclusion is the canonical statement of `P` for `T`** — the
-    ///    property as `karpal-verify` states it (the law the certificate
-    ///    names), not merely an obligation about the same name;
-    /// 2. every **assumption** of that obligation holds — for `value` when the
-    ///    obligation is about a value, for all of `T` when it quantifies —
-    ///    because a certificate establishes premises ⇒ conclusion, and
-    ///    `Proven<P, T>` is unconditional.
+    /// 1. Condition (1): `certificate.obligation_digest` is the digest of an
+    ///    obligation whose **conclusion is the canonical statement of `P` for
+    ///    `T`** — the property as `karpal-verify` states it (the law the
+    ///    certificate names), not merely an obligation about the same name;
+    /// 2. Condition (2): every **assumption** of that obligation holds — for
+    ///    `value` when the obligation is about a value, for all of `T` when it
+    ///    quantifies — because a certificate establishes premises ⇒ conclusion,
+    ///    and `Proven<P, T>` is unconditional.
     ///
-    /// This constructor does not yet produce `Proven<P, T>`; condition (3) of
-    /// [`Certified::into_proven`] is not yet required here.
+    /// Condition (3) of [`Certified::into_proven`] — that `P` holds for `T`
+    /// type-wide — is not required by `assume` (not required here) and
+    /// becomes required at [`Certified::into_proven`].
     pub unsafe fn assume(value: T, certificate: Certificate) -> Self {
         Self {
             value,
@@ -248,7 +249,10 @@ impl<B, P, T> Certified<B, P, T> {
     ///
     /// # Safety
     ///
-    /// As `assume`: conditions (2) and (3) remain the caller's.
+    /// Condition (1) is checked by `matches_obligation` (the digest of the
+    /// canonical statement); condition (2) is required of the caller;
+    /// condition (3) is not required here and becomes required at
+    /// [`Certified::into_proven`].
     pub unsafe fn assume_checked(
         obligation: &Obligation,
         value: T,
@@ -278,15 +282,16 @@ impl<B, P, T> Certified<B, P, T> {
     /// caller to assert that property `P` genuinely holds for type `T`; the
     /// caller must ensure all of:
     ///
-    /// 1. `certificate.obligation_digest` is the digest of an obligation whose
-    ///    **conclusion is the canonical statement of `P` for `T`** — the
-    ///    property as `karpal-verify` states it (the law the certificate
-    ///    names), not merely an obligation about the same name;
-    /// 2. every **assumption** of that obligation holds — for `value` when the
-    ///    obligation is about a value, for all of `T` when it quantifies —
-    ///    because a certificate establishes premises ⇒ conclusion, and
-    ///    `Proven<P, T>` is unconditional;
-    /// 3. `P` holds for `T` type-wide, exactly as `Proven::axiom` requires.
+    /// 1. Condition (1): `certificate.obligation_digest` is the digest of an
+    ///    obligation whose **conclusion is the canonical statement of `P` for
+    ///    `T`** — the property as `karpal-verify` states it (the law the
+    ///    certificate names), not merely an obligation about the same name;
+    /// 2. Condition (2): every **assumption** of that obligation holds — for
+    ///    `value` when the obligation is about a value, for all of `T` when it
+    ///    quantifies — because a certificate establishes premises ⇒ conclusion,
+    ///    and `Proven<P, T>` is unconditional;
+    /// 3. Condition (3): `P` holds for `T` type-wide, exactly as
+    ///    `Proven::axiom` requires.
     pub unsafe fn into_proven(self) -> Proven<P, T> {
         unsafe { Proven::axiom(self.value) }
     }
@@ -329,7 +334,14 @@ mod tests {
 
     #[test]
     fn certified_wraps_value() {
-        let cert = Certificate::new("smtlib2", "sum_assoc", "z3:model:1");
+        let obligation = Obligation::associativity(
+            "sum_assoc",
+            Origin::new("karpal-core", "Semigroup for i32"),
+            Sort::Int,
+            "combine",
+        );
+        let cert = Certificate::from_obligation::<SmtCertificate>(&obligation, "z3:model:1")
+            .unwrap_or_else(|error| panic!("valid obligation: {error}"));
         let verified = unsafe { Certified::<SmtCertificate, IsAssociative, i32>::assume(7, cert) };
         assert_eq!(*verified.value(), 7);
         assert_eq!(verified.certificate().backend, "smtlib2");
@@ -337,11 +349,17 @@ mod tests {
 
     #[test]
     fn trust_boundary_can_be_crossed_explicitly() {
-        let cert = Certificate::new(
-            "lean4",
+        let obligation = Obligation::associativity(
             "sum_assoc",
-            LeanCertificate::witness_ref("Sum", "assoc"),
+            Origin::new("karpal-core", "Semigroup for i32"),
+            Sort::Int,
+            "combine",
         );
+        let cert = Certificate::from_obligation::<LeanCertificate>(
+            &obligation,
+            LeanCertificate::witness_ref("Sum", "assoc"),
+        )
+        .unwrap_or_else(|error| panic!("valid obligation: {error}"));
         let verified =
             unsafe { Certified::<LeanCertificate, IsAssociative, i32>::assume(11, cert) };
         let proven: Proven<IsAssociative, i32> = unsafe { verified.into_proven() };

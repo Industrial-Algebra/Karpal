@@ -26,7 +26,10 @@ fn certified_is_invariant_in_its_property_index() {
     struct Assoc<X>(PhantomData<X>);
     type P<'a> = Assoc<&'a str>;
 
-    let cert = Certificate::new("smtlib2", "sum_assoc", "z3:model:1");
+    let obligation = obligation_a();
+    let cert = Certificate::from_obligation::<SmtCertificate>(&obligation, "z3:model:1")
+        .unwrap_or_else(|error| panic!("valid obligation: {error}"));
+    assert!(cert.obligation_digest.is_some());
     let certified: Certified<SmtCertificate, P<'static>, i32> =
         unsafe { Certified::assume(42, cert) };
 
@@ -116,14 +119,62 @@ fn safety_block(source: &str, function: &str) -> String {
 }
 
 #[test]
-fn the_safety_contracts_state_the_axioms_conditions() {
+fn assume_requires_statement_and_assumptions_not_the_proven_condition() {
+    let source = include_str!("../src/trust.rs");
+    let assume = safety_block(source, "assume");
+    for needle in [
+        "(1)",
+        "(2)",
+        "(3)",
+        "canonical statement of",
+        "obligation_digest",
+        "assumption",
+        "not required by `assume`",
+        "not required here",
+        "becomes",
+        "into_proven",
+    ] {
+        assert!(
+            assume.contains(needle),
+            "assume `# Safety` must contain `{needle}`:\n{assume}"
+        );
+    }
+}
+
+#[test]
+fn assume_checked_checks_the_statement_and_requires_the_rest() {
+    let source = include_str!("../src/trust.rs");
+    let assume_checked = safety_block(source, "assume_checked");
+    for needle in [
+        "(1)",
+        "(2)",
+        "(3)",
+        "matches_obligation",
+        "canonical statement",
+        "not required here",
+        "becomes required at",
+        "into_proven",
+    ] {
+        assert!(
+            assume_checked.contains(needle),
+            "assume_checked `# Safety` must contain `{needle}`:\n{assume_checked}"
+        );
+    }
+}
+
+#[test]
+fn into_proven_requires_all_three() {
     let source = include_str!("../src/trust.rs");
     let into_proven = safety_block(source, "into_proven");
     for needle in [
+        "(1)",
+        "(2)",
+        "(3)",
         "type `T`",
         "assumption",
         "obligation_digest",
         "canonical statement of",
+        "type-wide",
     ] {
         assert!(
             into_proven.contains(needle),
@@ -131,13 +182,16 @@ fn the_safety_contracts_state_the_axioms_conditions() {
         );
     }
 
-    let assume = safety_block(source, "assume");
-    for needle in ["assumption", "obligation_digest"] {
-        assert!(
-            assume.contains(needle),
-            "assume `# Safety` must contain `{needle}`:\n{assume}"
-        );
+    let obligation = obligation_a();
+    let cert = Certificate::from_obligation::<SmtCertificate>(&obligation, "w")
+        .unwrap_or_else(|error| panic!("valid obligation: {error}"));
+    assert!(cert.obligation_digest.is_some());
+    let certified = unsafe {
+        Certified::<SmtCertificate, IsAssociative, i32>::assume_checked(&obligation, 13, cert)
     }
+    .expect("matching from_obligation certificate should be accepted");
+    let proven = unsafe { certified.into_proven() };
+    assert_eq!(*proven.value(), 13);
 }
 
 #[test]

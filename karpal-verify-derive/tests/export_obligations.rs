@@ -118,3 +118,15 @@ fn macro_exports_lattice_bundle() {
     assert!(names.contains(&"meet_associativity"));
     assert!(names.contains(&"absorption"));
 }
+
+#[test]
+fn derive_multiplication_uses_mul() {
+    let bundle = RingLike::karpal_obligation_bundle();
+    let obligation = bundle
+        .obligations()
+        .iter()
+        .find(|obligation| obligation.name == "mul_associativity")
+        .expect("ring bundle should contain the multiplication associativity obligation");
+    let expected = "karpal-obligation 2\nname 17:mul_associativity\nproperty 13:associativity\norigin 7:example :: 8:RingLike\ntier External\nvariable 2:x0 : Int\nvariable 2:x1 : Int\nvariable 2:x2 : Int\nsymbol 3:mul ( 1:a : Int , 1:b : Int ) : Int uninterpreted\nconclude (= (app 3:mul 2 (app 3:mul 2 (var 2:x0) (var 2:x1)) (var 2:x2)) (app 3:mul 2 (var 2:x0) (app 3:mul 2 (var 2:x1) (var 2:x2))))\n";
+    assert_eq!(obligation.canonical(), expected);
+}

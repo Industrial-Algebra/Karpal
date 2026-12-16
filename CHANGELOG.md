@@ -35,6 +35,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`karpal-verify` — breaking: the runner executes a snapshot of the hashed bytes and refuses a plan that does not pass its input file (U10).**
 - **`karpal-verify` — breaking: wrong-subject rows are failures (`wrong subject: kind|position|statement|artifact`) (U10).**
 - **`karpal-verify` — breaking: the Lean module certificate fallback is gone (U10).**
+- **`karpal-verify` — GPU builders fold literal bounds (U13).** Precondition bounds over literal integers (`le(0, threshold)`, `le(1, trials)`, alignment `> 0`, divisor `> 0`, dispatch limit `>= 0`) are emitted as `Term::Bool(...)` conjuncts, so an out-of-range literal bound yields a false conjunct instead of an uninterpreted comparison. In-range bounds no longer declare or mention `le`; the `le_symbol` declaration is removed from the GPU builders.
+- **`karpal-verify` — `Obligation::with_symbol`/`with_decl` intern identical declarations (U13).** Identical symbol declarations are inserted once; a name declared twice with two different signatures remains a validation error (`DuplicateDeclaration`), and `semiring_in` accepts a signature whose binary roles share the name `op`.
+- **`karpal-verify` — the test reference evaluator is strict (test-only).** Every boolean connective evaluates all children with no short-circuiting, `le`/`lt`/`ge`/`gt` are interpreted integer comparisons, an empty quantified domain and an assumption set with no satisfying assignment are errors, and model interpretations use checked arithmetic.
 
 ### Fixed (0.10 audit)
 

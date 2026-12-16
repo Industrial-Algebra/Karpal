@@ -474,9 +474,32 @@ impl Obligation {
         self
     }
 
-    pub fn with_symbol(mut self, declaration: SymbolDeclaration) -> Self {
-        self.declarations.push(Declaration::Symbol(declaration));
+    /// Add a declaration, interning an identical symbol declaration.
+    ///
+    /// Identical declarations are interned; a name declared twice with two
+    /// different signatures is an error reported by [`Obligation::validate`]
+    /// as [`ObligationError::DuplicateDeclaration`]. The symbol path interns
+    /// by `PartialEq`; variable declarations are pushed unchanged so repeated
+    /// variables remain a duplicate-declaration error.
+    pub fn with_decl(mut self, declaration: Declaration) -> Self {
+        match declaration {
+            Declaration::Symbol(symbol) => {
+                let declaration = Declaration::Symbol(symbol);
+                if !self.declarations.contains(&declaration) {
+                    self.declarations.push(declaration);
+                }
+            }
+            Declaration::Variable { .. } => self.declarations.push(declaration),
+        }
         self
+    }
+
+    /// Add a symbol declaration, interning an identical declaration.
+    ///
+    /// Identical declarations are interned; a name declared twice with two
+    /// different signatures is an error reported by [`Obligation::validate`].
+    pub fn with_symbol(self, declaration: SymbolDeclaration) -> Self {
+        self.with_decl(Declaration::Symbol(declaration))
     }
 
     pub fn with_assumption(mut self, term: Term) -> Self {
