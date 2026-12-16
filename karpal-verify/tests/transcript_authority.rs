@@ -518,6 +518,26 @@ fn a_json_error_diagnostic_with_spaces_is_an_error() {
             .error_count(),
         1
     );
+    // It must decode: a diagnostic with the decoded severity and message,
+    // not an undecodable line counted as malformed.
+    let output = result
+        .lean_output
+        .as_ref()
+        .expect("Lean output should be parsed");
+    assert!(
+        output.malformed_lines.is_empty(),
+        "a valid JSON diagnostic must decode: {:?}",
+        output.malformed_lines
+    );
+    assert!(
+        output
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.severity == "error"
+                && diagnostic.message.contains("failed")),
+        "decoded error diagnostic expected: {:?}",
+        output.diagnostics
+    );
     assert!(!result.is_trusted_success());
     assert!(
         result
