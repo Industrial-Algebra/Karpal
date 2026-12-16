@@ -214,7 +214,7 @@ fn a_certificate_is_served_only_for_the_bound_statement() {
             input_files: Vec::new(),
             obligation_id: Some(0),
             statement_digest: Some(digest(&bound)),
-            artifact_digest: None,
+            artifact_digest: Some("kani-harness-digest-under-test".into()),
             theorem_digests: Vec::new(),
         },
         status: ExecutionStatus::Success,
@@ -224,7 +224,7 @@ fn a_certificate_is_served_only_for_the_bound_statement() {
         backend_version: None,
         smt_output: None,
         lean_output: None,
-        artifact_digest_at_execution: None,
+        artifact_digest_at_execution: Some("kani-harness-digest-under-test".into()),
     };
     assert!(
         kani_result

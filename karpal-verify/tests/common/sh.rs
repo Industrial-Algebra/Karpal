@@ -53,6 +53,20 @@ pub fn sh_tool(script: &str) -> PathBuf {
     path
 }
 
+/// Write `content` to a unique non-executable data file under the per-process
+/// temp root and return its path together with the SHA-256 of the bytes: an
+/// artifact a plan can bind and pass to its tool.
+pub fn data_file(content: &str) -> (PathBuf, String) {
+    static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
+    let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+    let path = fixture_root().join(format!("data_{id}.smt2"));
+    fs::write(&path, content).expect("sh fixture data file should be written");
+    (
+        path.clone(),
+        karpal_verify::hash::sha256_hex(content.as_bytes()),
+    )
+}
+
 pub fn plan_on(kind: CommandKind, tool: &Path) -> InvocationPlan {
     InvocationPlan {
         kind,

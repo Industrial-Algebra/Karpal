@@ -726,3 +726,31 @@ fn the_report_has_no_module_fallback() {
     );
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn an_unbound_plan_yields_no_certificate() {
+    // A plan that names a statement but binds no artifact certifies nothing,
+    // however trusted its transcript: no bytes were ever hashed.
+    let obligation = named_goal("unbound", true);
+    let plan = InvocationPlan::smt(&SmtConfig::default(), "never-read.smt2")
+        .with_statement_digest(obligation.digest().expect("valid"));
+    let result = ExecutionResult {
+        plan,
+        status: ExecutionStatus::Unsat,
+        stdout: "unsat".into(),
+        stderr: String::new(),
+        exit_code: Some(0),
+        backend_version: None,
+        smt_output: Some(parse_smt_output("unsat", "")),
+        lean_output: None,
+        artifact_digest_at_execution: None,
+    };
+    assert!(result.is_trusted_success());
+    assert_eq!(
+        result.certificate_for(&obligation),
+        Err(TrustError::ArtifactMismatch {
+            expected: "a bound artifact digest".into(),
+            found: None,
+        })
+    );
+}

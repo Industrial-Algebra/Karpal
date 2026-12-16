@@ -216,11 +216,17 @@ impl ExecutionResult {
                 found: self.plan.statement_digest.clone(),
             });
         };
-        if let Some(expected_artifact) = &self.plan.artifact_digest
-            && self.artifact_digest_at_execution.as_deref() != Some(expected_artifact.as_str())
-        {
+        // A certificate is evidence about bytes that were hashed and executed;
+        // a plan with no artifact binding has none, so it certifies nothing.
+        let Some(expected_artifact) = self.plan.artifact_digest.as_deref() else {
             return Err(TrustError::ArtifactMismatch {
-                expected: expected_artifact.clone(),
+                expected: "a bound artifact digest".into(),
+                found: None,
+            });
+        };
+        if self.artifact_digest_at_execution.as_deref() != Some(expected_artifact) {
+            return Err(TrustError::ArtifactMismatch {
+                expected: expected_artifact.to_string(),
                 found: self.artifact_digest_at_execution.clone(),
             });
         }
@@ -1040,8 +1046,9 @@ mod tests {
             crate::Sort::Int,
             "combine",
         );
-        let plan =
-            sample_plan(CommandKind::Smt).with_statement_digest(obligation_digest(&obligation));
+        let plan = sample_plan(CommandKind::Smt)
+            .with_statement_digest(obligation_digest(&obligation))
+            .with_artifact_digest("artifact-digest-under-test");
         let result = ExecutionResult {
             plan,
             status: ExecutionStatus::Unsat,
@@ -1051,7 +1058,7 @@ mod tests {
             backend_version: Some("Z3 4.13.0".into()),
             smt_output: Some(parse_smt_output("unsat", "")),
             lean_output: None,
-            artifact_digest_at_execution: None,
+            artifact_digest_at_execution: Some("artifact-digest-under-test".into()),
         };
         let cert = result
             .certificate_for(&obligation)

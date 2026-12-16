@@ -29,8 +29,18 @@ fn run_script(kind: CommandKind, script: &str) -> ExecutionResult {
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let tool = sh::sh_tool(script);
-    let plan =
+    // The plan binds a real artifact and passes it as the tool's argument, so
+    // the certificate path is exercised end to end (the scripts ignore it).
+    let (artifact, artifact_digest) = sh::data_file("(; bound artifact)\n");
+    let artifact = artifact
+        .to_str()
+        .expect("fixture path is UTF-8")
+        .to_string();
+    let mut plan =
         sh::plan_on(kind, &tool).with_statement_digest(obligation_digest(&test_obligation()));
+    plan.input_files = vec![artifact.clone()];
+    plan.artifact_digest = Some(artifact_digest);
+    plan.args.push(artifact);
     LocalProcessRunner::new().run(&plan)
 }
 
@@ -277,7 +287,9 @@ fn lean_sorry_count_gates_trust_even_with_a_success_status() {
     let obligation = test_obligation();
     let mut result = hand_built_result(ExecutionStatus::Success, Some(0));
     result.plan = sh::plan_on(CommandKind::Lean, Path::new("/nonexistent/lean"))
-        .with_statement_digest(obligation_digest(&obligation));
+        .with_statement_digest(obligation_digest(&obligation))
+        .with_artifact_digest("lean-module-digest-under-test");
+    result.artifact_digest_at_execution = Some("lean-module-digest-under-test".into());
     result.stdout.clear();
     result.smt_output = None;
     result.lean_output = Some(LeanOutput {
