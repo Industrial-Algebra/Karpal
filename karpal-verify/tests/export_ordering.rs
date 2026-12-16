@@ -8,9 +8,10 @@ use std::{
 
 use karpal_proof::IsAssociative;
 use karpal_verify::{
-    ArithOp, LeanPrelude, Obligation, ObligationError, Origin, Parameter, Sort, SymbolDeclaration,
-    Term, VerificationTier, export_kani_harness, export_module_with_prelude, export_smt_obligation,
-    export_with_prelude,
+    ArithOp, HasIdentity, LeanPrelude, Obligation, ObligationBundle, ObligationError, Origin,
+    Parameter, Sort, SymbolDeclaration, Term, VerificationTier, export_kani_bundle,
+    export_kani_harness, export_lean_bundle, export_module_with_prelude, export_smt_bundle,
+    export_smt_obligation, export_with_prelude,
 };
 
 fn origin() -> Origin {
@@ -409,4 +410,25 @@ fn lean_line_spans_track_the_new_layout() {
             export.source
         );
     }
+}
+
+#[test]
+fn bundle_exporters_validate_first_and_never_panic() {
+    // The three legacy bundle exporters return the validation error; none of
+    // them panics on an invalid bundle.
+    let invalid = ObligationBundle::new("invalid", Origin::new("karpal-verify-tests", "ordering"))
+        .with(Obligation::for_property::<HasIdentity>(
+            "undeclared",
+            Origin::new("karpal-verify-tests", "ordering"),
+            VerificationTier::External,
+            Term::var("nowhere"),
+        ));
+    let panic = std::panic::catch_unwind(|| {
+        let smt = export_smt_bundle(&invalid);
+        let lean = export_lean_bundle("M", &invalid);
+        let kani = export_kani_bundle(&invalid);
+        (smt.is_err(), lean.is_err(), kani.is_err())
+    })
+    .expect("no bundle exporter may panic");
+    assert_eq!(panic, (true, true, true));
 }

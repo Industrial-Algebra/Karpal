@@ -81,7 +81,7 @@ fn exporters_agree_with_the_checker_on_function_position() {
 
     let smt = export_smt_obligation(&obligation).expect("valid obligation should export");
     let lean_bundle = ObligationBundle::new("scoping", origin()).with(obligation.clone());
-    let lean = export_lean_bundle("KarpalVerify", &lean_bundle);
+    let lean = export_lean_bundle("KarpalVerify", &lean_bundle).expect("scoping bundle exports");
     let kani = export_kani_harness(&obligation).expect("valid obligation should export");
     assert!(smt.contains("k"), "SMT export should name the symbol k");
     assert!(

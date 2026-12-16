@@ -51,16 +51,12 @@ fn build_kani_harness(obligation: &Obligation) -> Result<KaniHarness, Obligation
 }
 
 /// Export every obligation in a bundle as a separate Kani proof harness.
-pub fn export_kani_bundle(bundle: &ObligationBundle) -> Vec<KaniHarness> {
-    bundle
-        .validate()
-        .expect("export_kani_bundle: invalid obligation bundle");
+pub fn export_kani_bundle(bundle: &ObligationBundle) -> Result<Vec<KaniHarness>, ObligationError> {
+    bundle.validate()?;
     bundle
         .obligations()
         .iter()
-        .map(|obligation| {
-            build_kani_harness(obligation).expect("validated obligation should render")
-        })
+        .map(build_kani_harness)
         .collect()
 }
 
@@ -356,7 +352,7 @@ mod tests {
             ObligationBundle::monoid_in("sum", Origin::new("karpal-core", "Sum<i32>"), &signature)
                 .expect("roles should resolve");
 
-        let harnesses = export_kani_bundle(&bundle);
+        let harnesses = export_kani_bundle(&bundle).expect("bundle exports");
 
         assert_eq!(harnesses.len(), bundle.obligations().len());
         assert_eq!(harnesses[0].obligation_name, bundle.obligations()[0].name);

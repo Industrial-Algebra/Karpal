@@ -11,35 +11,34 @@ use crate::{
 };
 
 /// Export an entire bundle as one SMT-LIB2 script per obligation.
-pub fn export_smt_bundle(bundle: &ObligationBundle) -> Vec<(String, String)> {
-    bundle
-        .validate()
-        .expect("export_smt_bundle: invalid obligation bundle");
+pub fn export_smt_bundle(
+    bundle: &ObligationBundle,
+) -> Result<Vec<(String, String)>, ObligationError> {
+    bundle.validate()?;
     bundle
         .obligations()
         .iter()
         .map(|obligation| {
-            (
+            Ok((
                 obligation.name.clone(),
-                crate::smt::render_validated_obligation(obligation)
-                    .expect("validated obligation should render"),
-            )
+                crate::smt::render_validated_obligation(obligation)?,
+            ))
         })
         .collect()
 }
 
 /// Export a whole bundle as a single Lean 4 module.
-pub fn export_lean_bundle(module_name: &str, bundle: &ObligationBundle) -> String {
-    bundle
-        .validate()
-        .expect("export_lean_bundle: invalid obligation bundle");
+pub fn export_lean_bundle(
+    module_name: &str,
+    bundle: &ObligationBundle,
+) -> Result<String, ObligationError> {
+    bundle.validate()?;
     crate::lean::render_export(
         module_name,
         bundle.obligations(),
         LeanPrelude::for_obligations(bundle.obligations()),
     )
-    .expect("validated obligation bundle should render")
-    .source
+    .map(|export| export.source)
 }
 
 /// Export a whole bundle as a single Lean 4 module with explicit prelude metadata.
@@ -97,7 +96,7 @@ mod tests {
         let bundle =
             ObligationBundle::monoid_in("sum", Origin::new("karpal-core", "Sum<i32>"), &sig)
                 .expect("roles should resolve");
-        let scripts = export_smt_bundle(&bundle);
+        let scripts = export_smt_bundle(&bundle).expect("bundle exports");
         assert_eq!(scripts.len(), 3);
         assert!(scripts[0].1.contains("(check-sat)"));
     }
@@ -107,7 +106,7 @@ mod tests {
         let sig = AlgebraicSignature::group(Sort::Int, "combine", "e", "inv");
         let bundle = ObligationBundle::group_in("sum", Origin::new("karpal-algebra", "i32"), &sig)
             .expect("roles should resolve");
-        let module = export_lean_bundle("KarpalVerify", &bundle);
+        let module = export_lean_bundle("KarpalVerify", &bundle).expect("bundle exports");
         assert!(module.contains("theorem associativity"));
         assert!(module.contains("theorem left_inverse"));
         assert!(module.contains("theorem right_inverse"));
