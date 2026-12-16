@@ -18,7 +18,7 @@ Unit of `audit-0.10-karpal-verify-plan.md`. Fixes R4 findings 3, 4, 5, 12, 14, 1
 
 After this unit the adapted probe prints (quote the exact lines):
 - `kind success=false` — every mis-slotted result is a failure of the row where it was found, with reason `kind`; `failed` lists both rows' affected backends.
-- `mismatched success=false counts(ok/fail/unrun)=0/1/0 failed=["smt:<row>"] …` and the serialized report shows `trusted:false` for the failed SMT slot (`mismatched.json`/`.md` in the results dir).
+- `mismatched success=false counts(ok/fail/unrun)=0/1/0 failed=["smt:<row>", "kani:<row>", "lean:<row>"] …` — every wrong-subject slot of the row is listed, no suppression between a row's slots — and the serialized report shows `trusted:false` with its reason for each (`mismatched.json`/`.md` in the results dir). The module's shared Lean result is not listed again when rows already list a Lean failure; with zero rows it is (`lean:<module>`).
 - `no_position` unchanged (`success=true`).
 - `actual_unbound success=false` with `failed=["smt:<row>"]` (reason `unbound`); `normal_unbound` unchanged (`success=false`).
 - `empty_unbound module_cert=false success=false`.
