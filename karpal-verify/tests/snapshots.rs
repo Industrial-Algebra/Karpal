@@ -334,6 +334,16 @@ fn a_fifo_input_is_refused_without_waiting() {
         .expect("mkfifo should run");
     assert!(status.success());
     let fifo_string = fifo.to_str().expect("fifo path is UTF-8").to_string();
+    let writer_path = fifo.clone();
+    let writer = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(300));
+        let mut file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&writer_path)
+            .expect("FIFO writer should open");
+        std::io::Write::write_all(&mut file, b"true").expect("FIFO writer should write");
+    });
     let plan = InvocationPlan::smt(&SmtConfig::new("/bin/true"), &fifo)
         .expect("fifo plan should construct");
     let started = Instant::now();
@@ -341,6 +351,7 @@ fn a_fifo_input_is_refused_without_waiting() {
         .with_deadline(Duration::from_millis(20))
         .run(&plan);
     let elapsed = started.elapsed();
+    writer.join().expect("FIFO writer thread should join");
     assert_eq!(result.status, ExecutionStatus::Failure);
     assert_eq!(
         result.stderr,
