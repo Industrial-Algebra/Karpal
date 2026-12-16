@@ -229,11 +229,13 @@ fn write_report_files(
         .lean_module
         .as_ref()
         .map(|module| {
-            path_to_string(
-                &root
-                    .join("lean")
-                    .join(format!("{}.manifest.json", module.module_name)),
-            )
+            let directory = module
+                .artifact_path
+                .as_deref()
+                .and_then(|path| Path::new(path).parent())
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| root.join("lean"));
+            path_to_string(&directory.join(format!("{}.manifest.json", module.module_name)))
         })
         .transpose()?;
 

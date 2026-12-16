@@ -21,7 +21,7 @@ use std::{
         Arc, Condvar, Mutex,
         atomic::{AtomicUsize, Ordering},
     },
-    time::Instant,
+    time::{Instant, SystemTime, UNIX_EPOCH},
 };
 
 #[cfg(not(feature = "std"))]
@@ -384,6 +384,9 @@ impl LocalProcessRunner {
         }
     }
 
+    /// Set the per-process execution deadline. A deadline that cannot be added
+    /// to the current instant (for example [`Duration::MAX`]) is reported as a
+    /// `Failure` with stderr `deadline out of range` rather than panicking.
     pub fn with_deadline(mut self, per_process: core::time::Duration) -> Self {
         self.per_process = per_process;
         self
@@ -411,19 +414,25 @@ impl Drop for SnapshotGuard {
 
 #[cfg(feature = "std")]
 fn snapshot_file(bytes: &[u8], digest: &str, input: &str) -> Result<PathBuf, String> {
+    static COUNTER: AtomicUsize = AtomicUsize::new(0);
     let extension = Path::new(input)
         .extension()
         .and_then(|extension| extension.to_str())
         .filter(|extension| !extension.is_empty());
     let prefix = &digest[..digest.len().min(16)];
     let pid = std::process::id();
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_nanos())
+        .unwrap_or(0);
+    let counter = COUNTER.fetch_add(1, Ordering::Relaxed);
     let directory = std::env::temp_dir();
     let mut nonce = 0u32;
     loop {
         let stem = if nonce == 0 {
-            format!("karpal-verify-{pid}-{prefix}")
+            format!("karpal-verify-{pid}-{nanos}-{counter}-{prefix}")
         } else {
-            format!("karpal-verify-{pid}-{prefix}-{nonce}")
+            format!("karpal-verify-{pid}-{nanos}-{counter}-{prefix}-{nonce}")
         };
         let file_name = match extension {
             Some(extension) => format!("{stem}.{extension}"),
@@ -443,13 +452,8 @@ fn snapshot_file(bytes: &[u8], digest: &str, input: &str) -> Result<PathBuf, Str
                 return Ok(path);
             }
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                if let Ok(existing) = fs::read(&path)
-                    && existing == bytes
-                {
-                    return Ok(path);
-                }
                 nonce += 1;
-                if nonce > 4 {
+                if nonce > 64 {
                     return Err(format!("snapshot path collision for {}", path.display()));
                 }
             }
@@ -522,6 +526,9 @@ impl StreamCapture {
         let (lock, cvar) = &*self.finished;
         let mut done = lock.lock().unwrap_or_else(|e| e.into_inner());
         loop {
+            if Instant::now() >= deadline_at {
+                return false;
+            }
             if *done {
                 return true;
             }
@@ -603,11 +610,14 @@ fn deadline_failure(
 ///
 /// A bound plan passes exactly one file — its checked input; anything else
 /// that resolves to a file is not an invocation this runner will bind.
+///
+/// Input acquisition checks that the checked path is a regular file before
+/// reading it; the read itself is not time-bounded (a regular file on a hung
+/// filesystem is outside the runner's deadline).
 #[cfg(feature = "std")]
 impl VerifierRunner for LocalProcessRunner {
     fn run(&self, plan: &InvocationPlan) -> ExecutionResult {
         let started = Instant::now();
-        let deadline_at = started + self.per_process;
         let mut artifact_digest_at_execution = None;
         let mut execution_args = plan.args.clone();
         let mut snapshot_guard = None;
@@ -622,6 +632,9 @@ impl VerifierRunner for LocalProcessRunner {
             lean_output: None,
             artifact_digest_at_execution: digest,
             output_truncated: false,
+        };
+        let Some(deadline_at) = started.checked_add(self.per_process) else {
+            return fail("deadline out of range".into(), None);
         };
 
         if let Some(binding) = &plan.binding {
@@ -705,6 +718,15 @@ impl VerifierRunner for LocalProcessRunner {
         }
 
         if let Some(input) = plan.input_files.first() {
+            let metadata = match fs::metadata(input) {
+                Ok(metadata) => metadata,
+                Err(_) => {
+                    return fail(format!("artifact missing: {input}"), None);
+                }
+            };
+            if !metadata.is_file() {
+                return fail(format!("input is not a regular file: {input}"), None);
+            }
             let bytes = match fs::read(input) {
                 Ok(bytes) => bytes,
                 Err(_) => {
@@ -728,7 +750,18 @@ impl VerifierRunner for LocalProcessRunner {
                     return fail(error, artifact_digest_at_execution);
                 }
             };
-            let snapshot_string = snapshot.to_string_lossy().into_owned();
+            snapshot_guard = Some(SnapshotGuard { path: snapshot });
+            let snapshot_valid = snapshot_guard
+                .as_ref()
+                .and_then(|guard| guard.path.to_str())
+                .map(str::to_string);
+            let Some(snapshot_string) = snapshot_valid else {
+                drop(snapshot_guard);
+                return fail(
+                    "snapshot path is not valid UTF-8".into(),
+                    artifact_digest_at_execution,
+                );
+            };
             if plan.binding.is_some() {
                 let last = execution_args.len() - 1;
                 execution_args[last] = snapshot_string;
@@ -747,7 +780,6 @@ impl VerifierRunner for LocalProcessRunner {
                     );
                 }
             }
-            snapshot_guard = Some(SnapshotGuard { path: snapshot });
         }
 
         let mut command = Command::new(&plan.executable);
@@ -810,7 +842,25 @@ impl VerifierRunner for LocalProcessRunner {
 
         let exit_status = loop {
             match child.try_wait() {
-                Ok(Some(status)) => break status,
+                Ok(Some(status)) => {
+                    if Instant::now() >= deadline_at {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        let stdout = stdout_capture.bytes();
+                        let stderr = stderr_capture.bytes();
+                        let truncated = stdout_capture.truncated() || stderr_capture.truncated();
+                        return deadline_failure(
+                            plan,
+                            self.per_process,
+                            stdout,
+                            stderr,
+                            truncated,
+                            backend_version,
+                            artifact_digest_at_execution,
+                        );
+                    }
+                    break status;
+                }
                 Ok(None) => {
                     let remaining = deadline_at.saturating_duration_since(Instant::now());
                     if remaining.is_zero() {
@@ -819,7 +869,6 @@ impl VerifierRunner for LocalProcessRunner {
                         let stdout = stdout_capture.bytes();
                         let stderr = stderr_capture.bytes();
                         let truncated = stdout_capture.truncated() || stderr_capture.truncated();
-                        drop(snapshot_guard);
                         return deadline_failure(
                             plan,
                             self.per_process,
@@ -835,7 +884,6 @@ impl VerifierRunner for LocalProcessRunner {
                 Err(err) => {
                     let _ = child.kill();
                     let _ = child.wait();
-                    drop(snapshot_guard);
                     return ExecutionResult {
                         plan: plan.clone(),
                         status: ExecutionStatus::Failure,
@@ -858,7 +906,6 @@ impl VerifierRunner for LocalProcessRunner {
             let stdout = stdout_capture.bytes();
             let stderr = stderr_capture.bytes();
             let truncated = stdout_capture.truncated() || stderr_capture.truncated();
-            drop(snapshot_guard);
             return deadline_failure(
                 plan,
                 self.per_process,
@@ -904,7 +951,6 @@ impl VerifierRunner for LocalProcessRunner {
             artifact_digest_at_execution,
             output_truncated,
         };
-        drop(snapshot_guard);
         result
     }
 }
@@ -1457,9 +1503,13 @@ fn probe_backend_version(
     working_directory: Option<&str>,
     remaining: Duration,
 ) -> Option<String> {
-    let deadline_at = Instant::now() + remaining;
+    let Some(deadline_at) = Instant::now().checked_add(remaining) else {
+        return None;
+    };
     let probes = [["--version"], ["-version"]];
-    let give_up_at = (Instant::now() + BUSY_EXECUTABLE_BUDGET).min(deadline_at);
+    let give_up_at = Instant::now()
+        .checked_add(BUSY_EXECUTABLE_BUDGET)
+        .map_or(deadline_at, |budget| budget.min(deadline_at));
     for args in probes {
         loop {
             if Instant::now() >= deadline_at {
@@ -1481,7 +1531,14 @@ fn probe_backend_version(
                     );
                     let status = loop {
                         match child.try_wait() {
-                            Ok(Some(status)) => break Some(status),
+                            Ok(Some(status)) => {
+                                if Instant::now() >= deadline_at {
+                                    let _ = child.kill();
+                                    let _ = child.wait();
+                                    break None;
+                                }
+                                break Some(status);
+                            }
                             Ok(None) => {
                                 let left = deadline_at.saturating_duration_since(Instant::now());
                                 if left.is_zero() {

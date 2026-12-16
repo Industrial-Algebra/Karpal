@@ -26,6 +26,8 @@ pub enum ArtifactError {
     NonUtf8Root,
     /// An artifact subdirectory is not valid UTF-8.
     NonUtf8Dir { field: &'static str },
+    /// An artifact record path is not valid UTF-8.
+    NonUtf8Path { path: PathBuf },
     /// An invocation plan could not represent a path.
     Invocation(InvocationError),
     /// The obligation bundle failed validation before any artifact was written.
@@ -42,6 +44,9 @@ impl core::fmt::Display for ArtifactError {
             Self::NonUtf8Root => write!(f, "artifact root is not valid UTF-8"),
             Self::NonUtf8Dir { field } => {
                 write!(f, "artifact {field} is not valid UTF-8")
+            }
+            Self::NonUtf8Path { path } => {
+                write!(f, "artifact path is not valid UTF-8: {path:?}")
             }
             Self::Invocation(error) => write!(f, "{error}"),
             Self::Invalid(error) => write!(f, "invalid obligation bundle: {error}"),
@@ -396,7 +401,7 @@ pub fn write_bundle_artifacts(
         records.push(ArtifactRecord {
             id: Some(id),
             name,
-            path: path_to_string(&path),
+            path: path_to_string(&path)?,
             kind: ArtifactKind::Smt,
         });
     }
@@ -429,7 +434,7 @@ pub fn write_bundle_artifacts(
         records.push(ArtifactRecord {
             id: Some(id),
             name: format!("{}_kani", harness.obligation_name),
-            path: path_to_string(&path),
+            path: path_to_string(&path)?,
             kind: ArtifactKind::Kani,
         });
     }
@@ -444,7 +449,7 @@ pub fn write_bundle_artifacts(
     records.push(ArtifactRecord {
         id: None,
         name: lean_module_name.into(),
-        path: path_to_string(&lean_path),
+        path: path_to_string(&lean_path)?,
         kind: ArtifactKind::Lean,
     });
 
@@ -455,7 +460,7 @@ pub fn write_bundle_artifacts(
     records.push(ArtifactRecord {
         id: None,
         name: format!("{lean_module_name}_manifest"),
-        path: path_to_string(&manifest_path),
+        path: path_to_string(&manifest_path)?,
         kind: ArtifactKind::Lean,
     });
 
@@ -469,7 +474,7 @@ pub fn write_bundle_artifacts(
     records.push(ArtifactRecord {
         id: None,
         name: "lakefile".into(),
-        path: path_to_string(&lakefile_path),
+        path: path_to_string(&lakefile_path)?,
         kind: ArtifactKind::Lean,
     });
 
@@ -483,7 +488,7 @@ pub fn write_bundle_artifacts(
     records.push(ArtifactRecord {
         id: None,
         name: "lean_toolchain".into(),
-        path: path_to_string(&toolchain_path),
+        path: path_to_string(&toolchain_path)?,
         kind: ArtifactKind::Lean,
     });
 
@@ -526,7 +531,7 @@ pub fn write_bundle_artifacts(
     plans.push(lean_plan.bound(PlanBinding::for_module(input_digests, theorem_digests)));
 
     Ok(ArtifactBatch {
-        root: path_to_string(&layout.root),
+        root: path_to_string(&layout.root)?,
         records,
         plans,
         lean_export: Some(lean_export),
@@ -577,7 +582,7 @@ pub fn dry_run_bundle_artifacts(
         records.push(ArtifactRecord {
             id: Some(id),
             name,
-            path: path_to_string(&path),
+            path: path_to_string(&path)?,
             kind: ArtifactKind::Smt,
         });
     }
@@ -609,7 +614,7 @@ pub fn dry_run_bundle_artifacts(
         records.push(ArtifactRecord {
             id: Some(id),
             name: format!("{}_kani", harness.obligation_name),
-            path: path_to_string(&path),
+            path: path_to_string(&path)?,
             kind: ArtifactKind::Kani,
         });
     }
@@ -646,7 +651,7 @@ pub fn dry_run_bundle_artifacts(
     records.push(ArtifactRecord {
         id: None,
         name: lean_module_name.into(),
-        path: path_to_string(&lean_path),
+        path: path_to_string(&lean_path)?,
         kind: ArtifactKind::Lean,
     });
 
@@ -656,7 +661,7 @@ pub fn dry_run_bundle_artifacts(
     records.push(ArtifactRecord {
         id: None,
         name: format!("{lean_module_name}_manifest"),
-        path: path_to_string(&manifest_path),
+        path: path_to_string(&manifest_path)?,
         kind: ArtifactKind::Lean,
     });
 
@@ -664,7 +669,7 @@ pub fn dry_run_bundle_artifacts(
     records.push(ArtifactRecord {
         id: None,
         name: "lakefile".into(),
-        path: path_to_string(&lakefile_path),
+        path: path_to_string(&lakefile_path)?,
         kind: ArtifactKind::Lean,
     });
 
@@ -672,12 +677,12 @@ pub fn dry_run_bundle_artifacts(
     records.push(ArtifactRecord {
         id: None,
         name: "lean_toolchain".into(),
-        path: path_to_string(&toolchain_path),
+        path: path_to_string(&toolchain_path)?,
         kind: ArtifactKind::Lean,
     });
 
     Ok(ArtifactBatch {
-        root: path_to_string(&layout.root),
+        root: path_to_string(&layout.root)?,
         records,
         plans,
         lean_export: Some(lean_export),
@@ -714,10 +719,12 @@ fn sanitize_file_name(name: &str) -> String {
 }
 
 #[cfg(feature = "std")]
-fn path_to_string(path: &Path) -> String {
+fn path_to_string(path: &Path) -> Result<String, ArtifactError> {
     path.to_str()
-        .expect("artifact path must be UTF-8")
-        .to_string()
+        .map(str::to_string)
+        .ok_or_else(|| ArtifactError::NonUtf8Path {
+            path: path.to_path_buf(),
+        })
 }
 
 #[cfg(test)]
