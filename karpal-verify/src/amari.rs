@@ -582,7 +582,14 @@ mod tests {
                         working_directory: None,
                         input_files: vec!["externally_proved.smt2".into()],
                         obligation_id: Some(2),
-                        binding: None,
+                        binding: Some(crate::command::PlanBinding::for_statement(
+                            CommandKind::Smt,
+                            2,
+                            bundle.obligations()[2]
+                                .digest()
+                                .expect("test obligation is valid"),
+                            vec!["externally-proved-artifact-digest".into()],
+                        )),
                     },
                     status: ExecutionStatus::Unsat,
                     stdout: "unsat".into(),
@@ -600,7 +607,7 @@ mod tests {
                         non_response_lines: Vec::new(),
                     }),
                     lean_output: None,
-                    artifact_digest_at_execution: None,
+                    artifact_digest_at_execution: Some("externally-proved-artifact-digest".into()),
                     output_truncated: false,
                 }),
                 certificate: None,
