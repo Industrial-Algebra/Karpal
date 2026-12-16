@@ -364,6 +364,12 @@ pub enum ObligationError {
     InconsistentSymbol {
         name: String,
     },
+    /// The backend cannot render this obligation (for example, a sort has no
+    /// target-language representation, or a term has no typed rendering).
+    UnsupportedExport {
+        backend: &'static str,
+        reason: String,
+    },
 }
 
 impl core::fmt::Display for ObligationError {
@@ -419,6 +425,12 @@ impl core::fmt::Display for ObligationError {
             }
             Self::InconsistentSymbol { name } => {
                 write!(f, "inconsistent declarations of symbol `{name}`")
+            }
+            Self::UnsupportedExport { backend, reason } => {
+                write!(
+                    f,
+                    "{backend} export cannot render this obligation: {reason}"
+                )
             }
         }
     }

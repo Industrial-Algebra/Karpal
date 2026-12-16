@@ -20,7 +20,7 @@ use std::{
 
 use crate::{
     Obligation, ObligationBundle, ObligationError, Term,
-    obligation::{ArithOp, Declaration},
+    obligation::{ArithOp, Declaration, Sort},
 };
 
 /// Generated Kani proof harness for one obligation.
@@ -41,6 +41,7 @@ pub fn export_kani_harness(obligation: &Obligation) -> Result<KaniHarness, Oblig
 }
 
 fn build_kani_harness(obligation: &Obligation) -> Result<KaniHarness, ObligationError> {
+    ensure_supported_sorts(obligation)?;
     let harness_name = sanitize_ident(&obligation.name);
     let source = render_kani_harness(&harness_name, obligation)?;
     Ok(KaniHarness {
@@ -48,6 +49,55 @@ fn build_kani_harness(obligation: &Obligation) -> Result<KaniHarness, Obligation
         harness_name,
         source,
     })
+}
+
+fn unsupported_export(reason: impl Into<String>) -> ObligationError {
+    ObligationError::UnsupportedExport {
+        backend: "kani",
+        reason: reason.into(),
+    }
+}
+
+fn kani_type(sort: &Sort) -> Result<&'static str, ObligationError> {
+    match sort {
+        Sort::Bool => Ok("bool"),
+        Sort::Int => Ok("i64"),
+        Sort::Real => Err(unsupported_export("sort Real has no Rust/Kani rendering")),
+        Sort::Named(name) => Err(unsupported_export(format!(
+            "sort `{name}` has no Rust/Kani rendering"
+        ))),
+    }
+}
+
+fn ensure_supported_sorts(obligation: &Obligation) -> Result<(), ObligationError> {
+    for declaration in &obligation.declarations {
+        match declaration {
+            Declaration::Variable { name, sort } => {
+                kani_type(sort).map_err(|_| {
+                    unsupported_export(format!(
+                        "variable `{name}` has a sort the Kani backend cannot render: {sort:?}"
+                    ))
+                })?;
+            }
+            Declaration::Symbol(symbol) => {
+                kani_type(&symbol.result).map_err(|_| {
+                    unsupported_export(format!(
+                        "symbol `{}` has a result sort the Kani backend cannot render: {:?}",
+                        symbol.name, symbol.result
+                    ))
+                })?;
+                for parameter in &symbol.parameters {
+                    kani_type(&parameter.sort).map_err(|_| {
+                        unsupported_export(format!(
+                            "symbol `{}` parameter `{}` has a sort the Kani backend cannot render: {:?}",
+                            symbol.name, parameter.name, parameter.sort
+                        ))
+                    })?;
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Export every obligation in a bundle as a separate Kani proof harness.
@@ -68,21 +118,14 @@ impl KaniNames {
     fn new(harness_name: &str, obligation: &Obligation) -> Self {
         let mut definitions = BTreeMap::new();
         let mut used: BTreeSet<String> = BTreeSet::new();
+        used.insert(harness_name.to_string());
         for symbol in obligation.symbols() {
-            if symbol.body.is_none() {
-                continue;
-            }
             let base = if symbol.parameters.is_empty() {
                 sanitize_ident(&symbol.name)
             } else {
                 format!("{}__{}", harness_name, sanitize_ident(&symbol.name))
             };
-            let mut chosen = base.clone();
-            let mut suffix = 1usize;
-            while !used.insert(chosen.clone()) {
-                chosen = format!("{base}_{suffix}");
-                suffix += 1;
-            }
+            let chosen = allocate_ident(&base, &mut used);
             definitions.insert(symbol.name.clone(), chosen);
         }
         Self { definitions }
@@ -94,6 +137,53 @@ impl KaniNames {
             .cloned()
             .unwrap_or_else(|| sanitize_ident(name))
     }
+
+    fn reserved_value_names(&self, harness_name: &str) -> BTreeSet<String> {
+        let mut reserved: BTreeSet<String> = self.definitions.values().cloned().collect();
+        reserved.insert(harness_name.to_string());
+        reserved
+    }
+}
+
+fn allocate_ident(base: &str, used: &mut BTreeSet<String>) -> String {
+    let mut chosen = base.to_string();
+    let mut suffix = 1usize;
+    while !used.insert(chosen.clone()) {
+        chosen = format!("{base}_{suffix}");
+        suffix += 1;
+    }
+    chosen
+}
+
+fn render_parameters(
+    symbol: &crate::obligation::SymbolDeclaration,
+    reserved: &BTreeSet<String>,
+) -> Result<(String, BTreeMap<String, String>), ObligationError> {
+    let mut used = reserved.clone();
+    let mut env = BTreeMap::new();
+    let mut rendered = Vec::new();
+    for parameter in &symbol.parameters {
+        let ty = kani_type(&parameter.sort)?;
+        let ident = allocate_ident(&sanitize_ident(&parameter.name), &mut used);
+        env.insert(parameter.name.clone(), ident.clone());
+        rendered.push(format!("{ident}: {ty}"));
+    }
+    Ok((rendered.join(", "), env))
+}
+
+fn escape_rust_string(value: &str) -> String {
+    let mut out = String::new();
+    for ch in value.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            other => out.push(other),
+        }
+    }
+    out
 }
 
 fn render_kani_harness(
@@ -101,70 +191,59 @@ fn render_kani_harness(
     obligation: &Obligation,
 ) -> Result<String, ObligationError> {
     let names = KaniNames::new(harness_name, obligation);
+    let reserved_values = names.reserved_value_names(harness_name);
     let ordered = obligation.definitions_in_order()?;
     let mut source = String::new();
 
     for symbol in &ordered {
-        if symbol.parameters.is_empty() {
-            continue;
-        }
         let Some(body) = &symbol.body else {
             continue;
         };
         let name = names.resolve(&symbol.name);
-        let params = symbol
-            .parameters
-            .iter()
-            .map(|parameter| format!("{}: i64", sanitize_ident(&parameter.name)))
-            .collect::<Vec<_>>()
-            .join(", ");
+        let (params, env) = render_parameters(symbol, &reserved_values)?;
+        let result_type = kani_type(&symbol.result)?;
         source.push_str(&format!(
-            "fn {name}({params}) -> i64 {{\n    {}\n}}\n\n",
-            render_kani_term(body, &names)?
+            "fn {name}({params}) -> {result_type} {{\n    {}\n}}\n\n",
+            render_kani_term(body, &names, &env)?
         ));
+    }
+    for symbol in obligation.symbols() {
+        if symbol.body.is_some() {
+            continue;
+        }
+        let name = names.resolve(&symbol.name);
+        let (params, _env) = render_parameters(symbol, &reserved_values)?;
+        let result_type = kani_type(&symbol.result)?;
+        source.push_str(&format!(
+            "fn {name}({params}) -> {result_type} {{\n    panic!(\"Karpal: symbol `{}` has no definition; a Kani harness needs one\")\n}}\n\n",
+            escape_rust_string(&symbol.name)
+        ));
+    }
+
+    let mut variable_names = BTreeMap::new();
+    let mut used_variables = reserved_values;
+    for declaration in &obligation.declarations {
+        if let Declaration::Variable { name, .. } = declaration {
+            let ident = allocate_ident(&sanitize_ident(name), &mut used_variables);
+            variable_names.insert(name.clone(), ident);
+        }
     }
 
     source.push_str("#[kani::proof]\n");
     source.push_str(&format!("fn {harness_name}() {{\n"));
     for declaration in &obligation.declarations {
-        if let Declaration::Symbol(symbol) = declaration
-            && symbol.body.is_none()
-        {
-            let name = sanitize_ident(&symbol.name);
-            source.push_str(&format!(
-                "    let {name} = panic!(\"Karpal: symbol `{}` has no definition; a Kani harness needs one\");\n",
-                symbol.name
-            ));
-        }
-    }
-    for symbol in &ordered {
-        if !symbol.parameters.is_empty() {
-            continue;
-        }
-        let Some(body) = &symbol.body else {
-            continue;
-        };
-        let name = names.resolve(&symbol.name);
-        let initializer = match body {
-            Term::Int(value) => value.to_string(),
-            other => render_kani_term(other, &names)?,
-        };
-        source.push_str(&format!("    let {name}: i64 = {initializer};\n"));
-    }
-    for declaration in &obligation.declarations {
-        if let Declaration::Variable { name, .. } = declaration {
-            source.push_str(&format!(
-                "    let {} = kani::any();\n",
-                sanitize_ident(name)
-            ));
+        if let Declaration::Variable { name, sort } = declaration {
+            let ident = &variable_names[name];
+            let ty = kani_type(sort)?;
+            source.push_str(&format!("    let {ident}: {ty} = kani::any();\n"));
         }
     }
     source.push_str("    // Kani backend skeleton generated from Karpal obligation IR.\n");
     source.push_str(&format!("    // property: {}\n", obligation.property));
     source.push_str(&format!(
         "    kani::assert({}, \"{}\");\n",
-        render_kani_term(&obligation.conclusion, &names)?,
-        obligation.name
+        render_kani_term(&obligation.conclusion, &names, &variable_names)?,
+        escape_rust_string(&obligation.name)
     ));
     source.push_str("}\n");
     Ok(source)
@@ -190,7 +269,11 @@ fn arity_error(op: ArithOp, found: usize) -> ObligationError {
     }
 }
 
-fn render_kani_term(term: &Term, names: &KaniNames) -> Result<String, ObligationError> {
+fn render_kani_term(
+    term: &Term,
+    names: &KaniNames,
+    env: &BTreeMap<String, String>,
+) -> Result<String, ObligationError> {
     let mut out = String::new();
     let mut stack: Vec<KaniAction<'_>> = vec![KaniAction::Term(term)];
     while let Some(action) = stack.pop() {
@@ -198,14 +281,21 @@ fn render_kani_term(term: &Term, names: &KaniNames) -> Result<String, Obligation
             KaniAction::Static(text) => out.push_str(text),
             KaniAction::Owned(text) => out.push_str(&text),
             KaniAction::Term(current) => match current {
-                Term::Var(name) => out.push_str(&sanitize_ident(name)),
+                Term::Var(name) => match env.get(name) {
+                    Some(ident) => out.push_str(ident),
+                    None => {
+                        return Err(unsupported_export(format!(
+                            "term variable `{name}` is not bound in this scope"
+                        )));
+                    }
+                },
                 Term::Bool(true) => out.push_str("true"),
                 Term::Bool(false) => out.push_str("false"),
                 Term::Int(value) => out.push_str(&format!("({value}i64)")),
                 Term::App { function, args } => {
                     let resolved = names.resolve(function);
                     if args.is_empty() {
-                        out.push_str(&resolved);
+                        out.push_str(&format!("{resolved}()"));
                     } else {
                         stack.push(KaniAction::Static(")"));
                         for (index, arg) in args.iter().enumerate().rev() {
@@ -261,6 +351,7 @@ fn render_kani_term(term: &Term, names: &KaniNames) -> Result<String, Obligation
                 }
                 Term::And(terms) => {
                     if terms.is_empty() {
+                        out.push_str("true");
                         continue;
                     }
                     for (index, item) in terms.iter().enumerate().rev() {
@@ -274,6 +365,7 @@ fn render_kani_term(term: &Term, names: &KaniNames) -> Result<String, Obligation
                 }
                 Term::Or(terms) => {
                     if terms.is_empty() {
+                        out.push_str("false");
                         continue;
                     }
                     for (index, item) in terms.iter().enumerate().rev() {

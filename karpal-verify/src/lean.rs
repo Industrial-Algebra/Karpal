@@ -93,9 +93,10 @@ impl LeanPrelude {
         let mut symbols = BTreeSet::new();
 
         for obligation in obligations {
-            collect_term_symbols(&obligation.conclusion, &mut symbols);
-            for assumption in &obligation.assumptions {
-                collect_term_symbols(assumption, &mut symbols);
+            for symbol in obligation.symbols() {
+                if symbol.body.is_none() {
+                    symbols.insert(symbol.name.clone());
+                }
             }
         }
 
@@ -273,6 +274,7 @@ impl Lean4 {
         module_name: &str,
         bundle: &ObligationBundle,
     ) -> Result<String, ObligationError> {
+        bundle.validate()?;
         export_module(module_name, bundle.obligations())
     }
 
@@ -281,6 +283,7 @@ impl Lean4 {
         module_name: &str,
         bundle: &ObligationBundle,
     ) -> Result<LeanExport, ObligationError> {
+        bundle.validate()?;
         export(module_name, bundle.obligations())
     }
 
@@ -312,6 +315,72 @@ pub fn export_with_prelude(
     render_export(module_name, obligations, prelude)
 }
 
+struct NameAllocator {
+    reserved: BTreeSet<String>,
+    allocated: BTreeSet<String>,
+}
+
+impl NameAllocator {
+    fn new(reserved: BTreeSet<String>) -> Self {
+        Self {
+            reserved,
+            allocated: BTreeSet::new(),
+        }
+    }
+
+    fn allocate(&mut self, prefix: &str) -> String {
+        let mut index = 0usize;
+        loop {
+            let candidate = format!("{prefix}__d{index}");
+            if !self.reserved.contains(&candidate) && !self.allocated.contains(&candidate) {
+                self.allocated.insert(candidate.clone());
+                return candidate;
+            }
+            index += 1;
+        }
+    }
+}
+
+fn module_reserved_names(
+    module_name: &str,
+    obligations: &[Obligation],
+    prelude: &LeanPrelude,
+) -> BTreeSet<String> {
+    let mut reserved = BTreeSet::new();
+    reserved.insert(module_name.to_string());
+    for alias in &prelude.aliases {
+        reserved.insert(alias.alias.clone());
+        reserved.insert(render_identifier(&alias.target));
+        reserved.insert(alias.target.clone());
+    }
+    for obligation in obligations {
+        let theorem_name = LeanTheorem::from(obligation).theorem_name;
+        reserved.insert(theorem_name);
+        for declaration in &obligation.declarations {
+            match declaration {
+                Declaration::Variable { name, .. } => {
+                    reserved.insert(render_identifier(name));
+                    reserved.insert(name.clone());
+                }
+                Declaration::Symbol(symbol) => {
+                    reserved.insert(render_identifier(&symbol.name));
+                    reserved.insert(symbol.name.clone());
+                    reserved.insert(sanitize(&symbol.name));
+                    reserved.insert(prelude.symbol_name(&symbol.name));
+                    for parameter in &symbol.parameters {
+                        reserved.insert(render_identifier(&parameter.name));
+                        reserved.insert(parameter.name.clone());
+                    }
+                }
+            }
+        }
+        for index in 1..=obligation.assumptions.len() {
+            reserved.insert(format!("h{index}"));
+        }
+    }
+    reserved
+}
+
 pub(crate) fn render_export(
     module_name: &str,
     obligations: &[Obligation],
@@ -330,49 +399,50 @@ pub(crate) fn render_export(
     lines.push(format!("namespace {}", module_name));
     lines.push(String::new());
 
-    for alias in &prelude.aliases {
-        lines.push(format!(
-            "abbrev {} := {}",
-            alias.alias,
-            render_identifier(&alias.target)
-        ));
-    }
-    if !prelude.aliases.is_empty() {
-        lines.push(String::new());
-    }
-
-    let mut emitted_symbols = BTreeSet::new();
+    let reserved = module_reserved_names(module_name, obligations, &prelude);
+    let mut allocator = NameAllocator::new(reserved);
+    let mut allocated_definitions = Vec::with_capacity(obligations.len());
     for obligation in obligations {
-        for symbol in obligation.symbols() {
-            if symbol.body.is_some() {
-                continue;
-            }
-            if let Some(declaration) = render_symbol_declaration(symbol, &prelude) {
-                if !emitted_symbols.insert(declaration.clone()) {
-                    continue;
-                }
-                lines.push(declaration);
-            }
-        }
         let theorem = LeanTheorem::from(obligation);
         let mut defined_names = BTreeMap::new();
-        let mut used_names = BTreeSet::new();
         for symbol in obligation.symbols() {
             if symbol.body.is_none() {
                 continue;
             }
-            let base = format!("{}__{}", theorem.theorem_name, sanitize(&symbol.name));
-            let mut chosen = base.clone();
-            let mut suffix = 1usize;
-            while !used_names.insert(chosen.clone()) {
-                chosen = format!("{base}_{suffix}");
-                suffix += 1;
-            }
+            let chosen = allocator.allocate(&theorem.theorem_name);
             defined_names.insert(symbol.name.clone(), chosen);
         }
+        allocated_definitions.push(defined_names);
+    }
+
+    let mut emitted_symbols = BTreeSet::new();
+    let mut emitted_aliases = BTreeSet::new();
+    for (obligation_index, obligation) in obligations.iter().enumerate() {
+        for symbol in obligation.symbols() {
+            if symbol.body.is_some() {
+                continue;
+            }
+            if !emitted_symbols.insert(symbol.name.clone()) {
+                continue;
+            }
+            if let Some(declaration) = render_symbol_declaration(symbol, &prelude) {
+                lines.push(declaration);
+            }
+            for alias in &prelude.aliases {
+                if alias.target == symbol.name && emitted_aliases.insert(alias.alias.clone()) {
+                    lines.push(format!(
+                        "abbrev {} := {}",
+                        alias.alias,
+                        render_identifier(&alias.target)
+                    ));
+                }
+            }
+        }
+        let theorem = LeanTheorem::from(obligation);
+        let defined_names = &allocated_definitions[obligation_index];
         let names = LeanNames {
             prelude: &prelude,
-            defined: &defined_names,
+            defined: defined_names,
         };
         let ordered = obligation.definitions_in_order()?;
         let mut definition_lines = Vec::new();
@@ -396,6 +466,7 @@ pub(crate) fn render_export(
                 render_sort(&symbol.result),
                 render_term(body, &names)?
             ));
+            line.push_str(&format!(" -- {mangled} = {}", symbol.name));
             definition_lines.push(line);
         }
         let definition_start_line = if definition_lines.is_empty() {
@@ -631,26 +702,6 @@ fn render_term(term: &Term, names: &LeanNames<'_>) -> Result<String, ObligationE
         }
     }
     Ok(out)
-}
-
-fn collect_term_symbols(term: &Term, symbols: &mut BTreeSet<String>) {
-    let mut stack = vec![term];
-    while let Some(current) = stack.pop() {
-        match current {
-            Term::Var(_) | Term::Bool(_) | Term::Int(_) => {}
-            Term::App { function, args } => {
-                symbols.insert(function.clone());
-                stack.extend(args.iter());
-            }
-            Term::Arith { args, .. } => stack.extend(args.iter()),
-            Term::Eq(left, right) | Term::Implies(left, right) => {
-                stack.push(right);
-                stack.push(left);
-            }
-            Term::And(terms) | Term::Or(terms) => stack.extend(terms.iter()),
-            Term::Not(inner) => stack.push(inner),
-        }
-    }
 }
 
 fn render_identifier(name: &str) -> String {
