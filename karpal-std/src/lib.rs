@@ -263,7 +263,7 @@ mod tests {
             Sort::Int,
             "combine",
         );
-        let exported = SmtLib2::export(&obligation);
+        let exported = SmtLib2::export(&obligation).expect("valid obligation should export");
         assert!(exported.contains("check-sat"));
     }
 

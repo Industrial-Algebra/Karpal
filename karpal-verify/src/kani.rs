@@ -3,15 +3,23 @@
 
 #[cfg(not(feature = "std"))]
 use alloc::{
+    collections::{BTreeMap, BTreeSet},
     format,
     string::{String, ToString},
+    vec,
     vec::Vec,
 };
 #[cfg(feature = "std")]
-use std::{format, string::String, vec::Vec};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    format,
+    string::String,
+    vec,
+    vec::Vec,
+};
 
 use crate::{
-    Obligation, ObligationBundle, Term,
+    Obligation, ObligationBundle, ObligationError, Term,
     obligation::{ArithOp, Declaration},
 };
 
@@ -27,150 +35,276 @@ pub struct KaniHarness {
 pub struct Kani;
 
 /// Export one backend-agnostic obligation as a Kani proof harness.
-pub fn export_kani_harness(obligation: &Obligation) -> KaniHarness {
+pub fn export_kani_harness(obligation: &Obligation) -> Result<KaniHarness, ObligationError> {
+    obligation.validate()?;
+    build_kani_harness(obligation)
+}
+
+fn build_kani_harness(obligation: &Obligation) -> Result<KaniHarness, ObligationError> {
     let harness_name = sanitize_ident(&obligation.name);
-    KaniHarness {
+    let source = render_kani_harness(&harness_name, obligation)?;
+    Ok(KaniHarness {
         obligation_name: obligation.name.clone(),
-        harness_name: harness_name.clone(),
-        source: render_kani_harness(&harness_name, obligation),
-    }
+        harness_name,
+        source,
+    })
 }
 
 /// Export every obligation in a bundle as a separate Kani proof harness.
 pub fn export_kani_bundle(bundle: &ObligationBundle) -> Vec<KaniHarness> {
     bundle
+        .validate()
+        .expect("export_kani_bundle: invalid obligation bundle");
+    bundle
         .obligations()
         .iter()
-        .map(export_kani_harness)
+        .map(|obligation| {
+            build_kani_harness(obligation).expect("validated obligation should render")
+        })
         .collect()
 }
 
-fn render_kani_harness(harness_name: &str, obligation: &Obligation) -> String {
+struct KaniNames {
+    definitions: BTreeMap<String, String>,
+}
+
+impl KaniNames {
+    fn new(harness_name: &str, obligation: &Obligation) -> Self {
+        let mut definitions = BTreeMap::new();
+        let mut used: BTreeSet<String> = BTreeSet::new();
+        for symbol in obligation.symbols() {
+            if symbol.body.is_none() {
+                continue;
+            }
+            let base = if symbol.parameters.is_empty() {
+                sanitize_ident(&symbol.name)
+            } else {
+                format!("{}__{}", harness_name, sanitize_ident(&symbol.name))
+            };
+            let mut chosen = base.clone();
+            let mut suffix = 1usize;
+            while !used.insert(chosen.clone()) {
+                chosen = format!("{base}_{suffix}");
+                suffix += 1;
+            }
+            definitions.insert(symbol.name.clone(), chosen);
+        }
+        Self { definitions }
+    }
+
+    fn resolve(&self, name: &str) -> String {
+        self.definitions
+            .get(name)
+            .cloned()
+            .unwrap_or_else(|| sanitize_ident(name))
+    }
+}
+
+fn render_kani_harness(
+    harness_name: &str,
+    obligation: &Obligation,
+) -> Result<String, ObligationError> {
+    let names = KaniNames::new(harness_name, obligation);
+    let ordered = obligation.definitions_in_order()?;
     let mut source = String::new();
+
+    for symbol in &ordered {
+        if symbol.parameters.is_empty() {
+            continue;
+        }
+        let Some(body) = &symbol.body else {
+            continue;
+        };
+        let name = names.resolve(&symbol.name);
+        let params = symbol
+            .parameters
+            .iter()
+            .map(|parameter| format!("{}: i64", sanitize_ident(&parameter.name)))
+            .collect::<Vec<_>>()
+            .join(", ");
+        source.push_str(&format!(
+            "fn {name}({params}) -> i64 {{\n    {}\n}}\n\n",
+            render_kani_term(body, &names)?
+        ));
+    }
+
     source.push_str("#[kani::proof]\n");
     source.push_str(&format!("fn {harness_name}() {{\n"));
-    for decl in &obligation.declarations {
-        match decl {
-            Declaration::Variable { name, .. } => {
-                source.push_str(&format!(
-                    "    let {} = kani::any();\n",
-                    sanitize_ident(name)
-                ));
-            }
-            Declaration::Symbol(symbol) => {
-                let name = sanitize_ident(&symbol.name);
-                match &symbol.body {
-                    None => source.push_str(&format!(
-                        "    let {} = panic!(\"Karpal: symbol `{}` has no definition; a Kani harness needs one\");\n",
-                        name, symbol.name
-                    )),
-                    Some(body) if symbol.parameters.is_empty() => source.push_str(&format!(
-                        "    let {}: i64 = {};\n",
-                        name,
-                        render_kani_term(body)
-                    )),
-                    Some(body) => {
-                        let params = symbol
-                            .parameters
-                            .iter()
-                            .map(|parameter| {
-                                format!("{}: i64", sanitize_ident(&parameter.name))
-                            })
-                            .collect::<Vec<_>>()
-                            .join(", ");
-                        source.push_str(&format!(
-                            "    let {} = |{}| {};\n",
-                            name,
-                            params,
-                            render_kani_term(body)
-                        ));
-                    }
-                }
-            }
+    for declaration in &obligation.declarations {
+        if let Declaration::Symbol(symbol) = declaration
+            && symbol.body.is_none()
+        {
+            let name = sanitize_ident(&symbol.name);
+            source.push_str(&format!(
+                "    let {name} = panic!(\"Karpal: symbol `{}` has no definition; a Kani harness needs one\");\n",
+                symbol.name
+            ));
+        }
+    }
+    for symbol in &ordered {
+        if !symbol.parameters.is_empty() {
+            continue;
+        }
+        let Some(body) = &symbol.body else {
+            continue;
+        };
+        let name = names.resolve(&symbol.name);
+        let initializer = match body {
+            Term::Int(value) => value.to_string(),
+            other => render_kani_term(other, &names)?,
+        };
+        source.push_str(&format!("    let {name}: i64 = {initializer};\n"));
+    }
+    for declaration in &obligation.declarations {
+        if let Declaration::Variable { name, .. } = declaration {
+            source.push_str(&format!(
+                "    let {} = kani::any();\n",
+                sanitize_ident(name)
+            ));
         }
     }
     source.push_str("    // Kani backend skeleton generated from Karpal obligation IR.\n");
     source.push_str(&format!("    // property: {}\n", obligation.property));
     source.push_str(&format!(
         "    kani::assert({}, \"{}\");\n",
-        render_kani_bool(&obligation.conclusion),
+        render_kani_term(&obligation.conclusion, &names)?,
         obligation.name
     ));
     source.push_str("}\n");
-    source
+    Ok(source)
 }
 
-fn render_kani_bool(term: &Term) -> String {
-    match term {
-        Term::Bool(value) => value.to_string(),
-        Term::Eq(left, right) => {
-            format!("{} == {}", render_kani_term(left), render_kani_term(right))
-        }
-        Term::And(terms) => join_bool_terms(terms, " && "),
-        Term::Or(terms) => join_bool_terms(terms, " || "),
-        Term::Not(term) => format!("!({})", render_kani_bool(term)),
-        Term::Implies(lhs, rhs) => {
-            format!(
-                "!({}) || ({})",
-                render_kani_bool(lhs),
-                render_kani_bool(rhs)
-            )
-        }
-        other => render_kani_term(other),
+enum KaniAction<'a> {
+    Term(&'a Term),
+    Static(&'static str),
+    Owned(String),
+}
+
+fn arity_error(op: ArithOp, found: usize) -> ObligationError {
+    let (symbol, expected) = match op {
+        ArithOp::Neg => ("neg", 1),
+        ArithOp::Add => ("+", 2),
+        ArithOp::Sub => ("-", 2),
+        ArithOp::Mul => ("*", 2),
+    };
+    ObligationError::ArityMismatch {
+        symbol: symbol.to_string(),
+        expected,
+        found,
     }
 }
 
-fn join_bool_terms(terms: &[Term], separator: &str) -> String {
-    terms
-        .iter()
-        .map(|term| format!("({})", render_kani_bool(term)))
-        .collect::<Vec<_>>()
-        .join(separator)
-}
-
-fn render_kani_term(term: &Term) -> String {
-    match term {
-        Term::Var(name) => sanitize_ident(name),
-        Term::Bool(value) => value.to_string(),
-        Term::Int(value) => value.to_string(),
-        Term::App { function, args } => {
-            if args.is_empty() {
-                sanitize_ident(function)
-            } else {
-                format!(
-                    "{}({})",
-                    sanitize_ident(function),
-                    args.iter()
-                        .map(render_kani_term)
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                )
-            }
+fn render_kani_term(term: &Term, names: &KaniNames) -> Result<String, ObligationError> {
+    let mut out = String::new();
+    let mut stack: Vec<KaniAction<'_>> = vec![KaniAction::Term(term)];
+    while let Some(action) = stack.pop() {
+        match action {
+            KaniAction::Static(text) => out.push_str(text),
+            KaniAction::Owned(text) => out.push_str(&text),
+            KaniAction::Term(current) => match current {
+                Term::Var(name) => out.push_str(&sanitize_ident(name)),
+                Term::Bool(true) => out.push_str("true"),
+                Term::Bool(false) => out.push_str("false"),
+                Term::Int(value) => out.push_str(&format!("({value}i64)")),
+                Term::App { function, args } => {
+                    let resolved = names.resolve(function);
+                    if args.is_empty() {
+                        out.push_str(&resolved);
+                    } else {
+                        stack.push(KaniAction::Static(")"));
+                        for (index, arg) in args.iter().enumerate().rev() {
+                            stack.push(KaniAction::Term(arg));
+                            if index > 0 {
+                                stack.push(KaniAction::Static(", "));
+                            }
+                        }
+                        stack.push(KaniAction::Owned(format!("{resolved}(")));
+                    }
+                }
+                Term::Arith { op, args } => match (op, args.as_slice()) {
+                    (ArithOp::Add, [left, right]) => {
+                        stack.push(KaniAction::Static(
+                            ").expect(\"karpal-verify: integer overflow — the statement is unevaluable\"))",
+                        ));
+                        stack.push(KaniAction::Term(right));
+                        stack.push(KaniAction::Static(".checked_add("));
+                        stack.push(KaniAction::Term(left));
+                        stack.push(KaniAction::Static("("));
+                    }
+                    (ArithOp::Sub, [left, right]) => {
+                        stack.push(KaniAction::Static(
+                            ").expect(\"karpal-verify: integer overflow — the statement is unevaluable\"))",
+                        ));
+                        stack.push(KaniAction::Term(right));
+                        stack.push(KaniAction::Static(".checked_sub("));
+                        stack.push(KaniAction::Term(left));
+                        stack.push(KaniAction::Static("("));
+                    }
+                    (ArithOp::Mul, [left, right]) => {
+                        stack.push(KaniAction::Static(
+                            ").expect(\"karpal-verify: integer overflow — the statement is unevaluable\"))",
+                        ));
+                        stack.push(KaniAction::Term(right));
+                        stack.push(KaniAction::Static(".checked_mul("));
+                        stack.push(KaniAction::Term(left));
+                        stack.push(KaniAction::Static("("));
+                    }
+                    (ArithOp::Neg, [inner]) => {
+                        stack.push(KaniAction::Static(
+                            ".checked_neg().expect(\"karpal-verify: integer overflow — the statement is unevaluable\"))",
+                        ));
+                        stack.push(KaniAction::Term(inner));
+                        stack.push(KaniAction::Static("("));
+                    }
+                    (op, args) => return Err(arity_error(*op, args.len())),
+                },
+                Term::Eq(left, right) => {
+                    stack.push(KaniAction::Term(right));
+                    stack.push(KaniAction::Static(" == "));
+                    stack.push(KaniAction::Term(left));
+                }
+                Term::And(terms) => {
+                    if terms.is_empty() {
+                        continue;
+                    }
+                    for (index, item) in terms.iter().enumerate().rev() {
+                        stack.push(KaniAction::Static(")"));
+                        stack.push(KaniAction::Term(item));
+                        stack.push(KaniAction::Static("("));
+                        if index > 0 {
+                            stack.push(KaniAction::Static(" && "));
+                        }
+                    }
+                }
+                Term::Or(terms) => {
+                    if terms.is_empty() {
+                        continue;
+                    }
+                    for (index, item) in terms.iter().enumerate().rev() {
+                        stack.push(KaniAction::Static(")"));
+                        stack.push(KaniAction::Term(item));
+                        stack.push(KaniAction::Static("("));
+                        if index > 0 {
+                            stack.push(KaniAction::Static(" || "));
+                        }
+                    }
+                }
+                Term::Not(inner) => {
+                    stack.push(KaniAction::Static(")"));
+                    stack.push(KaniAction::Term(inner));
+                    stack.push(KaniAction::Static("!("));
+                }
+                Term::Implies(lhs, rhs) => {
+                    stack.push(KaniAction::Static(")"));
+                    stack.push(KaniAction::Term(rhs));
+                    stack.push(KaniAction::Static(") || ("));
+                    stack.push(KaniAction::Term(lhs));
+                    stack.push(KaniAction::Static("!("));
+                }
+            },
         }
-        Term::Arith { op, args } => match (op, args.as_slice()) {
-            (ArithOp::Add, [a, b]) => format!(
-                "({}.checked_add({}).expect(\"karpal-verify: integer overflow — the statement is unevaluable\"))",
-                render_kani_term(a),
-                render_kani_term(b)
-            ),
-            (ArithOp::Sub, [a, b]) => format!(
-                "({}.checked_sub({}).expect(\"karpal-verify: integer overflow — the statement is unevaluable\"))",
-                render_kani_term(a),
-                render_kani_term(b)
-            ),
-            (ArithOp::Mul, [a, b]) => format!(
-                "({}.checked_mul({}).expect(\"karpal-verify: integer overflow — the statement is unevaluable\"))",
-                render_kani_term(a),
-                render_kani_term(b)
-            ),
-            (ArithOp::Neg, [a]) => format!(
-                "({}.checked_neg().expect(\"karpal-verify: integer overflow — the statement is unevaluable\"))",
-                render_kani_term(a)
-            ),
-            _ => unreachable!("validated obligations never reach this"),
-        },
-        other => render_kani_bool(other),
     }
+    Ok(out)
 }
 
 fn sanitize_ident(input: &str) -> String {
@@ -205,7 +339,7 @@ mod tests {
             "combine",
         );
 
-        let harness = export_kani_harness(&obligation);
+        let harness = export_kani_harness(&obligation).expect("valid obligation should export");
 
         assert!(harness.source.contains("#[kani::proof]"));
         assert!(harness.source.contains("fn sum_assoc"));
@@ -237,7 +371,7 @@ mod tests {
             "combine",
         );
 
-        let harness = export_kani_harness(&obligation);
+        let harness = export_kani_harness(&obligation).expect("valid obligation should export");
 
         assert_eq!(harness.harness_name, "_12_sum_assoc");
         assert!(harness.source.contains("fn _12_sum_assoc"));

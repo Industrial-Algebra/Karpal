@@ -378,7 +378,8 @@ pub fn write_bundle_artifacts(
         });
     }
 
-    let lean_export = export_lean_bundle_structured(lean_module_name, bundle);
+    let lean_export =
+        export_lean_bundle_structured(lean_module_name, bundle).map_err(ArtifactError::Invalid)?;
     let lean_project = lean_export.project();
     let lean_manifest = LeanManifest::from_export(&lean_export, &lean_project);
     let lean_path = layout.lean_dir.join(format!("{lean_module_name}.lean"));
@@ -494,7 +495,8 @@ pub fn dry_run_bundle_artifacts(
         });
     }
 
-    let lean_export = export_lean_bundle_structured(lean_module_name, bundle);
+    let lean_export =
+        export_lean_bundle_structured(lean_module_name, bundle).map_err(ArtifactError::Invalid)?;
     let lean_project = lean_export.project();
     let lean_manifest = LeanManifest::from_export(&lean_export, &lean_project);
     let lean_path = layout.lean_dir.join(format!("{lean_module_name}.lean"));

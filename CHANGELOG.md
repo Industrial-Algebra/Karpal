@@ -35,6 +35,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`karpal-verify` — breaking: the runner executes a snapshot of the hashed bytes and refuses a plan that does not pass its input file (U10).**
 - **`karpal-verify` — breaking: wrong-subject rows are failures (`wrong subject: kind|position|statement|artifact`) (U10).**
 - **`karpal-verify` — breaking: the Lean module certificate fallback is gone (U10).**
+- **`karpal-verify` — breaking: the SMT, Lean and Kani exporters return `Result<_, ObligationError>` and validate at the public boundary (U12).**
+- **`karpal-verify` — breaking: definitions are emitted before statements in dependency order — SMT topologically, Lean as `private def <theorem>__<symbol>` under per-theorem injective mangling, and Kani parameterised definitions as `fn <harness>__<symbol>` items before the harness (U12).**
+- **`karpal-verify` — breaking: Kani integer operands render typed and parenthesised, e.g. `(9223372036854775807i64)` (U12).**
+- **`karpal-verify` — new `Obligation::definitions_in_order` returns a symbol's defined bodies in dependency order (U12).**
 
 ### Fixed (0.10 audit)
 

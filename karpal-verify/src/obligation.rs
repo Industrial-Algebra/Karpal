@@ -501,6 +501,78 @@ impl Obligation {
             })
     }
 
+    /// Return the defined symbols (those with a body) in dependency order.
+    ///
+    /// A definition that mentions another defined symbol comes after it; ties
+    /// are broken by declaration order. A cycle of definitions is rejected
+    /// with [`ObligationError::DefinitionCycle`].
+    pub fn definitions_in_order(&self) -> Result<Vec<&SymbolDeclaration>, ObligationError> {
+        let defined: Vec<(usize, &SymbolDeclaration)> = self
+            .declarations
+            .iter()
+            .enumerate()
+            .filter_map(|(index, declaration)| match declaration {
+                Declaration::Symbol(symbol) if symbol.body.is_some() => Some((index, symbol)),
+                _ => None,
+            })
+            .collect();
+        if defined.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut index_by_name: BTreeMap<&str, usize> = BTreeMap::new();
+        for (position, (_, symbol)) in defined.iter().enumerate() {
+            index_by_name.insert(symbol.name.as_str(), position);
+        }
+        let mut dependencies: Vec<Vec<usize>> = Vec::with_capacity(defined.len());
+        for (_, symbol) in &defined {
+            let mut referenced = Vec::new();
+            if let Some(body) = &symbol.body {
+                collect_app_functions(body, &mut referenced);
+            }
+            referenced.sort();
+            referenced.dedup();
+            let mut indices: Vec<usize> = referenced
+                .into_iter()
+                .filter_map(|name| index_by_name.get(name.as_str()).copied())
+                .collect();
+            indices.sort_unstable();
+            indices.dedup();
+            dependencies.push(indices);
+        }
+        let count = defined.len();
+        let mut emitted = vec![false; count];
+        let mut order = Vec::with_capacity(count);
+        for _ in 0..count {
+            let next = (0..count).find(|&candidate| {
+                !emitted[candidate]
+                    && dependencies[candidate]
+                        .iter()
+                        .all(|&dependency| emitted[dependency])
+            });
+            match next {
+                Some(candidate) => {
+                    emitted[candidate] = true;
+                    order.push(defined[candidate].1);
+                }
+                None => {
+                    let symbols: BTreeMap<String, &SymbolDeclaration> = self
+                        .symbols()
+                        .map(|symbol| (symbol.name.clone(), symbol))
+                        .collect();
+                    check_definition_cycles(&symbols)?;
+                    let names = defined
+                        .iter()
+                        .enumerate()
+                        .filter(|(position, _)| !emitted[*position])
+                        .map(|(_, (_, symbol))| symbol.name.clone())
+                        .collect();
+                    return Err(ObligationError::DefinitionCycle { names });
+                }
+            }
+        }
+        Ok(order)
+    }
+
     /// Validate names, uniqueness, scoping, definition cycles, symbol arities,
     /// term sorts, and the total term-node budget.
     pub fn validate(&self) -> Result<(), ObligationError> {
@@ -1945,5 +2017,83 @@ mod tests {
         assert_eq!(obligation.property, IsAbsorptive::NAME);
         assert!(matches!(obligation.conclusion, Term::And(_)));
         assert!(obligation.validate().is_ok());
+    }
+
+    #[test]
+    fn definitions_in_order_is_a_topological_order() {
+        let obligation = Obligation::for_property::<IsAssociative>(
+            "order",
+            Origin::new("karpal-verify-tests", "definitions_in_order"),
+            VerificationTier::External,
+            Term::eq(Term::app("a", []), Term::int(1)),
+        )
+        .with_symbol(SymbolDeclaration::constant_defined(
+            "a",
+            Sort::Int,
+            Term::app("b", []),
+        ))
+        .with_symbol(SymbolDeclaration::constant_defined(
+            "b",
+            Sort::Int,
+            Term::int(1),
+        ));
+        assert_eq!(obligation.validate(), Ok(()));
+        let names: Vec<&str> = obligation
+            .definitions_in_order()
+            .expect("acyclic definitions should order")
+            .into_iter()
+            .map(|symbol| symbol.name.as_str())
+            .collect();
+        assert_eq!(names, vec!["b", "a"]);
+
+        // Declaration-order ties: `z` is declared before `a` and neither
+        // depends on the other, so `z` must stay first.
+        let tied = Obligation::for_property::<IsAssociative>(
+            "ties",
+            Origin::new("karpal-verify-tests", "definitions_in_order"),
+            VerificationTier::External,
+            Term::bool(true),
+        )
+        .with_symbol(SymbolDeclaration::constant_defined(
+            "z",
+            Sort::Int,
+            Term::int(1),
+        ))
+        .with_symbol(SymbolDeclaration::constant_defined(
+            "a",
+            Sort::Int,
+            Term::int(2),
+        ));
+        assert_eq!(tied.validate(), Ok(()));
+        let tied_names: Vec<&str> = tied
+            .definitions_in_order()
+            .expect("acyclic definitions should order")
+            .into_iter()
+            .map(|symbol| symbol.name.as_str())
+            .collect();
+        assert_eq!(tied_names, vec!["z", "a"]);
+
+        let cyclic = Obligation::for_property::<IsAssociative>(
+            "cycle",
+            Origin::new("karpal-verify-tests", "definitions_in_order"),
+            VerificationTier::External,
+            Term::bool(true),
+        )
+        .with_symbol(SymbolDeclaration::constant_defined(
+            "k",
+            Sort::Int,
+            Term::app("j", []),
+        ))
+        .with_symbol(SymbolDeclaration::constant_defined(
+            "j",
+            Sort::Int,
+            Term::app("k", []),
+        ));
+        assert_eq!(
+            cyclic.definitions_in_order().map(|symbols| symbols.len()),
+            Err(ObligationError::DefinitionCycle {
+                names: vec!["j".to_string(), "k".to_string()],
+            })
+        );
     }
 }
