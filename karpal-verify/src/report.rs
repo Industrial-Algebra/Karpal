@@ -480,24 +480,18 @@ impl VerificationReport {
                     reason: reason.clone(),
                 });
             }
-            let statement_failure = matches!(
-                &smt_check,
-                SlotCheck::WrongSlot(reason) if reason == "statement"
-            );
-            if !statement_failure {
-                let checks = [
-                    ("kani", obligation.kani_check()),
-                    ("lean", self.lean_check_for(obligation)),
-                ];
-                for (backend, check) in checks {
-                    if let Some(reason) = failure_reason(&check) {
-                        failed.push(BackendFailure {
-                            backend,
-                            obligation_id: Some(obligation.obligation_id),
-                            name: obligation.obligation_name.clone(),
-                            reason,
-                        });
-                    }
+            let checks = [
+                ("kani", obligation.kani_check()),
+                ("lean", self.lean_check_for(obligation)),
+            ];
+            for (backend, check) in checks {
+                if let Some(reason) = failure_reason(&check) {
+                    failed.push(BackendFailure {
+                        backend,
+                        obligation_id: Some(obligation.obligation_id),
+                        name: obligation.obligation_name.clone(),
+                        reason,
+                    });
                 }
             }
         }

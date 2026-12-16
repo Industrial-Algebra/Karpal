@@ -104,8 +104,8 @@ pub use obligation::{
 pub use proof_bridge::{ProofBridge, ProofEvidence};
 #[cfg(feature = "std")]
 pub use report::{
-    BackendFailure, ModuleReport, ObligationReport, VERIFICATION_REPORT_SCHEMA_VERSION,
-    VerificationReport, dry_run_report, execute_report,
+    BackendFailure, ModuleReport, ObligationReport, SlotCheck, VERIFICATION_REPORT_SCHEMA_VERSION,
+    VerificationReport, check_slot, dry_run_report, execute_report, module_check,
 };
 #[cfg(feature = "std")]
 pub use runner::{
