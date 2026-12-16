@@ -98,6 +98,7 @@ pub fn verify_schubert() -> VerificationReport {
                     smt_output: None,
                     lean_output: None,
                     artifact_digest_at_execution: None,
+                    output_truncated: false,
                 }),
                 certificate: Some(cert),
                 kani_result: None,

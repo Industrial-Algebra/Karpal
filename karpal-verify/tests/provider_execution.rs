@@ -43,7 +43,8 @@ fn lean_provider_executes_direct_smoke_module() {
     )
     .expect("Lean smoke module should be written");
 
-    let plan = InvocationPlan::lean(&LeanConfig::default(), &module);
+    let plan = InvocationPlan::lean(&LeanConfig::default(), &module)
+        .expect("UTF-8 fixture path should build a plan");
     let result = LocalProcessRunner::new().run(&plan);
 
     assert_eq!(result.status, ExecutionStatus::Success, "{result:#?}");
@@ -69,7 +70,8 @@ fn kani_provider_executes_generated_bool_harness() {
     let harness_path = dir.join(format!("{}.rs", harness.harness_name));
     fs::write(&harness_path, harness.source).expect("Kani smoke harness should be written");
 
-    let plan = InvocationPlan::kani(&KaniConfig::default(), &harness_path, &harness.harness_name);
+    let plan = InvocationPlan::kani(&KaniConfig::default(), &harness_path, &harness.harness_name)
+        .expect("UTF-8 fixture path should build a plan");
     let result = LocalProcessRunner::new().run(&plan);
 
     assert_eq!(result.status, ExecutionStatus::Success, "{result:#?}");

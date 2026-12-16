@@ -28,6 +28,7 @@ fn run_script(kind: CommandKind, script: &str) -> ExecutionResult {
     let _guard = SPAWN_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _data = sh::acquire();
     let tool = sh::sh_tool(script);
     // The plan binds a real artifact and passes it as the tool's argument, so
     // the certificate path is exercised end to end (the scripts ignore it).
@@ -42,6 +43,7 @@ fn run_script(kind: CommandKind, script: &str) -> ExecutionResult {
     plan.artifact_digest = Some(artifact_digest);
     plan.args.push(artifact);
     let result = LocalProcessRunner::new().run(&plan);
+    sh::cleanup();
     assert!(
         result.exit_code.is_some(),
         "fixture {} failed to spawn: stderr={}",
@@ -236,6 +238,7 @@ fn hand_built_result(status: ExecutionStatus, exit_code: Option<i32>) -> Executi
         }),
         lean_output: None,
         artifact_digest_at_execution: None,
+        output_truncated: false,
     }
 }
 

@@ -17,6 +17,14 @@ use std::{string::String, vec::Vec};
 /// Schema version for serialized verification report JSON.
 pub const VERIFICATION_REPORT_SCHEMA_VERSION: &str = "1";
 
+/// One executed backend that did not finish as a trusted success.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BackendFailure {
+    pub backend: &'static str,
+    pub obligation_id: Option<usize>,
+    pub name: String,
+}
+
 /// Per-obligation verification report.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ObligationReport {
@@ -37,6 +45,13 @@ pub struct ObligationReport {
 impl ObligationReport {
     pub fn status(&self) -> Option<ExecutionStatus> {
         self.result.as_ref().map(|result| result.status)
+    }
+
+    /// True when no SMT execution ran for this obligation (including a dry run).
+    pub fn unrun(&self) -> bool {
+        self.result
+            .as_ref()
+            .is_none_or(|result| result.status == ExecutionStatus::DryRun)
     }
 
     /// A trusted success only: the process exited 0, the status is the one the
@@ -204,32 +219,77 @@ impl VerificationReport {
             .count()
     }
 
-    pub fn failure_count(&self) -> usize {
-        self.obligation_count().saturating_sub(self.success_count())
+    pub fn executed_count(&self) -> usize {
+        self.obligations
+            .iter()
+            .filter(|report| !report.unrun())
+            .count()
     }
 
-    /// List every executed backend that did not finish as a trusted success.
-    pub fn failed_backends(&self) -> Vec<String> {
+    pub fn unrun_count(&self) -> usize {
+        self.obligation_count()
+            .saturating_sub(self.executed_count())
+    }
+
+    pub fn failure_count(&self) -> usize {
+        self.obligations
+            .iter()
+            .filter(|report| !report.unrun() && !report.succeeded())
+            .count()
+    }
+
+    /// Every executed backend that did not finish as a trusted success, in
+    /// report order (SMT then Kani per obligation, then the Lean module).
+    pub fn failed_backend_details(&self) -> Vec<BackendFailure> {
         let mut failed = Vec::new();
         for obligation in &self.obligations {
-            if let Some(result) = &obligation.kani_result
+            if let Some(result) = &obligation.result
+                && result.status != ExecutionStatus::DryRun
                 && !result.is_trusted_success()
             {
-                failed.push(format!("kani:{}", obligation.obligation_name));
+                failed.push(BackendFailure {
+                    backend: "smt",
+                    obligation_id: Some(obligation.obligation_id),
+                    name: obligation.obligation_name.clone(),
+                });
+            }
+            if let Some(result) = &obligation.kani_result
+                && result.status != ExecutionStatus::DryRun
+                && !result.is_trusted_success()
+            {
+                failed.push(BackendFailure {
+                    backend: "kani",
+                    obligation_id: Some(obligation.obligation_id),
+                    name: obligation.obligation_name.clone(),
+                });
             }
         }
         if let Some(module) = &self.lean_module
             && let Some(result) = &module.result
+            && result.status != ExecutionStatus::DryRun
             && !result.is_trusted_success()
         {
-            failed.push(format!("lean:{}", module.module_name));
+            failed.push(BackendFailure {
+                backend: "lean",
+                obligation_id: None,
+                name: module.module_name.clone(),
+            });
         }
         failed
     }
 
-    /// An aggregate success requires every executed backend to have succeeded.
+    /// List every executed backend that did not finish as a trusted success.
+    pub fn failed_backends(&self) -> Vec<String> {
+        self.failed_backend_details()
+            .into_iter()
+            .map(|failure| format!("{}:{}", failure.backend, failure.name))
+            .collect()
+    }
+
+    /// An aggregate success requires something to run and every executed
+    /// backend to have succeeded.
     pub fn is_success(&self) -> bool {
-        self.failure_count() == 0 && self.failed_backends().is_empty()
+        self.unrun_count() == 0 && self.failure_count() == 0 && self.failed_backends().is_empty()
     }
 
     #[cfg(feature = "std")]
@@ -245,12 +305,13 @@ impl VerificationReport {
         let mut out = String::new();
         let _ = write!(
             out,
-            "{{\"schema_version\":\"{}\",\"bundle_name\":\"{}\",\"root\":\"{}\",\"success_count\":{},\"failure_count\":{},\"obligations\":[",
+            "{{\"schema_version\":\"{}\",\"bundle_name\":\"{}\",\"root\":\"{}\",\"success_count\":{},\"failure_count\":{},\"unrun_count\":{},\"obligations\":[",
             VERIFICATION_REPORT_SCHEMA_VERSION,
             crate::json::escape_string(&self.bundle_name),
             crate::json::escape_string(&self.root),
             self.success_count(),
-            self.failure_count()
+            self.failure_count(),
+            self.unrun_count()
         );
 
         for (idx, obligation) in self.obligations.iter().enumerate() {
@@ -342,6 +403,7 @@ impl VerificationReport {
         let _ = writeln!(out, "- Root: `{}`", self.root);
         let _ = writeln!(out, "- Successes: {}", self.success_count());
         let _ = writeln!(out, "- Failures: {}", self.failure_count());
+        let _ = writeln!(out, "- unrun={}", self.unrun_count());
         let _ = writeln!(out);
         let _ = writeln!(
             out,
@@ -444,6 +506,7 @@ fn wrong_subject_result(plan: &crate::InvocationPlan, reason: &str) -> Execution
         smt_output: None,
         lean_output: None,
         artifact_digest_at_execution: None,
+        output_truncated: false,
     }
 }
 
@@ -873,6 +936,7 @@ mod tests {
                         }
                     }),
                     artifact_digest_at_execution: plan.artifact_digest.clone(),
+                    output_truncated: false,
                 }
             }
         }
@@ -1019,6 +1083,7 @@ mod tests {
                         }
                     }),
                     artifact_digest_at_execution: plan.artifact_digest.clone(),
+                    output_truncated: false,
                 }
             }
         }
@@ -1108,6 +1173,7 @@ mod tests {
                         }
                     }),
                     artifact_digest_at_execution: plan.artifact_digest.clone(),
+                    output_truncated: false,
                 }
             }
         }

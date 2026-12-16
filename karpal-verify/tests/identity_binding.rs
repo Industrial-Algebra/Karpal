@@ -6,7 +6,11 @@
 #[path = "common/sh.rs"]
 mod sh;
 
-use std::{fs, path::PathBuf};
+use std::{
+    fs,
+    ops::Deref,
+    path::{Path, PathBuf},
+};
 
 use karpal_verify::{
     ArtifactError, ArtifactKind, ArtifactLayout, Certificate, CommandKind, DryRunner,
@@ -60,11 +64,33 @@ impl WithConclusion for Obligation {
     }
 }
 
-fn temp_dir(name: &str) -> PathBuf {
+struct TempDir(PathBuf);
+
+impl Deref for TempDir {
+    type Target = Path;
+
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl AsRef<Path> for TempDir {
+    fn as_ref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn temp_dir(name: &str) -> TempDir {
     let dir = std::env::temp_dir().join(format!("karpal-verify-u10-{name}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).expect("temporary directory should be created");
-    dir
+    TempDir(dir)
 }
 
 struct TrustedStub;
@@ -86,6 +112,7 @@ impl VerifierRunner for TrustedStub {
             smt_output: (plan.kind == CommandKind::Smt).then(|| parse_smt_output("unsat", "")),
             lean_output: (plan.kind == CommandKind::Lean).then(|| parse_lean_output("", "")),
             artifact_digest_at_execution: plan.artifact_digest.clone(),
+            output_truncated: false,
         }
     }
 }
@@ -106,6 +133,7 @@ fn trusted_lean_result(plan: &InvocationPlan) -> ExecutionResult {
             malformed_lines: Vec::new(),
         }),
         artifact_digest_at_execution: plan.artifact_digest.clone(),
+        output_truncated: false,
     }
 }
 
@@ -447,6 +475,7 @@ fn a_result_of_another_kind_in_a_slot_is_a_failure() {
 
 #[test]
 fn the_executed_bytes_are_the_hashed_bytes() {
+    let _data = sh::acquire();
     let root = temp_dir("hashed_bytes");
     let input = root.join("input.smt2");
     let alternative = root.join("alternative.smt2");
@@ -481,6 +510,7 @@ fn the_executed_bytes_are_the_hashed_bytes() {
 #[cfg(unix)]
 #[test]
 fn the_runner_executes_a_snapshot_of_the_hashed_bytes() {
+    let _data = sh::acquire();
     let root = temp_dir("snapshot");
     let input = root.join("input.smt2");
     let record = root.join("recorded_path");
@@ -501,6 +531,7 @@ fn the_runner_executes_a_snapshot_of_the_hashed_bytes() {
         &SmtConfig::new(tool.to_str().expect("fixture path UTF-8")),
         &input,
     )
+    .expect("UTF-8 fixture path should build a plan")
     .with_artifact_digest(expected.clone());
     let result = LocalProcessRunner::new().run(&plan);
 
@@ -527,6 +558,7 @@ fn the_runner_executes_a_snapshot_of_the_hashed_bytes() {
 
 #[test]
 fn the_version_probe_cannot_change_the_executed_bytes() {
+    let _data = sh::acquire();
     let root = temp_dir("version_window");
     let layout = ArtifactLayout::new(&root);
     let true_bundle = bundle_of(named_goal("same", true));
@@ -612,6 +644,7 @@ fn the_version_probe_cannot_change_the_executed_bytes() {
 
 #[test]
 fn a_missing_input_is_a_failure_not_a_run() {
+    let _data = sh::acquire();
     let root = temp_dir("missing_input");
     let missing = root.join("missing.smt2");
     let marker = root.join("marker");
@@ -664,6 +697,7 @@ fn a_lean_module_name_is_one_path_component() {
 
 #[test]
 fn the_report_has_no_module_fallback() {
+    let _data = sh::acquire();
     let root = temp_dir("module_fallback");
     let layout = ArtifactLayout::new(&root);
     let false_bundle = bundle_of(named_goal("same", false));
@@ -734,6 +768,7 @@ fn an_unbound_plan_yields_no_certificate() {
     // however trusted its transcript: no bytes were ever hashed.
     let obligation = named_goal("unbound", true);
     let plan = InvocationPlan::smt(&SmtConfig::default(), "never-read.smt2")
+        .expect("UTF-8 path should build a plan")
         .with_statement_digest(obligation.digest().expect("valid"));
     let result = ExecutionResult {
         plan,
@@ -745,6 +780,7 @@ fn an_unbound_plan_yields_no_certificate() {
         smt_output: Some(parse_smt_output("unsat", "")),
         lean_output: None,
         artifact_digest_at_execution: None,
+        output_truncated: false,
     };
     assert!(result.is_trusted_success());
     assert_eq!(

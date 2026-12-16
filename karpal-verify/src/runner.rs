@@ -13,9 +13,13 @@ use core::time::Duration;
 #[cfg(feature = "std")]
 use std::{
     fs,
-    io::{self, Write},
+    io::{self, Read, Write},
     path::{Path, PathBuf},
     process::{Command, Stdio},
+    sync::{
+        Arc, Condvar, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
     time::Instant,
 };
 
@@ -23,6 +27,9 @@ use std::{
 use alloc::{string::String, vec::Vec};
 #[cfg(feature = "std")]
 use std::{string::String, vec::Vec};
+
+/// Maximum bytes retained for each output stream by the local runner.
+pub const OUTPUT_CAP: usize = 4 * 1024 * 1024;
 
 /// Outcome of an external verification run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -145,6 +152,7 @@ pub struct ExecutionResult {
     pub smt_output: Option<SmtOutput>,
     pub lean_output: Option<LeanOutput>,
     pub artifact_digest_at_execution: Option<String>,
+    pub output_truncated: bool,
 }
 
 impl ExecutionResult {
@@ -275,6 +283,7 @@ impl ExecutionResult {
             smt_output: None,
             lean_output: None,
             artifact_digest_at_execution: None,
+            output_truncated: false,
         }
     }
 }
@@ -313,6 +322,7 @@ impl VerifierRunner for DryRunner {
             smt_output: None,
             lean_output: None,
             artifact_digest_at_execution: None,
+            output_truncated: false,
         }
     }
 }
@@ -420,8 +430,139 @@ fn argument_names_input(arg: &str, input: &str, working_directory: Option<&str>)
 }
 
 #[cfg(feature = "std")]
+struct StreamCapture {
+    bytes: Arc<Mutex<Vec<u8>>>,
+    discarded: Arc<AtomicUsize>,
+    finished: Arc<(Mutex<bool>, Condvar)>,
+}
+
+#[cfg(feature = "std")]
+impl StreamCapture {
+    fn spawn(mut reader: impl Read + Send + 'static) -> Self {
+        let capture = Self {
+            bytes: Arc::new(Mutex::new(Vec::new())),
+            discarded: Arc::new(AtomicUsize::new(0)),
+            finished: Arc::new((Mutex::new(false), Condvar::new())),
+        };
+        let bytes = Arc::clone(&capture.bytes);
+        let discarded = Arc::clone(&capture.discarded);
+        let finished = Arc::clone(&capture.finished);
+        std::thread::spawn(move || {
+            let mut chunk = [0u8; 64 * 1024];
+            loop {
+                match reader.read(&mut chunk) {
+                    Ok(0) => break,
+                    Ok(read) => {
+                        let mut stored = bytes.lock().unwrap_or_else(|e| e.into_inner());
+                        let room = OUTPUT_CAP.saturating_sub(stored.len());
+                        if read <= room {
+                            stored.extend_from_slice(&chunk[..read]);
+                        } else {
+                            if room > 0 {
+                                stored.extend_from_slice(&chunk[..room]);
+                            }
+                            discarded.fetch_add(read - room, Ordering::Relaxed);
+                        }
+                    }
+                    Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(_) => break,
+                }
+            }
+            let (lock, cvar) = &*finished;
+            let mut done = lock.lock().unwrap_or_else(|e| e.into_inner());
+            *done = true;
+            cvar.notify_all();
+        });
+        capture
+    }
+
+    fn wait(&self, deadline_at: Instant) -> bool {
+        let (lock, cvar) = &*self.finished;
+        let mut done = lock.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            if *done {
+                return true;
+            }
+            let remaining = deadline_at.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return false;
+            }
+            let (guard, _) = cvar
+                .wait_timeout(done, remaining)
+                .unwrap_or_else(|e| e.into_inner());
+            done = guard;
+        }
+    }
+
+    fn bytes(&self) -> Vec<u8> {
+        self.bytes.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    fn truncated(&self) -> bool {
+        self.discarded.load(Ordering::Relaxed) > 0
+    }
+}
+
+#[cfg(feature = "std")]
+fn format_deadline(duration: Duration) -> String {
+    let seconds = duration.as_secs();
+    let nanos = duration.subsec_nanos();
+    if nanos == 0 {
+        format!("{seconds}s")
+    } else if seconds == 0 && nanos % 1_000_000 == 0 {
+        format!("{}ms", duration.as_millis())
+    } else {
+        format!("{duration:?}")
+    }
+}
+
+#[cfg(feature = "std")]
+fn deadline_text(per_process: Duration) -> String {
+    format!("deadline exceeded after {}", format_deadline(per_process))
+}
+
+#[cfg(feature = "std")]
+fn deadline_failure(
+    plan: &InvocationPlan,
+    per_process: Duration,
+    stdout: Vec<u8>,
+    stderr: Vec<u8>,
+    output_truncated: bool,
+    backend_version: Option<String>,
+    artifact_digest_at_execution: Option<String>,
+) -> ExecutionResult {
+    let stdout = String::from_utf8_lossy(&stdout).into_owned();
+    let mut stderr = String::from_utf8_lossy(&stderr).into_owned();
+    if !stderr.is_empty() && !stderr.ends_with('\n') {
+        stderr.push('\n');
+    }
+    stderr.push_str(&deadline_text(per_process));
+    ExecutionResult {
+        plan: plan.clone(),
+        status: ExecutionStatus::Failure,
+        stdout,
+        stderr,
+        exit_code: None,
+        backend_version,
+        smt_output: None,
+        lean_output: None,
+        artifact_digest_at_execution,
+        output_truncated,
+    }
+}
+
+/// Local process runner. A deadline bounds the whole execution: the version
+/// probe, the spawn, the wait and output collection all draw on one budget.
+/// Output is drained concurrently into bounded buffers; a stream past the cap
+/// is reported via `output_truncated` rather than cut silently. If the deadline
+/// expires while a grandchild still holds a pipe write end, the reader threads
+/// are detached and finish when the last write end closes; the result does not
+/// wait for them.
+#[cfg(feature = "std")]
 impl VerifierRunner for LocalProcessRunner {
     fn run(&self, plan: &InvocationPlan) -> ExecutionResult {
+        let started = Instant::now();
+        let deadline_at = started + self.per_process;
         let mut artifact_digest_at_execution = None;
         let mut execution_args = plan.args.clone();
         let mut snapshot_guard = None;
@@ -440,6 +581,7 @@ impl VerifierRunner for LocalProcessRunner {
                         smt_output: None,
                         lean_output: None,
                         artifact_digest_at_execution: None,
+                        output_truncated: false,
                     };
                 }
             };
@@ -458,6 +600,7 @@ impl VerifierRunner for LocalProcessRunner {
                     smt_output: None,
                     lean_output: None,
                     artifact_digest_at_execution,
+                    output_truncated: false,
                 };
             }
             let snapshot = match snapshot_file(&bytes, &digest, input) {
@@ -473,6 +616,7 @@ impl VerifierRunner for LocalProcessRunner {
                         smt_output: None,
                         lean_output: None,
                         artifact_digest_at_execution,
+                        output_truncated: false,
                     };
                 }
             };
@@ -495,6 +639,7 @@ impl VerifierRunner for LocalProcessRunner {
                     smt_output: None,
                     lean_output: None,
                     artifact_digest_at_execution,
+                    output_truncated: false,
                 };
             }
             snapshot_guard = Some(SnapshotGuard { path: snapshot });
@@ -507,8 +652,24 @@ impl VerifierRunner for LocalProcessRunner {
         }
         command.stdout(Stdio::piped()).stderr(Stdio::piped());
 
-        let backend_version =
-            probe_backend_version(&plan.executable, plan.working_directory.as_deref());
+        let remaining = deadline_at.saturating_duration_since(Instant::now());
+        let backend_version = probe_backend_version(
+            &plan.executable,
+            plan.working_directory.as_deref(),
+            remaining,
+        );
+        if Instant::now() >= deadline_at {
+            drop(snapshot_guard);
+            return deadline_failure(
+                plan,
+                self.per_process,
+                Vec::new(),
+                Vec::new(),
+                false,
+                backend_version,
+                artifact_digest_at_execution,
+            );
+        }
 
         let mut child = match command.spawn() {
             Ok(child) => child,
@@ -524,36 +685,46 @@ impl VerifierRunner for LocalProcessRunner {
                     smt_output: None,
                     lean_output: None,
                     artifact_digest_at_execution,
+                    output_truncated: false,
                 };
             }
         };
 
-        let started = Instant::now();
-        loop {
+        let stdout_capture = StreamCapture::spawn(
+            child
+                .stdout
+                .take()
+                .expect("piped stdout handle should be present"),
+        );
+        let stderr_capture = StreamCapture::spawn(
+            child
+                .stderr
+                .take()
+                .expect("piped stderr handle should be present"),
+        );
+
+        let exit_status = loop {
             match child.try_wait() {
-                Ok(Some(_)) => break,
+                Ok(Some(status)) => break status,
                 Ok(None) => {
-                    let elapsed = started.elapsed();
-                    if elapsed >= self.per_process {
+                    let remaining = deadline_at.saturating_duration_since(Instant::now());
+                    if remaining.is_zero() {
                         let _ = child.kill();
                         let _ = child.wait();
+                        let stdout = stdout_capture.bytes();
+                        let stderr = stderr_capture.bytes();
+                        let truncated = stdout_capture.truncated() || stderr_capture.truncated();
                         drop(snapshot_guard);
-                        return ExecutionResult {
-                            plan: plan.clone(),
-                            status: ExecutionStatus::Failure,
-                            stdout: String::new(),
-                            stderr: format!(
-                                "deadline exceeded after {}s",
-                                self.per_process.as_secs()
-                            ),
-                            exit_code: None,
+                        return deadline_failure(
+                            plan,
+                            self.per_process,
+                            stdout,
+                            stderr,
+                            truncated,
                             backend_version,
-                            smt_output: None,
-                            lean_output: None,
                             artifact_digest_at_execution,
-                        };
+                        );
                     }
-                    let remaining = self.per_process.saturating_sub(elapsed);
                     std::thread::sleep(remaining.min(Duration::from_millis(100)));
                 }
                 Err(err) => {
@@ -570,55 +741,63 @@ impl VerifierRunner for LocalProcessRunner {
                         smt_output: None,
                         lean_output: None,
                         artifact_digest_at_execution,
+                        output_truncated: false,
                     };
                 }
             }
+        };
+
+        let stdout_done = stdout_capture.wait(deadline_at);
+        let stderr_done = stderr_capture.wait(deadline_at);
+        if !stdout_done || !stderr_done {
+            let stdout = stdout_capture.bytes();
+            let stderr = stderr_capture.bytes();
+            let truncated = stdout_capture.truncated() || stderr_capture.truncated();
+            drop(snapshot_guard);
+            return deadline_failure(
+                plan,
+                self.per_process,
+                stdout,
+                stderr,
+                truncated,
+                backend_version,
+                artifact_digest_at_execution,
+            );
         }
 
-        let result = match child.wait_with_output() {
-            Ok(output) => {
-                let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
-                let mut stderr = String::from_utf8_lossy(&output.stderr).into_owned();
-                let process_success = output.status.success();
-                let mut status = classify_status(plan.kind, process_success, &stdout, &stderr);
-                if plan.kind == CommandKind::Kani && !kani_has_completion_record(&stdout, &stderr) {
-                    if !stderr.is_empty() && !stderr.ends_with('\n') {
-                        stderr.push('\n');
-                    }
-                    stderr.push_str("kani: no completion record");
-                    status = classify_status(plan.kind, process_success, &stdout, &stderr);
-                }
-                let smt_output = match plan.kind {
-                    CommandKind::Smt => Some(parse_smt_output(&stdout, &stderr)),
-                    CommandKind::Lean | CommandKind::Kani => None,
-                };
-                let lean_output = match plan.kind {
-                    CommandKind::Lean => Some(parse_lean_output(&stdout, &stderr)),
-                    CommandKind::Smt | CommandKind::Kani => None,
-                };
-                ExecutionResult {
-                    plan: plan.clone(),
-                    status,
-                    stdout,
-                    stderr,
-                    exit_code: output.status.code(),
-                    backend_version,
-                    smt_output,
-                    lean_output,
-                    artifact_digest_at_execution,
-                }
+        let stdout_bytes = stdout_capture.bytes();
+        let stderr_bytes = stderr_capture.bytes();
+        let output_truncated = stdout_capture.truncated() || stderr_capture.truncated();
+        let stdout = String::from_utf8_lossy(&stdout_bytes).into_owned();
+        let mut stderr = String::from_utf8_lossy(&stderr_bytes).into_owned();
+        let process_success = exit_status.success();
+        let mut status = classify_status(plan.kind, process_success, &stdout, &stderr);
+        if plan.kind == CommandKind::Kani && !kani_has_completion_record(&stdout, &stderr) {
+            if !stderr.is_empty() && !stderr.ends_with('\n') {
+                stderr.push('\n');
             }
-            Err(err) => ExecutionResult {
-                plan: plan.clone(),
-                status: ExecutionStatus::Failure,
-                stdout: String::new(),
-                stderr: err.to_string(),
-                exit_code: None,
-                backend_version,
-                smt_output: None,
-                lean_output: None,
-                artifact_digest_at_execution,
-            },
+            stderr.push_str("kani: no completion record");
+            status = classify_status(plan.kind, process_success, &stdout, &stderr);
+        }
+        let smt_output = match plan.kind {
+            CommandKind::Smt => Some(parse_smt_output(&stdout, &stderr)),
+            CommandKind::Lean | CommandKind::Kani => None,
+        };
+        let lean_output = match plan.kind {
+            CommandKind::Lean => Some(parse_lean_output(&stdout, &stderr)),
+            CommandKind::Smt | CommandKind::Kani => None,
+        };
+        let result = ExecutionResult {
+            plan: plan.clone(),
+            status,
+            stdout,
+            stderr,
+            exit_code: exit_status.code(),
+            backend_version,
+            smt_output,
+            lean_output,
+            artifact_digest_at_execution,
+            output_truncated,
         };
         drop(snapshot_guard);
         result
@@ -1120,32 +1299,75 @@ const BUSY_EXECUTABLE_STEP: Duration = Duration::from_millis(5);
 /// time for the executable to become runnable instead of reporting no version
 /// — and since it precedes every main execution, that wait also covers the
 /// main execution of a freshly written executable.
-fn probe_backend_version(executable: &str, working_directory: Option<&str>) -> Option<String> {
+fn probe_backend_version(
+    executable: &str,
+    working_directory: Option<&str>,
+    remaining: Duration,
+) -> Option<String> {
+    let deadline_at = Instant::now() + remaining;
     let probes = [["--version"], ["-version"]];
-    let give_up_at = Instant::now() + BUSY_EXECUTABLE_BUDGET;
+    let give_up_at = (Instant::now() + BUSY_EXECUTABLE_BUDGET).min(deadline_at);
     for args in probes {
         loop {
+            if Instant::now() >= deadline_at {
+                return None;
+            }
             let mut command = Command::new(executable);
             command.args(args);
             if let Some(dir) = working_directory {
                 command.current_dir(dir);
             }
-            match command.output() {
-                Ok(output) if output.status.success() => {
-                    let text = String::from_utf8_lossy(&output.stdout).trim().to_string();
-                    if !text.is_empty() {
-                        return Some(text.lines().next().unwrap_or_default().to_string());
+            command.stdout(Stdio::piped()).stderr(Stdio::null());
+            match command.spawn() {
+                Ok(mut child) => {
+                    let capture = StreamCapture::spawn(
+                        child
+                            .stdout
+                            .take()
+                            .expect("piped probe stdout handle should be present"),
+                    );
+                    let status = loop {
+                        match child.try_wait() {
+                            Ok(Some(status)) => break Some(status),
+                            Ok(None) => {
+                                let left = deadline_at.saturating_duration_since(Instant::now());
+                                if left.is_zero() {
+                                    let _ = child.kill();
+                                    let _ = child.wait();
+                                    break None;
+                                }
+                                std::thread::sleep(left.min(Duration::from_millis(50)));
+                            }
+                            Err(_) => {
+                                let _ = child.kill();
+                                let _ = child.wait();
+                                break None;
+                            }
+                        }
+                    };
+                    let status = status?;
+                    if !capture.wait(deadline_at) {
+                        return None;
+                    }
+                    if status.success() {
+                        let bytes = capture.bytes();
+                        let text = String::from_utf8_lossy(&bytes).trim().to_string();
+                        if !text.is_empty() {
+                            return Some(text.lines().next().unwrap_or_default().to_string());
+                        }
                     }
                 }
                 // The executable is being written (or was, microseconds ago):
                 // wait for it to become runnable while the budget lasts.
                 Err(err) if err.kind() == io::ErrorKind::ExecutableFileBusy => {
-                    if Instant::now() < give_up_at {
-                        std::thread::sleep(BUSY_EXECUTABLE_STEP);
+                    let now = Instant::now();
+                    if now < give_up_at && now < deadline_at {
+                        let left = give_up_at.min(deadline_at).saturating_duration_since(now);
+                        std::thread::sleep(BUSY_EXECUTABLE_STEP.min(left));
                         continue;
                     }
                 }
-                Ok(_) | Err(_) => {}
+                Err(_) => {}
             }
             break;
         }
@@ -1218,6 +1440,7 @@ mod tests {
             smt_output: Some(parse_smt_output("unsat", "")),
             lean_output: None,
             artifact_digest_at_execution: Some("artifact-digest-under-test".into()),
+            output_truncated: false,
         };
         let cert = result
             .certificate_for(&obligation)

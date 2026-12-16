@@ -225,13 +225,17 @@ fn write_report_files(
     let root = root.as_ref();
     fs::create_dir_all(root)?;
 
-    let lean_manifest_path = report.lean_module.as_ref().map(|module| {
-        path_to_string(
-            &root
-                .join("lean")
-                .join(format!("{}.manifest.json", module.module_name)),
-        )
-    });
+    let lean_manifest_path = report
+        .lean_module
+        .as_ref()
+        .map(|module| {
+            path_to_string(
+                &root
+                    .join("lean")
+                    .join(format!("{}.manifest.json", module.module_name)),
+            )
+        })
+        .transpose()?;
 
     let lean_diagnostics_json_path = report
         .lean_module
@@ -239,7 +243,7 @@ fn write_report_files(
         .map(|_| -> io::Result<String> {
             let path = root.join(format!("{report_stem}.lean-diagnostics.json"));
             fs::write(&path, render_lean_diagnostics_json(report))?;
-            Ok(path_to_string(&path))
+            path_to_string(&path)
         })
         .transpose()?;
 
@@ -251,9 +255,9 @@ fn write_report_files(
         let path = root.join(format!("{report_stem}.three-tier.json"));
         fs::write(
             &path,
-            render_three_tier_json_with_links(three_tier, report_stem, root),
+            render_three_tier_json_with_links(three_tier, report_stem, root)?,
         )?;
-        Some(path_to_string(&path))
+        Some(path_to_string(&path)?)
     } else {
         None
     };
@@ -262,9 +266,9 @@ fn write_report_files(
         let path = root.join(format!("{report_stem}.three-tier.md"));
         fs::write(
             &path,
-            render_three_tier_markdown_with_links(three_tier, report_stem, root),
+            render_three_tier_markdown_with_links(three_tier, report_stem, root)?,
         )?;
-        Some(path_to_string(&path))
+        Some(path_to_string(&path)?)
     } else {
         None
     };
@@ -276,8 +280,8 @@ fn write_report_files(
     let json_path = root.join(format!("{report_stem}.json"));
     let markdown_path = root.join(format!("{report_stem}.md"));
     let report_files = ReportFiles {
-        json_path: path_to_string(&json_path),
-        markdown_path: path_to_string(&markdown_path),
+        json_path: path_to_string(&json_path)?,
+        markdown_path: path_to_string(&markdown_path)?,
         lean_diagnostics_json_path,
         lean_manifest_path,
         three_tier_json_path,
@@ -367,7 +371,7 @@ fn render_three_tier_json_with_links(
     report: &ThreeTierVerificationReport,
     report_stem: &str,
     root: &Path,
-) -> String {
+) -> io::Result<String> {
     let mut json = report.to_json();
     if json.ends_with('}') {
         json.pop();
@@ -377,14 +381,14 @@ fn render_three_tier_json_with_links(
             VERIFICATION_SIDECAR_SCHEMA_VERSION,
             crate::json::escape_string(&path_to_string(
                 &root.join(format!("{report_stem}.three-tier.json"))
-            )),
+            )?),
             crate::json::escape_string(&path_to_string(
                 &root.join(format!("{report_stem}.three-tier.md"))
-            ))
+            )?)
         ));
         json.push_str("}}");
     }
-    json
+    Ok(json)
 }
 
 #[cfg(feature = "amari")]
@@ -392,7 +396,7 @@ fn render_three_tier_markdown_with_links(
     report: &ThreeTierVerificationReport,
     report_stem: &str,
     root: &Path,
-) -> String {
+) -> io::Result<String> {
     let mut markdown = report.to_markdown();
     markdown.push_str("\nReport files:\n");
     markdown.push_str(&format!(
@@ -401,13 +405,13 @@ fn render_three_tier_markdown_with_links(
     ));
     markdown.push_str(&format!(
         "- JSON: `{}`\n",
-        path_to_string(&root.join(format!("{report_stem}.three-tier.json")))
+        path_to_string(&root.join(format!("{report_stem}.three-tier.json")))?
     ));
     markdown.push_str(&format!(
         "- Markdown: `{}`\n",
-        path_to_string(&root.join(format!("{report_stem}.three-tier.md")))
+        path_to_string(&root.join(format!("{report_stem}.three-tier.md")))?
     ));
-    markdown
+    Ok(markdown)
 }
 
 fn write_lean_manifest_with_report_links(
@@ -482,10 +486,13 @@ fn render_lean_diagnostics_json(report: &VerificationReport) -> String {
     )
 }
 
-fn path_to_string(path: &Path) -> String {
-    path.to_str()
-        .expect("session report path must be UTF-8")
-        .to_string()
+fn path_to_string(path: &Path) -> io::Result<String> {
+    path.to_str().map(String::from).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("session report path is not valid UTF-8: {path:?}"),
+        )
+    })
 }
 
 #[cfg(test)]
@@ -550,6 +557,7 @@ mod tests {
                     malformed_lines: Vec::new(),
                 }),
                 artifact_digest_at_execution: plan.artifact_digest.clone(),
+                output_truncated: false,
             }
         }
     }

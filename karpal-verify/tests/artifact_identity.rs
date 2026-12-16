@@ -58,6 +58,7 @@ impl VerifierRunner for FailingBackendsStub {
                 }),
                 lean_output: None,
                 artifact_digest_at_execution: plan.artifact_digest.clone(),
+                output_truncated: false,
             },
             CommandKind::Lean | CommandKind::Kani => ExecutionResult {
                 plan: plan.clone(),
@@ -69,6 +70,7 @@ impl VerifierRunner for FailingBackendsStub {
                 smt_output: None,
                 lean_output: None,
                 artifact_digest_at_execution: plan.artifact_digest.clone(),
+                output_truncated: false,
             },
         }
     }
@@ -96,6 +98,7 @@ impl VerifierRunner for SuccessStub {
                 }),
                 lean_output: None,
                 artifact_digest_at_execution: plan.artifact_digest.clone(),
+                output_truncated: false,
             },
             CommandKind::Lean => ExecutionResult {
                 plan: plan.clone(),
@@ -112,6 +115,7 @@ impl VerifierRunner for SuccessStub {
                     malformed_lines: Vec::new(),
                 }),
                 artifact_digest_at_execution: plan.artifact_digest.clone(),
+                output_truncated: false,
             },
             CommandKind::Kani => ExecutionResult {
                 plan: plan.clone(),
@@ -123,6 +127,7 @@ impl VerifierRunner for SuccessStub {
                 smt_output: None,
                 lean_output: None,
                 artifact_digest_at_execution: plan.artifact_digest.clone(),
+                output_truncated: false,
             },
         }
     }
@@ -150,6 +155,7 @@ impl VerifierRunner for OneSatStub {
                 }),
                 lean_output: None,
                 artifact_digest_at_execution: plan.artifact_digest.clone(),
+                output_truncated: false,
             }
         } else {
             SuccessStub.run(plan)

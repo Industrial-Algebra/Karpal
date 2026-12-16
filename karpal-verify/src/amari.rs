@@ -603,6 +603,7 @@ mod tests {
                     }),
                     lean_output: None,
                     artifact_digest_at_execution: None,
+                    output_truncated: false,
                 }),
                 certificate: None,
                 kani_result: None,
