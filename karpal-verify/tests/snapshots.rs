@@ -300,10 +300,18 @@ fn completion_observed_after_the_deadline_is_a_failure() {
     write_executable(
         &fixture,
         r#"case "$1" in --version|-version) printf 'fixture\n'; exit 0;; esac
+target="$PPID"
+main="$$"
 exec 1>&- 2>&-
-kill -STOP "$PPID"
+(
+  while [ -r "/proc/$main/stat" ]; do
+    read -r _ _ state _ < "/proc/$main/stat" 2>/dev/null || break
+    [ "$state" = "Z" ] && break
+  done
+  kill -CONT "$target"
+) &
+kill -STOP "$target"
 sleep 0.4
-kill -CONT "$PPID"
 exit 0"#,
     );
     let plan = unbound_plan(&fixture, Vec::new(), Vec::new());
