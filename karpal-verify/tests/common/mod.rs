@@ -1,6 +1,16 @@
 // Copyright (C) 2026 Industrial Algebra
 // SPDX-License-Identifier: Apache-2.0
 
+//! Strict reference evaluator for obligation semantics.
+//!
+//! The evaluator never short-circuits around an unknown operand: every child
+//! of a boolean connective is evaluated before the connective is applied and
+//! any unevaluable child makes the whole term unevaluable. The comparison
+//! predicates `le`, `lt`, `ge` and `gt` are interpreted over integer
+//! literals/values whatever a per-test interpretation says. `law_holds`
+//! rejects vacuous laws: an empty quantified domain and an assignment set
+//! with no model satisfying the assumptions are errors, never passes.
+
 #![allow(dead_code)]
 
 use std::collections::BTreeMap;
@@ -14,6 +24,22 @@ pub enum Value {
 }
 
 pub type Uninterpreted<'a> = dyn Fn(&str, &[Value]) -> Option<Value> + 'a;
+
+fn comparison(function: &str, values: &[Value]) -> Option<Result<bool, ()>> {
+    if !matches!(function, "le" | "lt" | "ge" | "gt") {
+        return None;
+    }
+    match values {
+        [Value::Int(a), Value::Int(b)] => Some(Ok(match function {
+            "le" => a <= b,
+            "lt" => a < b,
+            "ge" => a >= b,
+            "gt" => a > b,
+            _ => unreachable!(),
+        })),
+        _ => Some(Err(())),
+    }
+}
 
 pub fn eval_term(
     term: &Term,
@@ -43,6 +69,9 @@ pub fn eval_term(
                 }
                 return eval_term(body, &local, decls, uninterpreted);
             }
+            if let Some(result) = comparison(function, &values) {
+                return result.ok().map(Value::Bool);
+            }
             uninterpreted(function, &values)
         }
         Term::Arith { op, args } => {
@@ -66,41 +95,46 @@ pub fn eval_term(
             }
         }
         Term::Eq(left, right) => {
-            let left = eval_term(left, env, decls, uninterpreted)?;
-            let right = eval_term(right, env, decls, uninterpreted)?;
-            Some(Value::Bool(left == right))
+            let left = eval_term(left, env, decls, uninterpreted);
+            let right = eval_term(right, env, decls, uninterpreted);
+            match (left, right) {
+                (Some(left), Some(right)) => Some(Value::Bool(left == right)),
+                _ => None,
+            }
         }
         Term::And(terms) => {
-            let mut unknown = false;
-            for item in terms {
-                match eval_term(item, env, decls, uninterpreted) {
-                    Some(Value::Bool(false)) => return Some(Value::Bool(false)),
-                    Some(Value::Bool(true)) => {}
-                    Some(_) => return None,
-                    None => unknown = true,
+            let values = terms
+                .iter()
+                .map(|item| eval_term(item, env, decls, uninterpreted))
+                .collect::<Vec<_>>();
+            if values.iter().any(Option::is_none) {
+                return None;
+            }
+            let mut result = true;
+            for value in values {
+                match value {
+                    Some(Value::Bool(value)) => result &= value,
+                    _ => return None,
                 }
             }
-            if unknown {
-                None
-            } else {
-                Some(Value::Bool(true))
-            }
+            Some(Value::Bool(result))
         }
         Term::Or(terms) => {
-            let mut unknown = false;
-            for item in terms {
-                match eval_term(item, env, decls, uninterpreted) {
-                    Some(Value::Bool(true)) => return Some(Value::Bool(true)),
-                    Some(Value::Bool(false)) => {}
-                    Some(_) => return None,
-                    None => unknown = true,
+            let values = terms
+                .iter()
+                .map(|item| eval_term(item, env, decls, uninterpreted))
+                .collect::<Vec<_>>();
+            if values.iter().any(Option::is_none) {
+                return None;
+            }
+            let mut result = false;
+            for value in values {
+                match value {
+                    Some(Value::Bool(value)) => result |= value,
+                    _ => return None,
                 }
             }
-            if unknown {
-                None
-            } else {
-                Some(Value::Bool(false))
-            }
+            Some(Value::Bool(result))
         }
         Term::Not(inner) => match eval_term(inner, env, decls, uninterpreted) {
             Some(Value::Bool(value)) => Some(Value::Bool(!value)),
@@ -109,17 +143,11 @@ pub fn eval_term(
         Term::Implies(lhs, rhs) => {
             let left = eval_term(lhs, env, decls, uninterpreted);
             let right = eval_term(rhs, env, decls, uninterpreted);
-            match left {
-                Some(Value::Bool(false)) => Some(Value::Bool(true)),
-                Some(Value::Bool(true)) => match right {
-                    Some(Value::Bool(value)) => Some(Value::Bool(value)),
-                    _ => None,
-                },
-                None => match right {
-                    Some(Value::Bool(true)) => Some(Value::Bool(true)),
-                    _ => None,
-                },
-                Some(_) => None,
+            match (left, right) {
+                (Some(Value::Bool(left)), Some(Value::Bool(right))) => {
+                    Some(Value::Bool(!left || right))
+                }
+                _ => None,
             }
         }
     }
@@ -167,9 +195,16 @@ fn format_term(term: &Term) -> String {
     }
 }
 
+#[derive(Default)]
+struct Tally {
+    model_points: usize,
+    skipped: usize,
+}
+
 /// True iff for every assignment of the declared variables to values from
 /// `domains[sort]` where all assumptions are `Some(true)`, the conclusion is
-/// `Some(true)`. `Err` carries the first violating assignment.
+/// `Some(true)`. `Err` carries the first violating assignment, an unevaluable
+/// subterm, an empty quantified domain, or a vacuous assumption set.
 pub fn law_holds(
     obligation: &Obligation,
     domains: &BTreeMap<Sort, Vec<Value>>,
@@ -183,7 +218,23 @@ pub fn law_holds(
         })
         .collect();
     let mut env = BTreeMap::new();
-    check_assignments(obligation, domains, uninterpreted, &variables, 0, &mut env).map(|()| true)
+    let mut tally = Tally::default();
+    check_assignments(
+        obligation,
+        domains,
+        uninterpreted,
+        &variables,
+        0,
+        &mut env,
+        &mut tally,
+    )?;
+    if tally.model_points == 0 {
+        return Err(format!(
+            "no assignment satisfies the assumptions (vacuous; {} assignment(s) skipped)",
+            tally.skipped
+        ));
+    }
+    Ok(true)
 }
 
 fn check_assignments(
@@ -193,12 +244,14 @@ fn check_assignments(
     variables: &[(String, Sort)],
     index: usize,
     env: &mut BTreeMap<String, Value>,
+    tally: &mut Tally,
 ) -> Result<(), String> {
     if index == variables.len() {
+        let mut assumption_false = false;
         for assumption in &obligation.assumptions {
             match eval_term(assumption, env, &obligation.declarations, uninterpreted) {
                 Some(Value::Bool(true)) => {}
-                Some(Value::Bool(false)) => return Ok(()),
+                Some(Value::Bool(false)) => assumption_false = true,
                 _ => {
                     return Err(format!(
                         "unevaluable assumption {} under {:?}",
@@ -208,6 +261,11 @@ fn check_assignments(
                 }
             }
         }
+        if assumption_false {
+            tally.skipped += 1;
+            return Ok(());
+        }
+        tally.model_points += 1;
         match eval_term(
             &obligation.conclusion,
             env,
@@ -215,8 +273,13 @@ fn check_assignments(
             uninterpreted,
         ) {
             Some(Value::Bool(true)) => Ok(()),
-            other => Err(format!(
+            Some(Value::Bool(false)) => Err(format!(
                 "assignment {:?} violates conclusion (evaluates to {:?})",
+                env,
+                Some(Value::Bool(false))
+            )),
+            other => Err(format!(
+                "assignment {:?} unevaluable conclusion (evaluates to {:?})",
                 env, other
             )),
         }
@@ -225,6 +288,9 @@ fn check_assignments(
         let domain = domains
             .get(sort)
             .ok_or_else(|| format!("missing domain for sort {sort:?}"))?;
+        if domain.is_empty() {
+            return Err(format!("empty domain for sort {sort:?}"));
+        }
         for value in domain {
             env.insert(name.clone(), value.clone());
             check_assignments(
@@ -234,6 +300,7 @@ fn check_assignments(
                 variables,
                 index + 1,
                 env,
+                tally,
             )?;
         }
         env.remove(name);

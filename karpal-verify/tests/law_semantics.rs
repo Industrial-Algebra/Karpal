@@ -1,6 +1,13 @@
 // Copyright (C) 2026 Industrial Algebra
 // SPDX-License-Identifier: Apache-2.0
 
+//! Law semantics through the strict reference evaluator.
+//!
+//! The test-only evaluator never short-circuits around an unknown, interprets
+//! the comparison predicates (`le`/`lt`/`ge`/`gt`), treats an empty quantified
+//! domain and a vacuous assumption set as errors, and all model-table
+//! interpretations use checked arithmetic (overflow is `None`/unevaluable).
+
 mod common;
 
 use std::collections::BTreeMap;
@@ -8,9 +15,9 @@ use std::collections::BTreeMap;
 use common::{Value, eval_term, law_holds};
 use karpal_proof::{IsAssociative, Property};
 use karpal_verify::{
-    AlgebraicSignature, ArithOp, Certificate, Obligation, ObligationBundle, ObligationError,
-    Origin, Parameter, SignatureError, SmtCertificate, Sort, SymbolDeclaration, Term,
-    VerificationTier, export_kani_harness, hash::sha256_hex,
+    AlgebraicSignature, ArithOp, Certificate, Declaration, Obligation, ObligationBundle,
+    ObligationError, Origin, Parameter, SignatureError, SmtCertificate, Sort, SymbolDeclaration,
+    Term, VerificationTier, export_kani_harness, hash::sha256_hex,
 };
 
 fn int_domains() -> BTreeMap<Sort, Vec<Value>> {
@@ -37,10 +44,10 @@ fn origin() -> Origin {
 
 fn z_model(name: &str, args: &[Value]) -> Option<Value> {
     match (name, args) {
-        ("+" | "add", [Value::Int(a), Value::Int(b)]) => Some(Value::Int(a.wrapping_add(*b))),
-        ("-" | "sub", [Value::Int(a), Value::Int(b)]) => Some(Value::Int(a.wrapping_sub(*b))),
-        ("*" | "mul", [Value::Int(a), Value::Int(b)]) => Some(Value::Int(a.wrapping_mul(*b))),
-        ("neg" | "inv", [Value::Int(a)]) => Some(Value::Int(a.wrapping_neg())),
+        ("+" | "add", [Value::Int(a), Value::Int(b)]) => a.checked_add(*b).map(Value::Int),
+        ("-" | "sub", [Value::Int(a), Value::Int(b)]) => a.checked_sub(*b).map(Value::Int),
+        ("*" | "mul", [Value::Int(a), Value::Int(b)]) => a.checked_mul(*b).map(Value::Int),
+        ("neg" | "inv", [Value::Int(a)]) => a.checked_neg().map(Value::Int),
         ("0" | "zero", []) => Some(Value::Int(0)),
         ("1" | "one", []) => Some(Value::Int(1)),
         _ => None,
@@ -589,9 +596,9 @@ fn bundles_state_every_law_and_validate() {
     for obligation in group.obligations() {
         let renamed = |name: &str, args: &[Value]| -> Option<Value> {
             match (name, args) {
-                ("combine", [Value::Int(a), Value::Int(b)]) => Some(Value::Int(a.wrapping_add(*b))),
+                ("combine", [Value::Int(a), Value::Int(b)]) => a.checked_add(*b).map(Value::Int),
                 ("e", []) => Some(Value::Int(0)),
-                ("inv", [Value::Int(a)]) => Some(Value::Int(a.wrapping_neg())),
+                ("inv", [Value::Int(a)]) => a.checked_neg().map(Value::Int),
                 _ => None,
             }
         };
@@ -1070,39 +1077,260 @@ fn derived_multiplication_states_exactly_its_law() {
 fn assert_violating_assignment(result: Result<bool, String>) {
     let message = result.expect_err("model should violate the law");
     assert!(
-        message.contains("assignment"),
-        "error should name a violating assignment, got: {message}"
+        message.contains("violates conclusion") && message.contains("Some(Bool(false))"),
+        "error should name a violating assignment with a false conclusion, got: {message}"
     );
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Structure {
+    Semigroup,
+    Monoid,
+    Group,
+    Semiring,
+    Ring,
+    Lattice,
+}
+
+impl Structure {
+    fn law_count(self) -> usize {
+        match self {
+            Self::Semigroup => 1,
+            Self::Monoid => 3,
+            Self::Group => 5,
+            Self::Semiring => 11,
+            Self::Ring => 13,
+            Self::Lattice => 7,
+        }
+    }
+}
+
+#[derive(Clone)]
+struct Symbols {
+    op: &'static str,
+    identity: &'static str,
+    inverse: &'static str,
+    add: &'static str,
+    mul: &'static str,
+    zero: &'static str,
+    one: &'static str,
+    neg: &'static str,
+    meet: &'static str,
+    join: &'static str,
+}
+
+impl Symbols {
+    fn canonical() -> Self {
+        Self {
+            op: "op",
+            identity: "e",
+            inverse: "inv",
+            add: "add",
+            mul: "mul",
+            zero: "zero",
+            one: "one",
+            neg: "neg",
+            meet: "meet",
+            join: "join",
+        }
+    }
+
+    fn with_op(op: &'static str) -> Self {
+        Self {
+            op,
+            ..Self::canonical()
+        }
+    }
+
+    fn with_add_mul(add: &'static str, mul: &'static str) -> Self {
+        Self {
+            add,
+            mul,
+            ..Self::canonical()
+        }
+    }
+}
+
+fn structure_bundle(structure: Structure, symbols: &Symbols) -> ObligationBundle {
+    match structure {
+        Structure::Semigroup => {
+            ObligationBundle::semigroup("structure", origin(), Sort::Int, symbols.op)
+        }
+        Structure::Monoid => ObligationBundle::monoid(
+            "structure",
+            origin(),
+            Sort::Int,
+            symbols.op,
+            symbols.identity,
+        ),
+        Structure::Group => ObligationBundle::group(
+            "structure",
+            origin(),
+            Sort::Int,
+            symbols.op,
+            symbols.identity,
+            symbols.inverse,
+        ),
+        Structure::Semiring => ObligationBundle::semiring(
+            "structure",
+            origin(),
+            Sort::Int,
+            symbols.add,
+            symbols.mul,
+            symbols.zero,
+            symbols.one,
+        ),
+        Structure::Ring => ObligationBundle::ring(
+            "structure",
+            origin(),
+            Sort::Int,
+            symbols.add,
+            symbols.mul,
+            symbols.zero,
+            symbols.one,
+            symbols.neg,
+        ),
+        Structure::Lattice => {
+            ObligationBundle::lattice("structure", origin(), Sort::Int, symbols.meet, symbols.join)
+        }
+    }
+}
+
+struct LawSuite<'a> {
+    symbols: &'a Symbols,
+}
+
+impl<'a> LawSuite<'a> {
+    fn assert_only<F: Fn(&Obligation) -> Result<bool, String>>(
+        &self,
+        structure: Structure,
+        law: fn(&Obligation) -> bool,
+        check: F,
+    ) {
+        let bundle = structure_bundle(structure, self.symbols);
+        assert_eq!(
+            bundle.obligations().len(),
+            structure.law_count(),
+            "unexpected law count for {structure:?}"
+        );
+        for obligation in bundle.obligations() {
+            if law(obligation) {
+                assert_violating_assignment(check(obligation));
+            } else {
+                assert_eq!(
+                    check(obligation),
+                    Ok(true),
+                    "companion {} of {structure:?} must hold",
+                    obligation.name
+                );
+            }
+        }
+    }
+
+    fn assert_only_directional<F: Fn(&Obligation) -> Result<bool, String>>(
+        &self,
+        structure: Structure,
+        law: fn(&Obligation) -> bool,
+        check: F,
+        expected_undefined: &[&str],
+    ) {
+        let bundle = structure_bundle(structure, self.symbols);
+        assert_eq!(
+            bundle.obligations().len(),
+            structure.law_count(),
+            "unexpected law count for {structure:?}"
+        );
+        let mut undefined = Vec::new();
+        for obligation in bundle.obligations() {
+            let result = check(obligation);
+            if law(obligation) {
+                assert_violating_assignment(result);
+            } else {
+                match result {
+                    Ok(true) => {}
+                    Err(message) if message.contains("unevaluable") => {
+                        undefined.push(obligation.name.as_str())
+                    }
+                    other => panic!(
+                        "companion {} must hold or be undefined on the partial model, got {other:?}",
+                        obligation.name
+                    ),
+                }
+            }
+        }
+        assert_eq!(
+            undefined, expected_undefined,
+            "the undefined companions must be the named ones for {structure:?}"
+        );
+    }
 }
 
 #[test]
 fn associativity_fails_on_a_model_violating_only_it() {
-    let domains = int_domains();
+    let domains = finite_domain(&[0, 1]);
+    let model = |name: &str, args: &[Value]| -> Option<Value> {
+        match (name, args) {
+            ("-", [Value::Int(a), Value::Int(b)]) => {
+                Some(Value::Int(if *a == 0 && *b == 0 { 1 } else { 0 }))
+            }
+            _ => None,
+        }
+    };
     let obligation = Obligation::associativity("assoc_sub", origin(), Sort::Int, "-");
-    assert_violating_assignment(law_holds(&obligation, &domains, &z_model));
+    assert_violating_assignment(law_holds(&obligation, &domains, &model));
+    let symbols = Symbols::with_op("-");
+    LawSuite { symbols: &symbols }.assert_only(
+        Structure::Semigroup,
+        |obligation| obligation.name == "associativity",
+        |obligation| law_holds(obligation, &domains, &model),
+    );
 }
 
 #[test]
 fn commutativity_fails_on_a_model_violating_only_it() {
-    let domains = int_domains();
+    let domains = finite_domain(&[0, 1]);
+    let model = |name: &str, args: &[Value]| -> Option<Value> {
+        match (name, args) {
+            ("-", [Value::Int(a), Value::Int(_)]) => Some(Value::Int(*a)),
+            _ => None,
+        }
+    };
     let obligation = Obligation::commutativity("comm_sub", origin(), Sort::Int, "-");
-    assert_violating_assignment(law_holds(&obligation, &domains, &z_model));
+    assert_violating_assignment(law_holds(&obligation, &domains, &model));
+    let symbols = Symbols::with_op("-");
+    LawSuite { symbols: &symbols }.assert_only(
+        Structure::Semigroup,
+        |_| false,
+        |obligation| law_holds(obligation, &domains, &model),
+    );
 }
 
 #[test]
-fn monoid_identity_fails_on_a_model_violating_only_it() {
+fn monoid_identity_fails_on_a_directional_model() {
+    // Directional: the two-sided identity law is the conjunction of the left
+    // and right identities, so it cannot fail while both directional conjuncts
+    // hold. The independent semigroup companion (associativity) holds on this
+    // constant model; the two conjuncts themselves both fail directionally.
     let domains = finite_domain(&[0, 1]);
-    let constant_one = |name: &str, args: &[Value]| -> Option<Value> {
+    let model = |name: &str, args: &[Value]| -> Option<Value> {
         match (name, args) {
             ("op", [Value::Int(_), Value::Int(_)]) => Some(Value::Int(1)),
             ("e", []) => Some(Value::Int(0)),
             _ => None,
         }
     };
-    let assoc = Obligation::associativity("assoc_const", origin(), Sort::Int, "op");
-    assert_eq!(law_holds(&assoc, &domains, &constant_one), Ok(true));
     let obligation = Obligation::monoid_identity("monoid_const", origin(), Sort::Int, "op", "e");
-    assert_violating_assignment(law_holds(&obligation, &domains, &constant_one));
+    assert_violating_assignment(law_holds(&obligation, &domains, &model));
+    let left = Obligation::left_identity("li_const", origin(), Sort::Int, "op", "e");
+    let right = Obligation::right_identity("ri_const", origin(), Sort::Int, "op", "e");
+    assert_violating_assignment(law_holds(&left, &domains, &model));
+    assert_violating_assignment(law_holds(&right, &domains, &model));
+    let symbols = Symbols::canonical();
+    LawSuite { symbols: &symbols }.assert_only(
+        Structure::Semigroup,
+        |_| false,
+        |obligation| law_holds(obligation, &domains, &model),
+    );
 }
 
 #[test]
@@ -1116,9 +1344,13 @@ fn left_identity_fails_on_a_model_violating_only_it() {
         }
     };
     let left = Obligation::left_identity("li_proj", origin(), Sort::Int, "op", "e");
-    let right = Obligation::right_identity("ri_proj", origin(), Sort::Int, "op", "e");
-    assert_eq!(law_holds(&right, &domains, &left_projection), Ok(true));
     assert_violating_assignment(law_holds(&left, &domains, &left_projection));
+    let symbols = Symbols::canonical();
+    LawSuite { symbols: &symbols }.assert_only(
+        Structure::Monoid,
+        |obligation| obligation.name == "left_identity",
+        |obligation| law_holds(obligation, &domains, &left_projection),
+    );
 }
 
 #[test]
@@ -1131,96 +1363,150 @@ fn right_identity_fails_on_a_model_violating_only_it() {
             _ => None,
         }
     };
-    let left = Obligation::left_identity("li_rproj", origin(), Sort::Int, "op", "e");
     let right = Obligation::right_identity("ri_rproj", origin(), Sort::Int, "op", "e");
-    assert_eq!(law_holds(&left, &domains, &right_projection), Ok(true));
     assert_violating_assignment(law_holds(&right, &domains, &right_projection));
+    let symbols = Symbols::canonical();
+    LawSuite { symbols: &symbols }.assert_only(
+        Structure::Monoid,
+        |obligation| obligation.name == "right_identity",
+        |obligation| law_holds(obligation, &domains, &right_projection),
+    );
 }
 
 #[test]
-fn left_inverse_fails_on_a_model_violating_only_it() {
+fn left_inverse_fails_on_a_directional_model() {
+    // Partial model: `op(0, 0)` is undefined, so associativity, left identity
+    // and right identity are unevaluable at their first assignment. The
+    // right inverse law is defined and holds; the left inverse law fails at
+    // x = 0 because inv(0) = 1 and 1 op 0 = 1 ≠ 0.
     let domains = finite_domain(&[0, 1]);
     let model = |name: &str, args: &[Value]| -> Option<Value> {
         match (name, args) {
-            ("op", [Value::Int(a), Value::Int(b)]) => {
-                let table = match (*a, *b) {
-                    (0, 0) => 0,
-                    (1, 0) => 0,
-                    (0, 1) => 1,
-                    _ => 0,
-                };
-                Some(Value::Int(table))
-            }
+            ("op", [Value::Int(a), Value::Int(b)]) => match (*a, *b) {
+                (0, 0) => None,
+                (0, 1) => Some(Value::Int(0)),
+                (1, 0) => Some(Value::Int(1)),
+                (1, 1) => Some(Value::Int(0)),
+                _ => None,
+            },
             ("e", []) => Some(Value::Int(0)),
-            ("inv", [Value::Int(_)]) => Some(Value::Int(0)),
+            ("inv", [Value::Int(_)]) => Some(Value::Int(1)),
             _ => None,
         }
     };
-    let left = Obligation::left_inverse("li_tab", origin(), Sort::Int, "op", "inv", "e");
-    let right = Obligation::right_inverse("ri_tab", origin(), Sort::Int, "op", "inv", "e");
-    assert_eq!(law_holds(&right, &domains, &model), Ok(true));
+    let left = Obligation::left_inverse("li_partial", origin(), Sort::Int, "op", "inv", "e");
     assert_violating_assignment(law_holds(&left, &domains, &model));
+    let symbols = Symbols::canonical();
+    LawSuite { symbols: &symbols }.assert_only_directional(
+        Structure::Group,
+        |obligation| obligation.name == "left_inverse",
+        |obligation| law_holds(obligation, &domains, &model),
+        &["associativity", "left_identity", "right_identity"],
+    );
 }
 
 #[test]
-fn right_inverse_fails_on_a_model_violating_only_it() {
+fn right_inverse_fails_on_a_directional_model() {
+    // Partial model: `op(0, 0)` is undefined, so associativity, left identity
+    // and right identity are unevaluable at their first assignment. The left
+    // inverse law is defined and holds; the right inverse law fails at x = 0
+    // because inv(0) = 1 and 0 op 1 = 1 ≠ 0.
     let domains = finite_domain(&[0, 1]);
     let model = |name: &str, args: &[Value]| -> Option<Value> {
         match (name, args) {
-            ("op", [Value::Int(a), Value::Int(b)]) => {
-                let table = match (*a, *b) {
-                    (0, 0) => 0,
-                    (0, 1) => 0,
-                    (1, 0) => 1,
-                    _ => 0,
-                };
-                Some(Value::Int(table))
-            }
+            ("op", [Value::Int(a), Value::Int(b)]) => match (*a, *b) {
+                (0, 0) => None,
+                (0, 1) => Some(Value::Int(1)),
+                (1, 0) => Some(Value::Int(0)),
+                (1, 1) => Some(Value::Int(0)),
+                _ => None,
+            },
             ("e", []) => Some(Value::Int(0)),
-            ("inv", [Value::Int(_)]) => Some(Value::Int(0)),
+            ("inv", [Value::Int(_)]) => Some(Value::Int(1)),
             _ => None,
         }
     };
-    let left = Obligation::left_inverse("li_tab2", origin(), Sort::Int, "op", "inv", "e");
-    let right = Obligation::right_inverse("ri_tab2", origin(), Sort::Int, "op", "inv", "e");
-    assert_eq!(law_holds(&left, &domains, &model), Ok(true));
+    let right = Obligation::right_inverse("ri_partial", origin(), Sort::Int, "op", "inv", "e");
     assert_violating_assignment(law_holds(&right, &domains, &model));
+    let symbols = Symbols::canonical();
+    LawSuite { symbols: &symbols }.assert_only_directional(
+        Structure::Group,
+        |obligation| obligation.name == "right_inverse",
+        |obligation| law_holds(obligation, &domains, &model),
+        &["associativity", "left_identity", "right_identity"],
+    );
 }
 
 #[test]
-fn left_distributivity_fails_on_a_model_violating_only_it() {
+fn left_distributivity_fails_on_a_directional_model() {
+    // Partial model: only `+` and `*` are defined. `zero` and `one` are
+    // undefined, so the identity and annihilation companions are unevaluable;
+    // associativity/commutativity of +, associativity of *, and right
+    // distributivity are defined and hold.
     let domains = int_domains();
     let projection_left = |name: &str, args: &[Value]| -> Option<Value> {
         match (name, args) {
             ("*", [Value::Int(a), _]) => Some(Value::Int(*a)),
-            ("+", [Value::Int(a), Value::Int(b)]) => Some(Value::Int(a + b)),
+            ("+", [Value::Int(a), Value::Int(b)]) => a.checked_add(*b).map(Value::Int),
             _ => None,
         }
     };
     let left = Obligation::left_distributivity("ld_fail", origin(), Sort::Int, "+", "*");
-    let right = Obligation::right_distributivity("rd_fail", origin(), Sort::Int, "+", "*");
-    assert_eq!(law_holds(&right, &domains, &projection_left), Ok(true));
     assert_violating_assignment(law_holds(&left, &domains, &projection_left));
+    let symbols = Symbols::with_add_mul("+", "*");
+    LawSuite { symbols: &symbols }.assert_only_directional(
+        Structure::Semiring,
+        |obligation| obligation.name == "left_distributivity",
+        |obligation| law_holds(obligation, &domains, &projection_left),
+        &[
+            "zero_left_identity",
+            "zero_right_identity",
+            "one_left_identity",
+            "one_right_identity",
+            "left_annihilation",
+            "right_annihilation",
+        ],
+    );
 }
 
 #[test]
-fn right_distributivity_fails_on_a_model_violating_only_it() {
+fn right_distributivity_fails_on_a_directional_model() {
+    // Partial model: only `+` and `*` are defined. `zero` and `one` are
+    // undefined, so the identity and annihilation companions are unevaluable;
+    // associativity/commutativity of +, associativity of *, and left
+    // distributivity are defined and hold.
     let domains = int_domains();
     let projection_right = |name: &str, args: &[Value]| -> Option<Value> {
         match (name, args) {
             ("*", [_, Value::Int(b)]) => Some(Value::Int(*b)),
-            ("+", [Value::Int(a), Value::Int(b)]) => Some(Value::Int(a + b)),
+            ("+", [Value::Int(a), Value::Int(b)]) => a.checked_add(*b).map(Value::Int),
             _ => None,
         }
     };
-    let left = Obligation::left_distributivity("ld_fail2", origin(), Sort::Int, "+", "*");
-    let right = Obligation::right_distributivity("rd_fail2", origin(), Sort::Int, "+", "*");
-    assert_eq!(law_holds(&left, &domains, &projection_right), Ok(true));
+    let right = Obligation::right_distributivity("rd_fail", origin(), Sort::Int, "+", "*");
     assert_violating_assignment(law_holds(&right, &domains, &projection_right));
+    let symbols = Symbols::with_add_mul("+", "*");
+    LawSuite { symbols: &symbols }.assert_only_directional(
+        Structure::Semiring,
+        |obligation| obligation.name == "right_distributivity",
+        |obligation| law_holds(obligation, &domains, &projection_right),
+        &[
+            "zero_left_identity",
+            "zero_right_identity",
+            "one_left_identity",
+            "one_right_identity",
+            "left_annihilation",
+            "right_annihilation",
+        ],
+    );
 }
 
 #[test]
-fn left_annihilator_fails_on_a_model_violating_only_it() {
+fn left_annihilator_fails_on_a_directional_model() {
+    // Partial model: `mul` is right projection and `zero` is 0; `add` and
+    // `one` are undefined, so every companion using them is unevaluable.
+    // Multiplication associativity and right annihilation are defined and
+    // hold; left annihilation fails at x = -3.
     let domains = int_domains();
     let projection_right = |name: &str, args: &[Value]| -> Option<Value> {
         match (name, args) {
@@ -1230,13 +1516,31 @@ fn left_annihilator_fails_on_a_model_violating_only_it() {
         }
     };
     let left = Obligation::left_annihilator("la_fail", origin(), Sort::Int, "mul", "zero");
-    let right = Obligation::right_annihilator("ra_fail", origin(), Sort::Int, "mul", "zero");
-    assert_eq!(law_holds(&right, &domains, &projection_right), Ok(true));
     assert_violating_assignment(law_holds(&left, &domains, &projection_right));
+    let symbols = Symbols::canonical();
+    LawSuite { symbols: &symbols }.assert_only_directional(
+        Structure::Semiring,
+        |obligation| obligation.name == "left_annihilation",
+        |obligation| law_holds(obligation, &domains, &projection_right),
+        &[
+            "add_associativity",
+            "add_commutativity",
+            "zero_left_identity",
+            "zero_right_identity",
+            "one_left_identity",
+            "one_right_identity",
+            "left_distributivity",
+            "right_distributivity",
+        ],
+    );
 }
 
 #[test]
-fn right_annihilator_fails_on_a_model_violating_only_it() {
+fn right_annihilator_fails_on_a_directional_model() {
+    // Partial model: `mul` is left projection and `zero` is 0; `add` and
+    // `one` are undefined, so every companion using them is unevaluable.
+    // Multiplication associativity and left annihilation are defined and
+    // hold; right annihilation fails at x = -3.
     let domains = int_domains();
     let projection_left = |name: &str, args: &[Value]| -> Option<Value> {
         match (name, args) {
@@ -1245,10 +1549,24 @@ fn right_annihilator_fails_on_a_model_violating_only_it() {
             _ => None,
         }
     };
-    let left = Obligation::left_annihilator("la_fail2", origin(), Sort::Int, "mul", "zero");
-    let right = Obligation::right_annihilator("ra_fail2", origin(), Sort::Int, "mul", "zero");
-    assert_eq!(law_holds(&left, &domains, &projection_left), Ok(true));
+    let right = Obligation::right_annihilator("ra_fail", origin(), Sort::Int, "mul", "zero");
     assert_violating_assignment(law_holds(&right, &domains, &projection_left));
+    let symbols = Symbols::canonical();
+    LawSuite { symbols: &symbols }.assert_only_directional(
+        Structure::Semiring,
+        |obligation| obligation.name == "right_annihilation",
+        |obligation| law_holds(obligation, &domains, &projection_left),
+        &[
+            "add_associativity",
+            "add_commutativity",
+            "zero_left_identity",
+            "zero_right_identity",
+            "one_left_identity",
+            "one_right_identity",
+            "left_distributivity",
+            "right_distributivity",
+        ],
+    );
 }
 
 #[test]
@@ -1256,43 +1574,94 @@ fn absorption_fails_on_a_model_violating_only_it() {
     let domains = finite_domain(&[0, 1]);
     let model = |name: &str, args: &[Value]| -> Option<Value> {
         match (name, args) {
-            ("meet", [Value::Int(a), Value::Int(b)]) => {
-                Some(Value::Int(if *b == 0 { *a } else { 0 }))
+            ("meet", [Value::Int(a), Value::Int(b)]) | ("join", [Value::Int(a), Value::Int(b)]) => {
+                Some(Value::Int((*a).min(*b)))
             }
-            ("join", [Value::Int(_), Value::Int(_)]) => Some(Value::Int(0)),
             _ => None,
         }
     };
     let obligation = Obligation::absorption("abs_fail", origin(), Sort::Int, "meet", "join");
     assert_violating_assignment(law_holds(&obligation, &domains, &model));
+    let symbols = Symbols::canonical();
+    LawSuite { symbols: &symbols }.assert_only(
+        Structure::Lattice,
+        |obligation| obligation.name == "absorption",
+        |obligation| law_holds(obligation, &domains, &model),
+    );
 }
 
 #[test]
-fn ring_neg_law_fails_on_a_model_violating_only_it() {
+fn ring_neg_law_fails_on_a_directional_model() {
+    // Partial ring model: `mul` is left projection and `neg` is the
+    // two-element constant-one map; `add`, `zero` and `one` are undefined, so
+    // every ring companion except mul_associativity is unevaluable.
     let domains = finite_domain(&[0, 1]);
-    let exp2 = |name: &str, args: &[Value]| -> Option<Value> {
+    let model = |name: &str, args: &[Value]| -> Option<Value> {
         match (name, args) {
-            ("neg", [Value::Int(0)]) => Some(Value::Int(1)),
-            ("neg", [Value::Int(1)]) => Some(Value::Int(1)),
+            ("neg", [Value::Int(_)]) => Some(Value::Int(1)),
+            ("mul", [Value::Int(a), _]) => Some(Value::Int(*a)),
             _ => None,
         }
     };
     let obligation = ring_neg_law_obligation();
-    assert_violating_assignment(law_holds(&obligation, &domains, &exp2));
+    assert_violating_assignment(law_holds(&obligation, &domains, &model));
+    let symbols = Symbols::canonical();
+    LawSuite { symbols: &symbols }.assert_only_directional(
+        Structure::Ring,
+        |_| false,
+        |obligation| law_holds(obligation, &domains, &model),
+        &[
+            "add_associativity",
+            "add_commutativity",
+            "zero_left_identity",
+            "zero_right_identity",
+            "one_left_identity",
+            "one_right_identity",
+            "left_distributivity",
+            "right_distributivity",
+            "left_annihilation",
+            "right_annihilation",
+            "additive_left_inverse",
+            "additive_right_inverse",
+        ],
+    );
 }
 
 #[test]
-fn derived_multiplication_fails_on_a_model_violating_only_it() {
+fn derived_multiplication_fails_on_a_directional_model() {
+    // Partial ring model: `mul` is left projection and `neg` is checked
+    // negation; `add`, `zero` and `one` are undefined, so every ring
+    // companion except mul_associativity is unevaluable.
     let domains = int_domains();
     let projection_left = |name: &str, args: &[Value]| -> Option<Value> {
         match (name, args) {
             ("mul", [Value::Int(a), _]) => Some(Value::Int(*a)),
-            ("neg", [Value::Int(a)]) => Some(Value::Int(-a)),
+            ("neg", [Value::Int(a)]) => a.checked_neg().map(Value::Int),
             _ => None,
         }
     };
     let obligation = derived_multiplication_obligation();
     assert_violating_assignment(law_holds(&obligation, &domains, &projection_left));
+    let symbols = Symbols::canonical();
+    LawSuite { symbols: &symbols }.assert_only_directional(
+        Structure::Ring,
+        |_| false,
+        |obligation| law_holds(obligation, &domains, &projection_left),
+        &[
+            "add_associativity",
+            "add_commutativity",
+            "zero_left_identity",
+            "zero_right_identity",
+            "one_left_identity",
+            "one_right_identity",
+            "left_distributivity",
+            "right_distributivity",
+            "left_annihilation",
+            "right_annihilation",
+            "additive_left_inverse",
+            "additive_right_inverse",
+        ],
+    );
 }
 
 #[test]
@@ -1410,4 +1779,260 @@ fn the_generated_kani_expression_compiles() {
         !stderr.contains("error["),
         "generated Kani expression produced a compile error: {stderr}"
     );
+}
+
+#[test]
+fn the_evaluator_never_short_circuits_around_an_unknown() {
+    let overflow = Term::eq(Term::add(Term::int(i64::MAX), Term::int(1)), Term::int(-1));
+    let domains = BTreeMap::new();
+    let none = |_name: &str, _args: &[Value]| -> Option<Value> { None };
+    for (label, conclusion) in [
+        ("or", Term::or([overflow.clone(), Term::bool(true)])),
+        ("implies", Term::implies(overflow.clone(), Term::bool(true))),
+    ] {
+        let obligation = Obligation::for_property::<IsAssociative>(
+            format!("no_short_circuit_{label}"),
+            origin(),
+            VerificationTier::External,
+            conclusion,
+        );
+        assert!(obligation.validate().is_ok());
+        let message = law_holds(&obligation, &domains, &none)
+            .expect_err("an unknown operand must not be short-circuited");
+        assert!(
+            message.contains("unevaluable"),
+            "{label} should be unevaluable, got: {message}"
+        );
+    }
+    for (label, assumption) in [
+        (
+            "and_false_left",
+            Term::and([Term::bool(false), overflow.clone()]),
+        ),
+        (
+            "and_false_right",
+            Term::and([overflow.clone(), Term::bool(false)]),
+        ),
+    ] {
+        let obligation = Obligation::for_property::<IsAssociative>(
+            format!("no_short_circuit_{label}"),
+            origin(),
+            VerificationTier::External,
+            Term::bool(false),
+        )
+        .with_assumption(assumption);
+        assert!(obligation.validate().is_ok());
+        let message = law_holds(&obligation, &domains, &none)
+            .expect_err("an unknown in a false conjunction assumption must not be skipped");
+        assert!(
+            message.contains("unevaluable"),
+            "{label} should be unevaluable, got: {message}"
+        );
+    }
+}
+
+#[test]
+fn an_empty_domain_is_an_error() {
+    let obligation = Obligation::for_property::<IsAssociative>(
+        "empty_domain",
+        origin(),
+        VerificationTier::External,
+        Term::var("x"),
+    )
+    .with_variable("x", Sort::Bool);
+    assert!(obligation.validate().is_ok());
+    let mut domains = BTreeMap::new();
+    domains.insert(Sort::Bool, Vec::new());
+    let none = |_name: &str, _args: &[Value]| -> Option<Value> { None };
+    let message = law_holds(&obligation, &domains, &none)
+        .expect_err("an empty quantified domain must be an error");
+    assert!(
+        message.contains("empty domain"),
+        "error should name the empty domain, got: {message}"
+    );
+}
+
+#[test]
+fn no_satisfying_assignment_is_an_error() {
+    let obligation = Obligation::for_property::<IsAssociative>(
+        "vacuous_assumptions",
+        origin(),
+        VerificationTier::External,
+        Term::bool(true),
+    )
+    .with_variable("x", Sort::Int)
+    .with_assumption(Term::eq(Term::var("x"), Term::int(2)));
+    assert!(obligation.validate().is_ok());
+    let domains = finite_domain(&[0, 1]);
+    let none = |_name: &str, _args: &[Value]| -> Option<Value> { None };
+    let message = law_holds(&obligation, &domains, &none)
+        .expect_err("an assumption no assignment satisfies must be an error");
+    assert!(
+        message.contains("no assignment satisfies"),
+        "error should report the vacuous assumptions, got: {message}"
+    );
+}
+
+#[test]
+fn comparison_predicates_are_interpreted() {
+    let symbol = |name: &str| {
+        SymbolDeclaration::function(
+            name,
+            vec![
+                Parameter {
+                    name: "lhs".into(),
+                    sort: Sort::Int,
+                },
+                Parameter {
+                    name: "rhs".into(),
+                    sort: Sort::Int,
+                },
+            ],
+            Sort::Bool,
+        )
+    };
+    let decls = vec![
+        Declaration::Symbol(symbol("le")),
+        Declaration::Symbol(symbol("lt")),
+        Declaration::Symbol(symbol("ge")),
+        Declaration::Symbol(symbol("gt")),
+    ];
+    let env = BTreeMap::new();
+    let all_true = |_name: &str, _args: &[Value]| -> Option<Value> { Some(Value::Bool(true)) };
+    assert_eq!(
+        eval_term(
+            &Term::app("le", [Term::int(0), Term::int(-1)]),
+            &env,
+            &decls,
+            &all_true
+        ),
+        Some(Value::Bool(false))
+    );
+    assert_eq!(
+        eval_term(
+            &Term::app("lt", [Term::int(1), Term::int(1)]),
+            &env,
+            &decls,
+            &all_true
+        ),
+        Some(Value::Bool(false))
+    );
+    assert_eq!(
+        eval_term(
+            &Term::app("ge", [Term::int(2), Term::int(1)]),
+            &env,
+            &decls,
+            &all_true
+        ),
+        Some(Value::Bool(true))
+    );
+    assert_eq!(
+        eval_term(
+            &Term::app("gt", [Term::int(1), Term::int(2)]),
+            &env,
+            &decls,
+            &all_true
+        ),
+        Some(Value::Bool(false))
+    );
+
+    let false_obligation = Obligation::for_property::<IsAssociative>(
+        "le_false",
+        origin(),
+        VerificationTier::External,
+        Term::app("le", [Term::int(0), Term::int(-1)]),
+    )
+    .with_symbol(symbol("le"));
+    assert!(false_obligation.validate().is_ok());
+    assert_violating_assignment(law_holds(&false_obligation, &BTreeMap::new(), &all_true));
+
+    let obligation = Obligation::for_property::<IsAssociative>(
+        "le_x_one",
+        origin(),
+        VerificationTier::External,
+        Term::app("le", [Term::var("x"), Term::int(1)]),
+    )
+    .with_symbol(symbol("le"))
+    .with_variable("x", Sort::Int);
+    assert!(obligation.validate().is_ok());
+    let domains = finite_domain(&[0, 1, 2]);
+    assert_violating_assignment(law_holds(&obligation, &domains, &all_true));
+    assert_eq!(
+        law_holds(&obligation, &finite_domain(&[0, 1]), &all_true),
+        Ok(true)
+    );
+    for (value, expected) in [(0, true), (1, true), (2, false)] {
+        let mut local = BTreeMap::new();
+        local.insert("x".to_string(), Value::Int(value));
+        assert_eq!(
+            eval_term(
+                &obligation.conclusion,
+                &local,
+                &obligation.declarations,
+                &all_true
+            ),
+            Some(Value::Bool(expected)),
+            "le({value}, 1)"
+        );
+    }
+}
+
+#[test]
+fn an_undefined_predicate_is_unevaluable() {
+    let obligation = Obligation::for_property::<IsAssociative>(
+        "mystery_predicate",
+        origin(),
+        VerificationTier::External,
+        Term::app("mystery", [Term::int(0)]),
+    )
+    .with_symbol(SymbolDeclaration::function(
+        "mystery",
+        vec![Parameter {
+            name: "x".into(),
+            sort: Sort::Int,
+        }],
+        Sort::Bool,
+    ));
+    assert!(obligation.validate().is_ok());
+    let none = |_name: &str, _args: &[Value]| -> Option<Value> { None };
+    let message = law_holds(&obligation, &BTreeMap::new(), &none)
+        .expect_err("an undefined predicate must be unevaluable");
+    assert!(
+        message.contains("unevaluable"),
+        "error should be unevaluable, got: {message}"
+    );
+}
+
+#[test]
+fn semiring_additive_commutativity_states_addition_commutativity() {
+    let bundle =
+        ObligationBundle::semiring("semiring", origin(), Sort::Int, "add", "mul", "zero", "one");
+    let obligation = bundle
+        .obligations()
+        .iter()
+        .find(|obligation| obligation.name == "add_commutativity")
+        .expect("semiring bundle should state additive commutativity");
+    let expected = "karpal-obligation 2\nname 17:add_commutativity\nproperty 22:additively commutative\norigin 19:karpal-verify-tests :: 13:law_semantics\ntier External\nvariable 2:x0 : Int\nvariable 2:x1 : Int\nsymbol 3:add ( 1:a : Int , 1:b : Int ) : Int uninterpreted\nconclude (= (app 3:add 2 (var 2:x0) (var 2:x1)) (app 3:add 2 (var 2:x1) (var 2:x0)))\n";
+    assert_eq!(obligation.canonical(), expected);
+}
+
+#[test]
+fn ring_left_negation_law_uses_the_negation_symbol() {
+    let bundle = ObligationBundle::ring(
+        "ring",
+        origin(),
+        Sort::Int,
+        "add",
+        "mul",
+        "zero",
+        "one",
+        "neg",
+    );
+    let obligation = bundle
+        .obligations()
+        .iter()
+        .find(|obligation| obligation.name == "additive_left_inverse")
+        .expect("ring bundle should state additive left inverse");
+    let expected = "karpal-obligation 2\nname 21:additive_left_inverse\nproperty 12:left inverse\norigin 19:karpal-verify-tests :: 13:law_semantics\ntier External\nvariable 2:x0 : Int\nsymbol 3:add ( 1:a : Int , 1:b : Int ) : Int uninterpreted\nsymbol 4:zero () : Int uninterpreted\nsymbol 3:neg ( 1:a : Int ) : Int uninterpreted\nconclude (= (app 3:add 2 (app 3:neg 1 (var 2:x0)) (var 2:x0)) (app 4:zero 0))\n";
+    assert_eq!(obligation.canonical(), expected);
 }

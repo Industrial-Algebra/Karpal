@@ -87,7 +87,10 @@ impl GpuObligationBundle {
                 Declaration::Symbol(aligned_to_symbol()),
             ],
             assumptions: Vec::new(),
-            conclusion: Term::app("aligned_to", [Term::var(buffer), Term::int(alignment)]),
+            conclusion: Term::and(vec![
+                literal_gt(alignment, 0),
+                Term::app("aligned_to", [Term::var(buffer), Term::int(alignment)]),
+            ]),
             origin: self.bundle.origin.clone(),
             tier: VerificationTier::External,
         });
@@ -104,7 +107,10 @@ impl GpuObligationBundle {
                 Declaration::Symbol(divisible_by_symbol()),
             ],
             assumptions: Vec::new(),
-            conclusion: Term::app("divisible_by", [Term::var(symbol), Term::int(divisor)]),
+            conclusion: Term::and(vec![
+                literal_gt(divisor, 0),
+                Term::app("divisible_by", [Term::var(symbol), Term::int(divisor)]),
+            ]),
             origin: self.bundle.origin.clone(),
             tier: VerificationTier::External,
         });
@@ -119,11 +125,10 @@ impl GpuObligationBundle {
             declarations: vec![
                 Declaration::variable(symbol.clone(), Sort::Int),
                 Declaration::Symbol(within_dispatch_limit_symbol()),
-                Declaration::Symbol(le_symbol()),
             ],
             assumptions: Vec::new(),
             conclusion: Term::and(vec![
-                Term::app("le", [Term::int(0), Term::int(limit)]),
+                literal_le(0, limit),
                 Term::app(
                     "within_dispatch_limit",
                     [Term::var(symbol), Term::int(limit)],
@@ -188,13 +193,12 @@ impl GpuObligationBundle {
             property: IsNumericallyCorrect::NAME,
             declarations: vec![
                 Declaration::variable(kernel.clone(), Sort::Int),
-                Declaration::Symbol(le_symbol()),
                 Declaration::Symbol(numerically_correct_under_exact_match_symbol()),
             ],
             assumptions: Vec::new(),
             conclusion: Term::and(vec![
-                Term::app("le", [Term::int(0), Term::int(threshold)]),
-                Term::app("le", [Term::int(1), Term::int(trials)]),
+                literal_le(0, threshold),
+                literal_le(1, trials),
                 Term::app(
                     "numerically_correct_under_exact_match",
                     [
@@ -213,6 +217,14 @@ impl GpuObligationBundle {
     pub fn into_bundle(self) -> ObligationBundle {
         self.bundle
     }
+}
+
+fn literal_le(lhs: i64, rhs: i64) -> Term {
+    Term::Bool(lhs <= rhs)
+}
+
+fn literal_gt(lhs: i64, rhs: i64) -> Term {
+    Term::Bool(lhs > rhs)
 }
 
 fn int_parameter(name: &str) -> Parameter {
@@ -250,14 +262,6 @@ fn deterministic_kernel_symbol() -> SymbolDeclaration {
     SymbolDeclaration::function(
         "deterministic_kernel",
         vec![int_parameter("kernel")],
-        Sort::Bool,
-    )
-}
-
-fn le_symbol() -> SymbolDeclaration {
-    SymbolDeclaration::function(
-        "le",
-        vec![int_parameter("lhs"), int_parameter("rhs")],
         Sort::Bool,
     )
 }

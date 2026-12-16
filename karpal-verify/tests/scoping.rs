@@ -3,8 +3,9 @@
 
 use karpal_proof::IsAssociative;
 use karpal_verify::{
-    Obligation, ObligationBundle, ObligationError, Origin, Parameter, Sort, SymbolDeclaration,
-    Term, VerificationTier, export_kani_harness, export_lean_bundle, export_smt_obligation,
+    AlgebraicSignature, Obligation, ObligationBundle, ObligationError, Origin, Parameter, Sort,
+    SymbolDeclaration, Term, VerificationTier, export_kani_harness, export_lean_bundle,
+    export_smt_obligation,
 };
 
 fn origin() -> Origin {
@@ -222,6 +223,48 @@ fn bundle_validation_rejects_inconsistent_symbols_and_duplicate_obligations() {
             .validate(),
         Err(ObligationError::DuplicateDeclaration {
             name: "first".into()
+        })
+    );
+}
+
+#[test]
+fn identical_shared_role_declarations_are_interned() {
+    let signature = AlgebraicSignature::semiring(Sort::Int, "op", "op", "zero", "one");
+    let bundle = ObligationBundle::semiring_in("shared", origin(), &signature)
+        .expect("shared roles should build");
+    assert_eq!(bundle.validate(), Ok(()));
+    for obligation in bundle.obligations() {
+        assert_eq!(
+            obligation.validate(),
+            Ok(()),
+            "obligation {} should validate",
+            obligation.name
+        );
+    }
+
+    let op = |arity: usize| {
+        let names = ["a", "b"];
+        SymbolDeclaration::function(
+            "op",
+            names[..arity]
+                .iter()
+                .map(|name| Parameter {
+                    name: (*name).into(),
+                    sort: Sort::Int,
+                })
+                .collect(),
+            Sort::Int,
+        )
+    };
+    let interned = base(Term::bool(true)).with_symbol(op(2)).with_symbol(op(2));
+    assert_eq!(interned.validate(), Ok(()));
+    assert_eq!(interned.symbols().count(), 1);
+
+    let duplicate = base(Term::bool(true)).with_symbol(op(2)).with_symbol(op(1));
+    assert_eq!(
+        duplicate.validate(),
+        Err(ObligationError::DuplicateDeclaration {
+            name: "op".to_string(),
         })
     );
 }

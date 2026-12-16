@@ -44,6 +44,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`karpal-verify` — breaking: definitions are emitted before statements in dependency order — SMT topologically, Lean as `private def <theorem>__<symbol>` under per-theorem injective mangling, and Kani parameterised definitions as `fn <harness>__<symbol>` items before the harness (U12).**
 - **`karpal-verify` — breaking: Kani integer operands render typed and parenthesised, e.g. `(9223372036854775807i64)` (U12).**
 - **`karpal-verify` — new `Obligation::definitions_in_order` returns a symbol's defined bodies in dependency order (U12).**
+- **`karpal-verify` — GPU builders fold literal bounds (U13).** Precondition bounds over literal integers (`le(0, threshold)`, `le(1, trials)`, alignment `> 0`, divisor `> 0`, dispatch limit `>= 0`) are emitted as `Term::Bool(...)` conjuncts, so an out-of-range literal bound yields a false conjunct instead of an uninterpreted comparison. In-range bounds no longer declare or mention `le`; the `le_symbol` declaration is removed from the GPU builders.
+- **`karpal-verify` — `Obligation::with_symbol`/`with_decl` intern identical declarations (U13).** Identical symbol declarations are inserted once; a name declared twice with two different signatures remains a validation error (`DuplicateDeclaration`), and `semiring_in` accepts a signature whose binary roles share the name `op`.
+- **`karpal-verify` — the test reference evaluator is strict (test-only).** Every boolean connective evaluates all children with no short-circuiting, `le`/`lt`/`ge`/`gt` are interpreted integer comparisons, an empty quantified domain and an assumption set with no satisfying assignment are errors, and model interpretations use checked arithmetic.
 
 ### Fixed (0.10 audit)
 
