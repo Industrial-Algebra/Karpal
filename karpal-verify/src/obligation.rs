@@ -2020,6 +2020,46 @@ mod tests {
     }
 
     #[test]
+    fn definitions_in_order_breaks_ties_by_declaration_order() {
+        let law = |name: &str, first: &str, second: &str| {
+            Obligation::for_property::<IsAssociative>(
+                name,
+                Origin::new("karpal-verify", "ties"),
+                VerificationTier::External,
+                Term::eq(Term::var(first), Term::var(second)),
+            )
+            .with_symbol(SymbolDeclaration::constant_defined(
+                first,
+                Sort::Int,
+                Term::int(1),
+            ))
+            .with_symbol(SymbolDeclaration::constant_defined(
+                second,
+                Sort::Int,
+                Term::int(2),
+            ))
+        };
+        let names = |obligation: &Obligation| -> Vec<String> {
+            obligation
+                .definitions_in_order()
+                .expect("acyclic")
+                .into_iter()
+                .map(|symbol| symbol.name.clone())
+                .collect()
+        };
+        // Two independent definitions: no dependency either way, so the
+        // order is the declaration order, whichever it is.
+        assert_eq!(
+            names(&law("ab", "a", "b")),
+            vec!["a".to_string(), "b".to_string()]
+        );
+        assert_eq!(
+            names(&law("ba", "b", "a")),
+            vec!["b".to_string(), "a".to_string()]
+        );
+    }
+
+    #[test]
     fn definitions_in_order_is_a_topological_order() {
         let obligation = Obligation::for_property::<IsAssociative>(
             "order",
