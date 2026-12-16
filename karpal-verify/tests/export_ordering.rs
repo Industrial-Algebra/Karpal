@@ -104,7 +104,9 @@ fn lean_definitions_scope_over_the_statement() {
     let lines: Vec<&str> = source.lines().collect();
     let def_line = lines
         .iter()
-        .position(|line| line.trim() == "private def demo__id (p : Int) : Int := 1")
+        .position(|line| {
+            line.trim() == "private def demo__d0 (p : Int) : Int := 1 -- demo__d0 = id"
+        })
         .unwrap_or_else(|| panic!("missing private def line:\n{source}"));
     let theorem_line = lines
         .iter()
@@ -116,11 +118,11 @@ fn lean_definitions_scope_over_the_statement() {
     );
     assert_eq!(
         lines[theorem_line].trim(),
-        "theorem demo : (demo__id 0) = 0 := by"
+        "theorem demo : (demo__d0 0) = 0 := by"
     );
     assert!(
-        lines[theorem_line].contains("demo__id"),
-        "theorem statement must use the mangled symbol:\n{source}"
+        lines[theorem_line].contains("demo__d0"),
+        "theorem statement must use the allocated definition name:\n{source}"
     );
     let proof_start = source.find(":= by").expect("theorem proof header");
     let proof_tail = &source[proof_start..];
@@ -154,20 +156,20 @@ fn lean_definitions_of_different_theorems_do_not_collide() {
     assert_eq!(definitions.len(), 2, "expected two definitions:\n{source}");
     assert_ne!(definitions[0], definitions[1]);
     assert!(
-        definitions.iter().any(|line| line.contains("first__k")),
-        "missing first theorem's mangled definition:\n{source}"
+        definitions.iter().any(|line| line.contains("first__d0")),
+        "missing first theorem's allocated definition:\n{source}"
     );
     assert!(
-        definitions.iter().any(|line| line.contains("second__k")),
-        "missing second theorem's mangled definition:\n{source}"
+        definitions.iter().any(|line| line.contains("second__d0")),
+        "missing second theorem's allocated definition:\n{source}"
     );
     let theorem_lines: Vec<&str> = source
         .lines()
         .filter(|line| line.trim_start().starts_with("theorem "))
         .collect();
     assert_eq!(theorem_lines.len(), 2);
-    assert!(theorem_lines[0].contains("first__k"), "{source}");
-    assert!(theorem_lines[1].contains("second__k"), "{source}");
+    assert!(theorem_lines[0].contains("first__d0"), "{source}");
+    assert!(theorem_lines[1].contains("second__d0"), "{source}");
     assert_ne!(
         theorem_lines[0], theorem_lines[1],
         "the two theorems must not expose identical statements:\n{source}"
@@ -204,15 +206,15 @@ fn kani_bindings_follow_dependencies_and_functions_are_emitted_before_the_harnes
     let harness = export_kani_harness(&obligation).expect("valid obligation should export");
     let b_pos = harness
         .source
-        .find("let b: i64 = 1;")
-        .unwrap_or_else(|| panic!("missing b binding:\n{}", harness.source));
+        .find("fn b() -> i64")
+        .unwrap_or_else(|| panic!("missing b definition:\n{}", harness.source));
     let a_pos = harness
         .source
-        .find("let a: i64 = b;")
-        .unwrap_or_else(|| panic!("missing a binding:\n{}", harness.source));
+        .find("fn a() -> i64")
+        .unwrap_or_else(|| panic!("missing a definition:\n{}", harness.source));
     assert!(
         b_pos < a_pos,
-        "b must be bound before a:\n{}",
+        "b must be defined before a:\n{}",
         harness.source
     );
     let proof_pos = harness

@@ -307,3 +307,79 @@ fn check_assignments(
         Ok(())
     }
 }
+
+// ── Kani shim helper (U18) ──────────────────────────────────────────────
+//
+// Copied from the reviewer's `probe.sh` shim: it replaces `#[kani::proof]`
+// and supplies the `kani::any`/`kani::assert` plumbing so generated Kani
+// harnesses can be compiled and run by plain `rustc`.
+pub mod kani_shim {
+    use std::{
+        fs,
+        path::PathBuf,
+        process::Command,
+        sync::atomic::{AtomicUsize, Ordering},
+    };
+
+    const SHIM: &str = "mod kani { pub fn any<T: Default>() -> T { T::default() } pub fn assert(x: bool, _: &str) { assert!(x); } }\n";
+
+    fn artifact_paths(label: &str) -> (PathBuf, PathBuf) {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        let stem = format!("karpal_kani_{}_{}_{}", std::process::id(), label, id);
+        let dir = std::env::temp_dir();
+        (
+            dir.join(format!("{stem}.rs")),
+            dir.join(format!("{stem}.bin")),
+        )
+    }
+
+    fn build(source: &str, harness_name: &str, label: &str) -> Result<(PathBuf, PathBuf), String> {
+        let (source_path, binary_path) = artifact_paths(label);
+        let body = source.replace("#[kani::proof]", "");
+        let complete = format!("{SHIM}{body}\nfn main() {{ {harness_name}(); }}\n");
+        fs::write(&source_path, complete)
+            .map_err(|error| format!("write {}: {error}", source_path.display()))?;
+        let output = Command::new("rustc")
+            .args(["--edition", "2021"])
+            .arg(&source_path)
+            .arg("-o")
+            .arg(&binary_path)
+            .output()
+            .map_err(|error| format!("spawn rustc: {error}"))?;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+            let _ = fs::remove_file(&source_path);
+            let _ = fs::remove_file(&binary_path);
+            return Err(format!(
+                "rustc failed for {}:\n{stderr}",
+                source_path.display()
+            ));
+        }
+        Ok((source_path, binary_path))
+    }
+
+    pub fn compile(source: &str, harness_name: &str, label: &str) -> Result<(), String> {
+        let (source_path, binary_path) = build(source, harness_name, label)?;
+        let _ = fs::remove_file(&source_path);
+        let _ = fs::remove_file(&binary_path);
+        Ok(())
+    }
+
+    pub fn compile_and_run(source: &str, harness_name: &str, label: &str) -> Result<(), String> {
+        let (source_path, binary_path) = build(source, harness_name, label)?;
+        let output = Command::new(&binary_path).output();
+        let _ = fs::remove_file(&source_path);
+        let _ = fs::remove_file(&binary_path);
+        let output = output.map_err(|error| format!("run {}: {error}", binary_path.display()))?;
+        if !output.status.success() {
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            return Err(format!(
+                "harness exited {}: stdout={stdout:?} stderr={stderr:?}",
+                output.status
+            ));
+        }
+        Ok(())
+    }
+}

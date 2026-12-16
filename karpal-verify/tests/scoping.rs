@@ -90,9 +90,17 @@ fn exporters_agree_with_the_checker_on_function_position() {
         "SMT should keep the definition of f"
     );
     assert!(lean.contains("k"), "Lean export should name the symbol k");
+    let definition_line =
+        "private def scoping_case__d0 (x : Int) : Int := k -- scoping_case__d0 = f";
+    let definition_position = lean
+        .find(definition_line)
+        .unwrap_or_else(|| panic!("Lean should emit the allocated definition:\n{lean}"));
+    let theorem_position = lean
+        .find("theorem scoping_case")
+        .unwrap_or_else(|| panic!("Lean should emit the theorem:\n{lean}"));
     assert!(
-        lean.contains("private def scoping_case__f (x : Int) : Int := k"),
-        "Lean should define the mangled symbol before the theorem:\n{lean}"
+        definition_position < theorem_position,
+        "Lean should define the allocated symbol before the theorem:\n{lean}"
     );
     assert!(
         !lean.contains("\ndef f"),
