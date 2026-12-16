@@ -1587,6 +1587,26 @@ mod tests {
     use super::*;
     use crate::trust::obligation_digest;
 
+    #[test]
+    fn snapshot_file_never_reuses_an_existing_file() {
+        let digest = "0123456789abcdef";
+        let first = snapshot_file(b"bytes", digest, "input.smt2")
+            .expect("first snapshot should be written");
+        let second = snapshot_file(b"bytes", digest, "input.smt2")
+            .expect("second snapshot should be written");
+        assert_ne!(second, first, "a snapshot path must never be reused");
+        assert_eq!(
+            fs::read(&first).expect("first snapshot should remain readable"),
+            b"bytes"
+        );
+        assert_eq!(
+            fs::read(&second).expect("second snapshot should be readable"),
+            b"bytes"
+        );
+        let _ = fs::remove_file(&first);
+        let _ = fs::remove_file(&second);
+    }
+
     fn sample_plan(kind: CommandKind) -> InvocationPlan {
         InvocationPlan {
             kind,

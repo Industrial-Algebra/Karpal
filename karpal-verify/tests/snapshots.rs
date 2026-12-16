@@ -176,6 +176,14 @@ printf 'unsat\n'
             .with_deadline(Duration::from_secs(5))
             .run(&plan_a)
     });
+    let start_deadline = Instant::now() + Duration::from_secs(5);
+    while !markers.join("started-a").exists() {
+        assert!(
+            Instant::now() < start_deadline,
+            "first fixture did not start"
+        );
+        std::thread::yield_now();
+    }
     let thread_b = std::thread::spawn(move || {
         LocalProcessRunner::new()
             .with_deadline(Duration::from_secs(5))
