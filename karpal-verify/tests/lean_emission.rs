@@ -3,8 +3,9 @@
 
 use karpal_proof::IsAssociative;
 use karpal_verify::{
-    Lean4, Obligation, ObligationBundle, ObligationError, Origin, Sort, SymbolDeclaration, Term,
-    VerificationTier, export_lean_bundle, export_lean_module,
+    Lean4, LeanPrelude, Obligation, ObligationBundle, ObligationError, Origin, Sort,
+    SymbolDeclaration, Term, VerificationTier, export_lean_bundle, export_lean_module,
+    export_with_prelude,
 };
 
 fn origin() -> Origin {
@@ -202,6 +203,27 @@ fn aliases_reference_only_emitted_definitions() {
             "alias `{line}` names an undeclared or later symbol:\n{source}"
         );
     }
+
+    // An explicit prelude may alias a defined symbol too; the alias must
+    // still not be emitted, because the definition is emitted under its
+    // generated name and no `«a-b»` declaration exists.
+    let explicit =
+        goal("explicit", Term::eq(sym("a-b"), Term::int(1))).with_symbol(consti("a-b", 1));
+    assert_eq!(explicit.validate(), Ok(()));
+    let prelude = LeanPrelude::new().with_alias("sym_a_b", "a-b");
+    let source = export_with_prelude("M", std::slice::from_ref(&explicit), prelude)
+        .expect("valid Lean export")
+        .source;
+    assert!(
+        !source
+            .lines()
+            .any(|line| line.trim_start().starts_with("abbrev ")),
+        "no alias may be emitted for a generated definition under an explicit prelude:\n{source}"
+    );
+    assert!(
+        source.contains("private def explicit__d0 : Int := 1 -- explicit__d0 = a-b"),
+        "{source}"
+    );
 }
 
 #[test]
