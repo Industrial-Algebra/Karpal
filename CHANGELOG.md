@@ -54,6 +54,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`karpal-verify` — breaking: `InvocationPlan::{smt, lean, kani}` return `Result<Self, InvocationError>` (U14).** Non-UTF-8 script, module, harness and working-directory paths are typed `InvocationError::NonUtf8Path` errors instead of panics.
 - **`karpal-verify` — breaking: `ArtifactLayout::validate` and `ArtifactError::{NonUtf8Dir, Invocation}` are new (U14).** Artifact entry points validate the root and every subdirectory; non-UTF-8 subdirectories are typed errors and plan-construction errors propagate.
 - **`karpal-verify` — summaries distinguish executed, unrun and failed (U14).** `VerificationReport::{executed_count, unrun_count}` and `BackendFailure` / `failed_backend_details` are added; `failed_backends` includes failed SMT results in report order, `unrun_count` is serialized in JSON and Markdown, and `is_success` is false when nothing ran.
+- **`karpal-verify` — breaking: Lean generated definition names are allocated module-wide (U18).** Definitions are `<theorem>__d<N>`, injective across the module and allocated fresh past every binder, parameter, declaration and alias, so no binder can shadow a definition (breaking for anyone matching the old `<theorem>__<symbol>` names).
+- **`karpal-verify` — Lean aliases are emitted only for declarations the module emits under that name (U18).** `Lean4::export_bundle` and `Lean4::export_bundle_structured` validate the bundle before export, returning `DuplicateDeclaration` like `export_lean_bundle`.
+- **`karpal-verify` — Kani dependencies are visible to every use (U18).** Defined symbols are file-scope functions in dependency order; every quantified variable and predicate carries its declared Rust type (`i64`, `bool`).
+- **`karpal-verify` — breaking: `ObligationError::UnsupportedExport` is new (U18).** Kani export refuses shapes it cannot compile — a sort with no Rust rendering, or an application whose signature is not first-order over supported sorts — with `UnsupportedExport { backend: "kani", reason }` instead of emitting a broken harness.
 
 ### Fixed (0.10 audit)
 
