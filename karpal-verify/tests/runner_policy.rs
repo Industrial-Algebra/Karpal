@@ -10,9 +10,9 @@ use std::{path::Path, sync::Mutex};
 
 use karpal_verify::{
     ArtifactLayout, CommandKind, DryRunner, ExecutionResult, ExecutionStatus, LeanConfig,
-    LeanOutput, LocalProcessRunner, Obligation, ObligationBundle, ObligationReport, Origin,
-    SmtConfig, SmtOutput, SmtVerdict, Sort, VerificationReport, VerifierRunner,
-    dry_run_bundle_artifacts, write_bundle_artifacts,
+    LocalProcessRunner, Obligation, ObligationBundle, ObligationReport, Origin, SmtConfig,
+    SmtOutput, SmtVerdict, Sort, VerificationReport, VerifierRunner, dry_run_bundle_artifacts,
+    parse_lean_output, write_bundle_artifacts,
 };
 
 static SPAWN_LOCK: Mutex<()> = Mutex::new(());
@@ -335,14 +335,9 @@ fn lean_sorry_count_gates_trust_even_with_a_success_status() {
     let mut result = hand_built_result(ExecutionStatus::Success, Some(0));
     result.plan = lean_plan;
     result.artifact_digest_at_execution = Some(lean_digest);
-    result.stdout = "sample.lean:4:2: warning: declaration uses 'sorry'\n".into();
+    result.stdout = "sample.lean:4:2: warning: declaration uses sorry: law\n".into();
     result.smt_output = None;
-    result.lean_output = Some(LeanOutput {
-        diagnostics: Vec::new(),
-        theorem_hits: vec!["theorem law".into()],
-        sorry_count: 1,
-        malformed_lines: Vec::new(),
-    });
+    result.lean_output = Some(parse_lean_output(&result.stdout, ""));
     assert!(!result.is_trusted_success());
     assert!(
         result
@@ -351,12 +346,8 @@ fn lean_sorry_count_gates_trust_even_with_a_success_status() {
             .is_none()
     );
 
-    result.stdout.clear();
-    result
-        .lean_output
-        .as_mut()
-        .expect("lean output")
-        .sorry_count = 0;
+    result.stdout = "sample.lean:4:2: warning: declaration uses lemma\n".into();
+    result.lean_output = Some(parse_lean_output(&result.stdout, ""));
     assert!(result.is_trusted_success());
     assert!(
         result
@@ -365,7 +356,7 @@ fn lean_sorry_count_gates_trust_even_with_a_success_status() {
             .is_some()
     );
 
-    result.stdout = "sample.lean:4:2: warning: declaration uses 'sorry'\n".into();
+    result.stdout = "sample.lean:4:2: warning: declaration uses sorry: law\n".into();
     result.lean_output = None;
     assert!(
         !result.is_trusted_success(),
