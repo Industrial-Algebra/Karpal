@@ -939,7 +939,7 @@ impl VerifierRunner for LocalProcessRunner {
             CommandKind::Lean => Some(parse_lean_output(&stdout, &stderr)),
             CommandKind::Smt | CommandKind::Kani => None,
         };
-        let result = ExecutionResult {
+        ExecutionResult {
             plan: plan.clone(),
             status,
             stdout,
@@ -950,8 +950,7 @@ impl VerifierRunner for LocalProcessRunner {
             lean_output,
             artifact_digest_at_execution,
             output_truncated,
-        };
-        result
+        }
     }
 }
 
@@ -1503,9 +1502,7 @@ fn probe_backend_version(
     working_directory: Option<&str>,
     remaining: Duration,
 ) -> Option<String> {
-    let Some(deadline_at) = Instant::now().checked_add(remaining) else {
-        return None;
-    };
+    let deadline_at = Instant::now().checked_add(remaining)?;
     let probes = [["--version"], ["-version"]];
     let give_up_at = Instant::now()
         .checked_add(BUSY_EXECUTABLE_BUDGET)
