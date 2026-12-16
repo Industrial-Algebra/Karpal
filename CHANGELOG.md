@@ -54,6 +54,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`karpal-verify` — breaking: `InvocationPlan::{smt, lean, kani}` return `Result<Self, InvocationError>` (U14).** Non-UTF-8 script, module, harness and working-directory paths are typed `InvocationError::NonUtf8Path` errors instead of panics.
 - **`karpal-verify` — breaking: `ArtifactLayout::validate` and `ArtifactError::{NonUtf8Dir, Invocation}` are new (U14).** Artifact entry points validate the root and every subdirectory; non-UTF-8 subdirectories are typed errors and plan-construction errors propagate.
 - **`karpal-verify` — summaries distinguish executed, unrun and failed (U14).** `VerificationReport::{executed_count, unrun_count}` and `BackendFailure` / `failed_backend_details` are added; `failed_backends` includes failed SMT results in report order, `unrun_count` is serialized in JSON and Markdown, and `is_success` is false when nothing ran.
+- **`karpal-verify` — breaking: the term-node budget counts every term node (U19).** `TERM_NODE_BUDGET` now includes leaves, applications, arithmetic, and every connective node, empty `And`/`Or` included; callers that relied on empty connectives being free must count them.
+- **`karpal-verify` — `Term`'s `Clone`, `Drop`, `Debug`, `PartialEq`, `Eq` and `Hash` implementations are iterative (U19).** Deep terms within the node budget clone, drop, compare, hash, print and report without recursing on term structure, on any thread stack the caller provides.
 
 ### Fixed (0.10 audit)
 
