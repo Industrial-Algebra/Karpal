@@ -888,9 +888,6 @@ fn a_result_for_another_plan_is_failure() {
         .expect("SMT result should be attached");
     assert_eq!(result.status, ExecutionStatus::Failure);
     assert_eq!(result.exit_code, None);
-    assert_eq!(
-        result.stderr,
-        "runner returned a result for a different plan"
-    );
+    assert_eq!(result.stderr, "wrong subject: artifact");
     assert_eq!(result.plan, requested);
 }
