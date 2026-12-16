@@ -10,8 +10,9 @@ mod sh;
 use karpal_verify::LocalProcessRunner;
 use karpal_verify::{
     ArtifactLayout, CommandKind, ExecutionResult, ExecutionStatus, InvocationPlan, LeanConfig,
-    LeanDiagnostic, LeanOutput, Obligation, ObligationBundle, Origin, SmtConfig, SmtOutput,
-    SmtVerdict, Sort, VerifierRunner, parse_lean_output, parse_smt_output, write_bundle_artifacts,
+    LeanDiagnostic, LeanOutput, OUTPUT_CAP, Obligation, ObligationBundle, Origin, SmtConfig,
+    SmtOutput, SmtVerdict, Sort, VerifierRunner, dry_run_bundle_artifacts, execute_report,
+    parse_lean_output, parse_smt_output, write_bundle_artifacts,
 };
 
 #[cfg(unix)]
@@ -449,27 +450,47 @@ fn text_that_is_not_a_response_is_untrusted() {
 }
 
 #[test]
-fn a_stored_parse_that_disagrees_with_the_transcript_is_ignored() {
-    let stored_unsat = stored_smt_result(
-        "sat",
-        ExecutionStatus::Unsat,
-        Some(parse_smt_output("unsat", "")),
-    );
-    assert!(!stored_unsat.is_trusted_success());
-
-    let without_stored_parse = stored_smt_result("sat", ExecutionStatus::Unsat, None);
-    assert!(!without_stored_parse.is_trusted_success());
-
-    // The converse: a trusted transcript is trusted even when the stored parse
-    // disagrees or is absent, because the decision recomputes from the transcript.
-    let trusted_with_stale_parse = stored_smt_result(
+fn a_stale_parse_cache_makes_the_run_untrusted() {
+    let smt_stale = stored_smt_result(
         "unsat",
         ExecutionStatus::Unsat,
         Some(parse_smt_output("sat", "")),
     );
-    assert!(trusted_with_stale_parse.is_trusted_success());
-    let trusted_without_stored_parse = stored_smt_result("unsat", ExecutionStatus::Unsat, None);
-    assert!(trusted_without_stored_parse.is_trusted_success());
+    assert!(!smt_stale.is_trusted_success());
+
+    let lean_stale = lean_result_with_cache(
+        "",
+        "",
+        ExecutionStatus::Success,
+        parse_lean_output("error: failed", ""),
+    );
+    assert!(!lean_stale.is_trusted_success());
+
+    let smt_without_cache = stored_smt_result("unsat", ExecutionStatus::Unsat, None);
+    assert!(smt_without_cache.is_trusted_success());
+    let lean_without_cache = ExecutionResult {
+        plan: sample_plan(CommandKind::Lean),
+        status: ExecutionStatus::Success,
+        stdout: String::new(),
+        stderr: String::new(),
+        exit_code: Some(0),
+        backend_version: None,
+        smt_output: None,
+        lean_output: None,
+        artifact_digest_at_execution: None,
+        output_truncated: false,
+    };
+    assert!(lean_without_cache.is_trusted_success());
+
+    let smt_equal = stored_smt_result(
+        "unsat",
+        ExecutionStatus::Unsat,
+        Some(parse_smt_output("unsat", "")),
+    );
+    assert!(smt_equal.is_trusted_success());
+    let lean_equal =
+        lean_result_with_cache("", "", ExecutionStatus::Success, parse_lean_output("", ""));
+    assert!(lean_equal.is_trusted_success());
 }
 
 #[test]
@@ -611,7 +632,7 @@ fn a_surrogate_pair_in_json_decodes() {
 }
 
 #[test]
-fn the_stored_status_guards_are_now_truly_redundant() {
+fn stored_status_and_cache_must_agree_with_the_transcript() {
     let stored_statuses = [
         ExecutionStatus::Unsat,
         ExecutionStatus::Sat,
@@ -633,12 +654,530 @@ fn the_stored_status_guards_are_now_truly_redundant() {
             );
         }
     }
-    // The decision no longer reads the stored fields in either direction.
-    for stored in &stored_parses {
-        let result = stored_smt_result("unsat", ExecutionStatus::Unsat, stored.clone());
+    assert!(stored_smt_result("unsat", ExecutionStatus::Unsat, None).is_trusted_success());
+    assert!(
+        stored_smt_result(
+            "unsat",
+            ExecutionStatus::Unsat,
+            Some(parse_smt_output("unsat", ""))
+        )
+        .is_trusted_success()
+    );
+    for stale in [
+        Some(parse_smt_output("sat", "")),
+        Some(parse_smt_output("unknown", "")),
+    ] {
         assert!(
-            result.is_trusted_success(),
-            "raw `unsat` transcript is trusted regardless of stored fields"
+            !stored_smt_result("unsat", ExecutionStatus::Unsat, stale).is_trusted_success(),
+            "a stored parse that contradicts the transcript makes the run untrusted"
         );
     }
+}
+
+fn lean_result_with_cache(
+    stdout: &str,
+    stderr: &str,
+    status: ExecutionStatus,
+    cache: LeanOutput,
+) -> ExecutionResult {
+    ExecutionResult {
+        plan: sample_plan(CommandKind::Lean),
+        status,
+        stdout: stdout.into(),
+        stderr: stderr.into(),
+        exit_code: Some(0),
+        backend_version: None,
+        smt_output: None,
+        lean_output: Some(cache),
+        artifact_digest_at_execution: None,
+        output_truncated: false,
+    }
+}
+
+fn lean_result_from_transcript(
+    stdout: &str,
+    stderr: &str,
+    status: ExecutionStatus,
+) -> (LeanOutput, ExecutionResult) {
+    let parsed = parse_lean_output(stdout, stderr);
+    let result = lean_result_with_cache(stdout, stderr, status, parsed.clone());
+    (parsed, result)
+}
+
+#[test]
+fn lean_json_lines_are_complete_top_level_records() {
+    let parsed = parse_lean_output(r#"{"severity":"info","message":"ok"}"#, "");
+    assert_eq!(parsed.diagnostics.len(), 1);
+    assert_eq!(parsed.diagnostics[0].severity, "info");
+    assert_eq!(parsed.diagnostics[0].message, "ok");
+    assert_eq!(parsed.error_count(), 0);
+    assert_eq!(parsed.sorry_count, 0);
+    assert!(parsed.malformed_lines.is_empty());
+    let (_, result) = lean_result_from_transcript(
+        r#"{"severity":"info","message":"ok"}"#,
+        "",
+        ExecutionStatus::Success,
+    );
+    assert!(result.is_trusted_success());
+
+    let nested =
+        r#"{"nested":{"severity":"info","message":"x"},"severity":"warning","message":"ok"}"#;
+    let parsed = parse_lean_output(nested, "");
+    assert_eq!(parsed.diagnostics.len(), 1);
+    assert_eq!(parsed.diagnostics[0].severity, "warning");
+    assert_eq!(parsed.diagnostics[0].message, "ok");
+    assert_eq!(parsed.error_count(), 0);
+    assert_eq!(parsed.sorry_count, 0);
+    assert!(parsed.malformed_lines.is_empty());
+    let (_, result) = lean_result_from_transcript(nested, "", ExecutionStatus::Success);
+    assert!(result.is_trusted_success());
+
+    let spaced = r#"{ "severity" : "info" , "message" : "ok A" }"#;
+    let parsed = parse_lean_output(spaced, "");
+    assert_eq!(parsed.diagnostics.len(), 1);
+    assert_eq!(parsed.diagnostics[0].severity, "info");
+    assert_eq!(parsed.diagnostics[0].message, "ok A");
+    assert_eq!(parsed.error_count(), 0);
+    assert_eq!(parsed.sorry_count, 0);
+    assert!(parsed.malformed_lines.is_empty());
+    let (_, result) = lean_result_from_transcript(spaced, "", ExecutionStatus::Success);
+    assert!(result.is_trusted_success());
+
+    let error_record = r#"{"nested":{"severity":"info"},"severity":"error","message":"failed"}"#;
+    let (parsed, result) = lean_result_from_transcript(error_record, "", ExecutionStatus::Success);
+    assert_eq!(parsed.error_count(), 1);
+    assert!(parsed.malformed_lines.is_empty());
+    assert!(
+        parsed
+            .diagnostics
+            .iter()
+            .any(|diagnostic| { diagnostic.severity == "error" && diagnostic.message == "failed" })
+    );
+    assert!(!result.is_trusted_success());
+
+    let sorry_stderr = r#"{"nested":{"message":"ok"},"severity":"warning","message":"uses sorry"}"#;
+    let (parsed, result) = lean_result_from_transcript("", sorry_stderr, ExecutionStatus::Success);
+    assert_eq!(parsed.sorry_count, 1);
+    assert_eq!(parsed.error_count(), 0);
+    assert!(parsed.malformed_lines.is_empty());
+    assert!(!result.is_trusted_success());
+
+    let unclosed = r#"{"severity":"warning","message":"ok""#;
+    let (parsed, result) = lean_result_from_transcript(unclosed, "", ExecutionStatus::Success);
+    assert_eq!(parsed.malformed_count(), 1);
+    assert_eq!(parsed.malformed_lines.len(), 1);
+    assert_eq!(parsed.error_count(), 1);
+    assert!(!result.is_trusted_success());
+
+    let trailing = r#"{"severity":"warning","message":"ok"} : error: sorry"#;
+    let (parsed, result) = lean_result_from_transcript(trailing, "", ExecutionStatus::Success);
+    assert_eq!(parsed.malformed_count(), 1);
+    assert_eq!(parsed.malformed_lines.len(), 1);
+    assert!(parsed.error_count() > 0);
+    assert!(!result.is_trusted_success());
+}
+
+#[test]
+fn a_reason_block_holds_exactly_one_allowed_value() {
+    for symbol in karpal_verify::runner::SMT_REASON_UNKNOWN_VALUES {
+        let bare = format!("unsat\n(:reason-unknown {symbol})");
+        let parsed = parse_smt_output(&bare, "");
+        assert_eq!(parsed.reason_unknown.as_deref(), Some(symbol));
+        assert!(parsed.non_response_lines.is_empty());
+        assert!(
+            stored_smt_result(&bare, ExecutionStatus::Unsat, Some(parsed)).is_trusted_success()
+        );
+
+        let quoted = format!("unsat\n(:reason-unknown \"{symbol}\")");
+        let parsed = parse_smt_output(&quoted, "");
+        assert_eq!(parsed.reason_unknown.as_deref(), Some(symbol));
+        assert!(parsed.non_response_lines.is_empty());
+        assert!(
+            stored_smt_result(&quoted, ExecutionStatus::Unsat, Some(parsed)).is_trusted_success()
+        );
+    }
+
+    let invalid = [
+        "sat\n(:reason-unknown\nsat\n(error \"oops\")\n)",
+        "unsat\n(:reason-unknown\n(error \"oops\")\n)",
+        "unknown\n(:reason-unknown incomplete extra)",
+        "unknown\n(:reason-unknown \"memout\n\")",
+        "unknown\n(:reason-unknown (incomplete (theory x)))",
+        "unknown\n(:reason-unknown whatever)",
+    ];
+    for transcript in invalid {
+        let parsed = parse_smt_output(transcript, "");
+        assert!(
+            parsed.reason_unknown.is_none(),
+            "invalid reason block stored a value: {transcript:?}"
+        );
+        assert!(
+            parsed
+                .non_response_lines
+                .iter()
+                .any(|line| line.contains("(:reason-unknown")),
+            "invalid reason block was not recorded for {transcript:?}: {:?}",
+            parsed.non_response_lines
+        );
+        let result = stored_smt_result(transcript, ExecutionStatus::Failure, Some(parsed));
+        assert!(!result.is_trusted_success());
+    }
+
+    let trusted_control = stored_smt_result(
+        "unsat",
+        ExecutionStatus::Unsat,
+        Some(parse_smt_output("unsat", "")),
+    );
+    assert!(trusted_control.is_trusted_success());
+
+    let spaced_error = parse_smt_output("( error \"x\")", "");
+    assert!(
+        !stored_smt_result(
+            "( error \"x\")",
+            ExecutionStatus::Failure,
+            Some(spaced_error)
+        )
+        .is_trusted_success()
+    );
+
+    let unsolicited_model = parse_smt_output("unsat\n(model (x Int))", "");
+    assert!(!unsolicited_model.non_response_lines.is_empty());
+    assert!(
+        !stored_smt_result(
+            "unsat\n(model (x Int))",
+            ExecutionStatus::Failure,
+            Some(unsolicited_model)
+        )
+        .is_trusted_success()
+    );
+}
+
+#[test]
+fn a_stored_status_that_contradicts_the_transcript_is_untrusted() {
+    let smt = ExecutionResult {
+        plan: sample_plan(CommandKind::Smt),
+        status: ExecutionStatus::Unsat,
+        stdout: "sat".into(),
+        stderr: String::new(),
+        exit_code: Some(0),
+        backend_version: None,
+        smt_output: Some(parse_smt_output("sat", "")),
+        lean_output: None,
+        artifact_digest_at_execution: None,
+        output_truncated: false,
+    };
+    assert!(!smt.is_trusted_success());
+
+    let lean = lean_result_with_cache(
+        "sat",
+        "",
+        ExecutionStatus::Unsat,
+        parse_lean_output("sat", ""),
+    );
+    assert!(!lean.is_trusted_success());
+
+    let kani = ExecutionResult {
+        plan: sample_plan(CommandKind::Kani),
+        status: ExecutionStatus::Unsat,
+        stdout: "sat".into(),
+        stderr: String::new(),
+        exit_code: Some(0),
+        backend_version: None,
+        smt_output: None,
+        lean_output: None,
+        artifact_digest_at_execution: None,
+        output_truncated: false,
+    };
+    assert!(!kani.is_trusted_success());
+}
+
+#[test]
+fn a_kani_nonzero_exit_is_untrusted() {
+    for exit_code in [Some(1), None] {
+        let result = ExecutionResult {
+            plan: sample_plan(CommandKind::Kani),
+            status: ExecutionStatus::Success,
+            stdout: "VERIFICATION:- SUCCESSFUL\n".into(),
+            stderr: String::new(),
+            exit_code,
+            backend_version: None,
+            smt_output: None,
+            lean_output: None,
+            artifact_digest_at_execution: None,
+            output_truncated: false,
+        };
+        assert!(
+            !result.is_trusted_success(),
+            "Kani must refuse exit code {exit_code:?}"
+        );
+    }
+    let control = ExecutionResult {
+        plan: sample_plan(CommandKind::Kani),
+        status: ExecutionStatus::Success,
+        stdout: "VERIFICATION:- SUCCESSFUL\n".into(),
+        stderr: String::new(),
+        exit_code: Some(0),
+        backend_version: None,
+        smt_output: None,
+        lean_output: None,
+        artifact_digest_at_execution: None,
+        output_truncated: false,
+    };
+    assert!(control.is_trusted_success());
+}
+
+#[test]
+fn diagnostics_are_regenerated_from_the_transcript() {
+    struct CachedLeanRunner {
+        stdout: String,
+        stderr: String,
+        cache: LeanOutput,
+    }
+    impl VerifierRunner for CachedLeanRunner {
+        fn run(&self, plan: &InvocationPlan) -> ExecutionResult {
+            let digest = plan
+                .binding
+                .as_ref()
+                .and_then(|binding| binding.input_digests().first().cloned());
+            match plan.kind {
+                CommandKind::Smt => ExecutionResult {
+                    plan: plan.clone(),
+                    status: ExecutionStatus::Unsat,
+                    stdout: "unsat".into(),
+                    stderr: String::new(),
+                    exit_code: Some(0),
+                    backend_version: None,
+                    smt_output: Some(parse_smt_output("unsat", "")),
+                    lean_output: None,
+                    artifact_digest_at_execution: digest,
+                    output_truncated: false,
+                },
+                CommandKind::Kani => ExecutionResult {
+                    plan: plan.clone(),
+                    status: ExecutionStatus::Success,
+                    stdout: "VERIFICATION:- SUCCESSFUL\n".into(),
+                    stderr: String::new(),
+                    exit_code: Some(0),
+                    backend_version: None,
+                    smt_output: None,
+                    lean_output: None,
+                    artifact_digest_at_execution: digest,
+                    output_truncated: false,
+                },
+                CommandKind::Lean => ExecutionResult {
+                    plan: plan.clone(),
+                    status: ExecutionStatus::Success,
+                    stdout: self.stdout.clone(),
+                    stderr: self.stderr.clone(),
+                    exit_code: Some(0),
+                    backend_version: None,
+                    smt_output: None,
+                    lean_output: Some(self.cache.clone()),
+                    artifact_digest_at_execution: digest,
+                    output_truncated: false,
+                },
+            }
+        }
+    }
+
+    let obligation = test_obligation();
+    let bundle = ObligationBundle::new("report", Origin::new("crate", "item")).with(obligation);
+    let layout = ArtifactLayout::new(std::env::temp_dir().join(format!(
+        "karpal-verify-u17-diagnostics-{}",
+        std::process::id()
+    )));
+    let artifacts = dry_run_bundle_artifacts(
+        &bundle,
+        &layout,
+        "Mod",
+        &SmtConfig::default(),
+        &LeanConfig::default(),
+    )
+    .expect("dry run artifacts should build");
+
+    let stale_cache = CachedLeanRunner {
+        stdout: String::new(),
+        stderr: String::new(),
+        cache: parse_lean_output("KarpalVerify.lean:1:1: error: theorem alpha failed", ""),
+    };
+    let report = execute_report(&bundle, &artifacts, &stale_cache);
+    let module = report.lean_module.as_ref().expect("Lean module report");
+    assert!(module.diagnostics.is_empty());
+    assert!(module.theorem_failures.is_empty());
+    assert!(
+        !module
+            .result
+            .as_ref()
+            .expect("module result")
+            .is_trusted_success()
+    );
+    assert!(!report.is_success());
+
+    let stale_clean_cache = CachedLeanRunner {
+        stdout: r#"{"severity":"error","message":"theorem alpha failed"}"#.into(),
+        stderr: String::new(),
+        cache: parse_lean_output("", ""),
+    };
+    let report = execute_report(&bundle, &artifacts, &stale_clean_cache);
+    let module = report.lean_module.as_ref().expect("Lean module report");
+    assert_eq!(module.diagnostics, vec!["theorem alpha failed".to_string()]);
+    assert!(
+        !module
+            .result
+            .as_ref()
+            .expect("module result")
+            .is_trusted_success()
+    );
+    assert!(!report.is_success());
+}
+
+#[cfg(unix)]
+fn bound_plans_for(obligation: &Obligation) -> (InvocationPlan, InvocationPlan, InvocationPlan) {
+    let _data = sh::acquire();
+    let tool = sh::sh_tool("exit 0\n");
+    let bundle =
+        ObligationBundle::new("bound", Origin::new("crate", "item")).with(obligation.clone());
+    let layout = ArtifactLayout::new(tool.with_extension("bound"));
+    let batch = write_bundle_artifacts(
+        &bundle,
+        &layout,
+        "Bound",
+        &SmtConfig::default(),
+        &LeanConfig::new(tool.to_str().expect("fixture path is UTF-8")),
+    )
+    .expect("bound artifacts should be written");
+    let smt = batch
+        .plans
+        .iter()
+        .find(|plan| plan.kind == CommandKind::Smt)
+        .expect("SMT plan should exist")
+        .clone();
+    let kani = batch
+        .plans
+        .iter()
+        .find(|plan| plan.kind == CommandKind::Kani)
+        .expect("Kani plan should exist")
+        .clone();
+    let lean = batch
+        .plans
+        .iter()
+        .find(|plan| plan.kind == CommandKind::Lean)
+        .expect("Lean plan should exist")
+        .clone();
+    sh::cleanup();
+    (smt, kani, lean)
+}
+
+#[cfg(unix)]
+fn truncated_result(
+    kind: CommandKind,
+    plan: InvocationPlan,
+    status: ExecutionStatus,
+    stdout: String,
+    output_truncated: bool,
+) -> ExecutionResult {
+    let stderr = String::new();
+    let digest = plan
+        .binding
+        .as_ref()
+        .and_then(|binding| binding.input_digests().first().cloned());
+    ExecutionResult {
+        plan,
+        status,
+        smt_output: (kind == CommandKind::Smt).then(|| parse_smt_output(&stdout, &stderr)),
+        lean_output: (kind == CommandKind::Lean).then(|| parse_lean_output(&stdout, &stderr)),
+        stdout,
+        stderr,
+        exit_code: Some(0),
+        backend_version: None,
+        artifact_digest_at_execution: digest,
+        output_truncated,
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_truncated_transcript_is_never_trusted() {
+    let obligation = test_obligation();
+    let (smt_plan, kani_plan, lean_plan) = bound_plans_for(&obligation);
+    let cap = OUTPUT_CAP;
+
+    let mut smt_late = vec![b' '; cap - 6];
+    smt_late.extend_from_slice(b"unsat\n");
+    smt_late.extend_from_slice(b"sat\n");
+    let retained = String::from_utf8_lossy(&smt_late[..cap]).into_owned();
+    assert_eq!(retained.len(), cap);
+    let result = truncated_result(
+        CommandKind::Smt,
+        smt_plan.clone(),
+        ExecutionStatus::Unsat,
+        retained,
+        true,
+    );
+    assert!(result.output_truncated);
+    assert!(!result.is_trusted_success());
+    assert!(matches!(result.certificate_for(0, &obligation), Ok(None)));
+
+    let mut smt_mid = vec![b' '; cap - 5];
+    smt_mid.extend_from_slice(b"unsat");
+    smt_mid.extend_from_slice(b"xyz\n");
+    let retained = String::from_utf8_lossy(&smt_mid[..cap]).into_owned();
+    assert_eq!(retained.len(), cap);
+    let result = truncated_result(
+        CommandKind::Smt,
+        smt_plan.clone(),
+        ExecutionStatus::Unsat,
+        retained,
+        true,
+    );
+    assert!(result.output_truncated);
+    assert!(!result.is_trusted_success());
+    assert!(matches!(result.certificate_for(0, &obligation), Ok(None)));
+
+    let mut lean_late = vec![b' '; cap];
+    lean_late.extend_from_slice(b"warning: uses sorry\n");
+    let retained = String::from_utf8_lossy(&lean_late[..cap]).into_owned();
+    assert_eq!(retained.len(), cap);
+    let result = truncated_result(
+        CommandKind::Lean,
+        lean_plan.clone(),
+        ExecutionStatus::Success,
+        retained,
+        true,
+    );
+    assert!(result.output_truncated);
+    assert!(!result.is_trusted_success());
+    assert!(matches!(result.certificate_for(0, &obligation), Ok(None)));
+
+    let mut kani_late = vec![b' '; cap - 25];
+    kani_late.extend_from_slice(b"VERIFICATION:- SUCCESSFUL");
+    kani_late.extend_from_slice(b"\nVERIFICATION:- FAILED\n");
+    let retained = String::from_utf8_lossy(&kani_late[..cap]).into_owned();
+    assert_eq!(retained.len(), cap);
+    let result = truncated_result(
+        CommandKind::Kani,
+        kani_plan.clone(),
+        ExecutionStatus::Success,
+        retained,
+        true,
+    );
+    assert!(result.output_truncated);
+    assert!(!result.is_trusted_success());
+    assert!(matches!(result.certificate_for(0, &obligation), Ok(None)));
+
+    let mut split = vec![b' '; cap - 1];
+    split.extend_from_slice("α".as_bytes());
+    let retained = String::from_utf8_lossy(&split[..cap]).into_owned();
+    assert_eq!(retained.len(), OUTPUT_CAP + 2);
+    let result = truncated_result(
+        CommandKind::Smt,
+        smt_plan,
+        ExecutionStatus::Failure,
+        retained,
+        true,
+    );
+    assert!(result.output_truncated);
+    assert!(!result.is_trusted_success());
+    assert!(matches!(result.certificate_for(0, &obligation), Ok(None)));
+    sh::cleanup();
 }
