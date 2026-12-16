@@ -139,8 +139,8 @@ fn trusted_lean_result(plan: &InvocationPlan) -> ExecutionResult {
 
 #[test]
 fn distinct_oversized_obligations_have_distinct_canonical_bytes() {
-    let true_over = wide(true, 65_537);
-    let false_over = wide(false, 65_537);
+    let true_over = wide(true, 65_536);
+    let false_over = wide(false, 65_536);
     let true_canonical = true_over.canonical();
     let false_canonical = false_over.canonical();
     assert_ne!(true_canonical, false_canonical);
@@ -162,7 +162,7 @@ fn an_invalid_obligation_has_no_digest() {
         undeclared.digest(),
         Err(ObligationError::UndeclaredVariable { .. })
     ));
-    let over_budget = wide(true, 65_537);
+    let over_budget = wide(true, 65_536);
     assert_eq!(
         over_budget.digest().map(|_| ()),
         Err(ObligationError::TermBudgetExceeded { nodes: 65_537 })

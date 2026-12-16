@@ -25,6 +25,8 @@ use karpal_proof::{
     IsCommutative, IsIdempotent, Property,
 };
 
+use core::hash::Hash;
+
 use crate::signature::{AlgebraicSignature, SignatureError};
 
 /// The law stated by [`Obligation::left_identity`]: `e ∘ a = a`.
@@ -138,7 +140,6 @@ pub enum ArithOp {
 }
 
 /// Backend-agnostic term language for proof obligations.
-#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Term {
     Var(String),
     Bool(bool),
@@ -158,6 +159,357 @@ pub enum Term {
     Or(Vec<Term>),
     Not(Box<Term>),
     Implies(Box<Term>, Box<Term>),
+}
+
+fn arith_op_tag(op: ArithOp) -> u8 {
+    match op {
+        ArithOp::Add => 0,
+        ArithOp::Sub => 1,
+        ArithOp::Mul => 2,
+        ArithOp::Neg => 3,
+    }
+}
+
+/// Push a term's children in reverse order so a LIFO worklist visits them
+/// left to right.
+fn push_term_children_rev<'a>(term: &'a Term, stack: &mut Vec<&'a Term>) {
+    match term {
+        Term::Var(_) | Term::Bool(_) | Term::Int(_) => {}
+        Term::App { args, .. } | Term::Arith { args, .. } => {
+            stack.extend(args.iter().rev());
+        }
+        Term::Eq(left, right) | Term::Implies(left, right) => {
+            stack.push(right);
+            stack.push(left);
+        }
+        Term::And(terms) | Term::Or(terms) => stack.extend(terms.iter().rev()),
+        Term::Not(inner) => stack.push(inner),
+    }
+}
+
+impl Clone for Term {
+    fn clone(&self) -> Self {
+        enum CloneStep<'a> {
+            Visit(&'a Term),
+            Build(&'a Term),
+        }
+
+        let mut steps = vec![CloneStep::Visit(self)];
+        let mut results: Vec<Term> = Vec::new();
+        while let Some(step) = steps.pop() {
+            match step {
+                CloneStep::Visit(term) => match term {
+                    Term::Var(name) => results.push(Term::Var(name.clone())),
+                    Term::Bool(value) => results.push(Term::Bool(*value)),
+                    Term::Int(value) => results.push(Term::Int(*value)),
+                    Term::App { .. }
+                    | Term::Arith { .. }
+                    | Term::Eq(_, _)
+                    | Term::And(_)
+                    | Term::Or(_)
+                    | Term::Not(_)
+                    | Term::Implies(_, _) => {
+                        steps.push(CloneStep::Build(term));
+                        let mut children = Vec::new();
+                        push_term_children_rev(term, &mut children);
+                        for child in children {
+                            steps.push(CloneStep::Visit(child));
+                        }
+                    }
+                },
+                CloneStep::Build(term) => match term {
+                    Term::App { function, args } => {
+                        let start = results.len() - args.len();
+                        let args = results.split_off(start);
+                        results.push(Term::App {
+                            function: function.clone(),
+                            args,
+                        });
+                    }
+                    Term::Arith { op, args } => {
+                        let start = results.len() - args.len();
+                        let args = results.split_off(start);
+                        results.push(Term::Arith { op: *op, args });
+                    }
+                    Term::Eq(_, _) => {
+                        let right = results.pop().expect("clone builds a right child");
+                        let left = results.pop().expect("clone builds a left child");
+                        results.push(Term::Eq(Box::new(left), Box::new(right)));
+                    }
+                    Term::And(terms) => {
+                        let start = results.len() - terms.len();
+                        let terms = results.split_off(start);
+                        results.push(Term::And(terms));
+                    }
+                    Term::Or(terms) => {
+                        let start = results.len() - terms.len();
+                        let terms = results.split_off(start);
+                        results.push(Term::Or(terms));
+                    }
+                    Term::Not(_) => {
+                        let inner = results.pop().expect("clone builds a child");
+                        results.push(Term::Not(Box::new(inner)));
+                    }
+                    Term::Implies(_, _) => {
+                        let right = results.pop().expect("clone builds a right child");
+                        let left = results.pop().expect("clone builds a left child");
+                        results.push(Term::Implies(Box::new(left), Box::new(right)));
+                    }
+                    Term::Var(_) | Term::Bool(_) | Term::Int(_) => {
+                        unreachable!("leaves are not built from children")
+                    }
+                },
+            }
+        }
+        results.pop().expect("clone produces one term")
+    }
+}
+
+fn take_term_children(node: &mut Term, stack: &mut Vec<Term>) {
+    match node {
+        Term::App { args, .. } | Term::Arith { args, .. } => stack.append(args),
+        Term::And(terms) | Term::Or(terms) => stack.append(terms),
+        Term::Eq(left, right) | Term::Implies(left, right) => {
+            let left = core::mem::replace(&mut **left, Term::Bool(false));
+            let right = core::mem::replace(&mut **right, Term::Bool(false));
+            stack.push(left);
+            stack.push(right);
+        }
+        Term::Not(inner) => {
+            let inner = core::mem::replace(&mut **inner, Term::Bool(false));
+            stack.push(inner);
+        }
+        Term::Var(_) | Term::Bool(_) | Term::Int(_) => {}
+    }
+}
+
+impl Drop for Term {
+    fn drop(&mut self) {
+        let mut stack = Vec::new();
+        take_term_children(self, &mut stack);
+        while let Some(mut term) = stack.pop() {
+            take_term_children(&mut term, &mut stack);
+        }
+    }
+}
+
+enum DebugAction<'a> {
+    Term(&'a Term),
+    Text(&'static str),
+}
+
+impl core::fmt::Debug for Term {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        let mut stack = vec![DebugAction::Term(self)];
+        while let Some(action) = stack.pop() {
+            match action {
+                DebugAction::Text(text) => f.write_str(text)?,
+                DebugAction::Term(term) => match term {
+                    Term::Var(name) => write!(f, "Var({name:?})")?,
+                    Term::Bool(value) => write!(f, "Bool({value:?})")?,
+                    Term::Int(value) => write!(f, "Int({value:?})")?,
+                    Term::App { function, args } => {
+                        write!(f, "App {{ function: {function:?}, args: [")?;
+                        stack.push(DebugAction::Text("] }"));
+                        for (index, arg) in args.iter().enumerate().rev() {
+                            stack.push(DebugAction::Term(arg));
+                            if index > 0 {
+                                stack.push(DebugAction::Text(", "));
+                            }
+                        }
+                    }
+                    Term::Arith { op, args } => {
+                        write!(f, "Arith {{ op: {op:?}, args: [")?;
+                        stack.push(DebugAction::Text("] }"));
+                        for (index, arg) in args.iter().enumerate().rev() {
+                            stack.push(DebugAction::Term(arg));
+                            if index > 0 {
+                                stack.push(DebugAction::Text(", "));
+                            }
+                        }
+                    }
+                    Term::Eq(left, right) => {
+                        f.write_str("Eq(")?;
+                        stack.push(DebugAction::Text(")"));
+                        stack.push(DebugAction::Term(right));
+                        stack.push(DebugAction::Text(", "));
+                        stack.push(DebugAction::Term(left));
+                    }
+                    Term::And(terms) => {
+                        f.write_str("And([")?;
+                        stack.push(DebugAction::Text("])"));
+                        for (index, item) in terms.iter().enumerate().rev() {
+                            stack.push(DebugAction::Term(item));
+                            if index > 0 {
+                                stack.push(DebugAction::Text(", "));
+                            }
+                        }
+                    }
+                    Term::Or(terms) => {
+                        f.write_str("Or([")?;
+                        stack.push(DebugAction::Text("])"));
+                        for (index, item) in terms.iter().enumerate().rev() {
+                            stack.push(DebugAction::Term(item));
+                            if index > 0 {
+                                stack.push(DebugAction::Text(", "));
+                            }
+                        }
+                    }
+                    Term::Not(inner) => {
+                        f.write_str("Not(")?;
+                        stack.push(DebugAction::Text(")"));
+                        stack.push(DebugAction::Term(inner));
+                    }
+                    Term::Implies(left, right) => {
+                        f.write_str("Implies(")?;
+                        stack.push(DebugAction::Text(")"));
+                        stack.push(DebugAction::Term(right));
+                        stack.push(DebugAction::Text(", "));
+                        stack.push(DebugAction::Term(left));
+                    }
+                },
+            }
+        }
+        Ok(())
+    }
+}
+
+impl PartialEq for Term {
+    fn eq(&self, other: &Self) -> bool {
+        let mut stack = vec![(self, other)];
+        while let Some((left, right)) = stack.pop() {
+            match (left, right) {
+                (Term::Var(a), Term::Var(b)) => {
+                    if a != b {
+                        return false;
+                    }
+                }
+                (Term::Bool(a), Term::Bool(b)) => {
+                    if a != b {
+                        return false;
+                    }
+                }
+                (Term::Int(a), Term::Int(b)) => {
+                    if a != b {
+                        return false;
+                    }
+                }
+                (
+                    Term::App {
+                        function: f1,
+                        args: a1,
+                    },
+                    Term::App {
+                        function: f2,
+                        args: a2,
+                    },
+                ) => {
+                    if f1 != f2 || a1.len() != a2.len() {
+                        return false;
+                    }
+                    for (a, b) in a1.iter().zip(a2) {
+                        stack.push((a, b));
+                    }
+                }
+                (Term::Arith { op: o1, args: a1 }, Term::Arith { op: o2, args: a2 }) => {
+                    if o1 != o2 || a1.len() != a2.len() {
+                        return false;
+                    }
+                    for (a, b) in a1.iter().zip(a2) {
+                        stack.push((a, b));
+                    }
+                }
+                (Term::Eq(a1, b1), Term::Eq(a2, b2))
+                | (Term::Implies(a1, b1), Term::Implies(a2, b2)) => {
+                    stack.push((b1, b2));
+                    stack.push((a1, a2));
+                }
+                (Term::And(a), Term::And(b)) | (Term::Or(a), Term::Or(b)) => {
+                    if a.len() != b.len() {
+                        return false;
+                    }
+                    for (x, y) in a.iter().zip(b) {
+                        stack.push((x, y));
+                    }
+                }
+                (Term::Not(a), Term::Not(b)) => stack.push((a, b)),
+                _ => return false,
+            }
+        }
+        true
+    }
+}
+
+impl Eq for Term {}
+
+impl Hash for Term {
+    fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
+        // Pre-order, depth-first, left-to-right: a node feeds its variant tag
+        // and fields into the hasher before its children, and children are
+        // pushed in reverse so they pop left-to-right. This order is
+        // deterministic and consistent with `PartialEq`.
+        let mut stack = vec![self];
+        while let Some(term) = stack.pop() {
+            match term {
+                Term::Var(name) => {
+                    0u8.hash(state);
+                    name.hash(state);
+                }
+                Term::Bool(value) => {
+                    1u8.hash(state);
+                    value.hash(state);
+                }
+                Term::Int(value) => {
+                    2u8.hash(state);
+                    value.hash(state);
+                }
+                Term::App { function, args } => {
+                    3u8.hash(state);
+                    function.hash(state);
+                    args.len().hash(state);
+                    for arg in args.iter().rev() {
+                        stack.push(arg);
+                    }
+                }
+                Term::Arith { op, args } => {
+                    4u8.hash(state);
+                    arith_op_tag(*op).hash(state);
+                    args.len().hash(state);
+                    for arg in args.iter().rev() {
+                        stack.push(arg);
+                    }
+                }
+                Term::Eq(left, right) => {
+                    5u8.hash(state);
+                    stack.push(right);
+                    stack.push(left);
+                }
+                Term::And(terms) => {
+                    6u8.hash(state);
+                    terms.len().hash(state);
+                    for item in terms.iter().rev() {
+                        stack.push(item);
+                    }
+                }
+                Term::Or(terms) => {
+                    7u8.hash(state);
+                    terms.len().hash(state);
+                    for item in terms.iter().rev() {
+                        stack.push(item);
+                    }
+                }
+                Term::Not(inner) => {
+                    8u8.hash(state);
+                    stack.push(inner);
+                }
+                Term::Implies(left, right) => {
+                    9u8.hash(state);
+                    stack.push(right);
+                    stack.push(left);
+                }
+            }
+        }
+    }
 }
 
 impl Term {
@@ -610,6 +962,11 @@ impl Obligation {
 
     /// Validate names, uniqueness, scoping, definition cycles, symbol arities,
     /// term sorts, and the total term-node budget.
+    ///
+    /// Every term node counts toward [`TERM_NODE_BUDGET`]: leaves,
+    /// applications, arithmetic, connectives (empty ones included, the root
+    /// connective included), and quantifier-free structural nodes across
+    /// declared symbol bodies, assumptions, and the conclusion.
     pub fn validate(&self) -> Result<(), ObligationError> {
         if self.name.is_empty() {
             return Err(ObligationError::EmptyName);
@@ -744,6 +1101,10 @@ impl Obligation {
 
     /// Validate the obligation and return the SHA-256 digest of its canonical
     /// encoding. An invalid obligation has no digest.
+    ///
+    /// Validation applies the term-node budget: every term node counts,
+    /// whether leaf, application, arithmetic, or connective (empty connectives
+    /// and the root connective included).
     pub fn digest(&self) -> Result<String, ObligationError> {
         self.validate()?;
         Ok(crate::hash::sha256_hex(self.canonical().as_bytes()))
@@ -756,7 +1117,9 @@ impl Obligation {
     /// order), then assumptions (in order), then the conclusion. An empty
     /// parameter list is rendered `()`. The encoding is total: every obligation
     /// is encoded in full — the term-node budget is a validation rule, not an
-    /// encoding rule.
+    /// encoding rule. Validation checks the budget, where every term node
+    /// counts (leaves, applications, arithmetic, connectives including empty
+    /// ones and the root connective).
     pub fn canonical(&self) -> String {
         let mut out = String::new();
         out.push_str("karpal-obligation 2\n");
@@ -1542,6 +1905,10 @@ impl Obligation {
     }
 }
 
+/// Maximum number of term nodes in one obligation across declared symbol
+/// bodies, assumptions, and the conclusion. Every term node counts: leaves,
+/// applications, arithmetic, and connectives including empty `And`/`Or` and
+/// the root connective.
 const TERM_NODE_BUDGET: usize = 65_536;
 
 fn write_name(out: &mut String, name: &str) {
@@ -1560,31 +1927,29 @@ fn ensure_nonempty_sort(sort: &Sort) -> Result<(), ObligationError> {
 }
 
 fn count_term_nodes(term: &Term) -> usize {
+    // Every term node counts, including connectives (empty or not) and the
+    // root connective.
     let mut stack = vec![term];
     let mut count = 0usize;
     while let Some(current) = stack.pop() {
+        count += 1;
         match current {
-            Term::Var(_) | Term::Bool(_) | Term::Int(_) => count += 1,
-            Term::App { args, .. } => {
-                count += 1;
-                stack.extend(args.iter());
-            }
-            Term::Arith { args, .. } => {
-                count += 1;
-                stack.extend(args.iter());
+            Term::Var(_) | Term::Bool(_) | Term::Int(_) => {}
+            Term::App { args, .. } | Term::Arith { args, .. } => {
+                for arg in args.iter().rev() {
+                    stack.push(arg);
+                }
             }
             Term::Eq(left, right) | Term::Implies(left, right) => {
-                count += 1;
                 stack.push(right);
                 stack.push(left);
             }
             Term::And(terms) | Term::Or(terms) => {
-                stack.extend(terms.iter());
+                for item in terms.iter().rev() {
+                    stack.push(item);
+                }
             }
-            Term::Not(inner) => {
-                count += 1;
-                stack.push(inner);
-            }
+            Term::Not(inner) => stack.push(inner),
         }
     }
     count
