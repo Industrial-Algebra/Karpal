@@ -6,7 +6,7 @@ use alloc::{format, string::String};
 #[cfg(feature = "std")]
 use std::{format, string::String};
 
-use crate::{Certificate, Obligation, ProofTestCertificate};
+use crate::{Certificate, Obligation, ObligationError, ProofTestCertificate};
 
 /// Runtime/test evidence emitted by `karpal-proof` or `karpal-proof-derive` checks.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -90,9 +90,35 @@ impl ProofBridge {
     /// let evidence = ProofEvidence::passed_tests("t::a", 8);
     /// let _ = ProofBridge::certificate::<LeanCertificate>(&obligation, evidence);
     /// ```
-    pub fn certificate(obligation: &Obligation, evidence: ProofEvidence) -> Certificate {
-        Certificate::from_obligation::<ProofTestCertificate>(obligation, evidence.witness_ref())
-            .with_notes(evidence.certificate_notes())
+    ///
+    /// Validation is required before issuance, and `?` propagates a failure:
+    ///
+    /// ```
+    /// use karpal_verify::{Certificate, Obligation, ObligationError, Origin, ProofBridge, ProofEvidence, Sort};
+    ///
+    /// fn certify(obligation: &Obligation) -> Result<Certificate, ObligationError> {
+    ///     let evidence = ProofEvidence::passed_tests("t::a", 8);
+    ///     let certificate = ProofBridge::certificate(obligation, evidence)?;
+    ///     Ok(certificate)
+    /// }
+    ///
+    /// let obligation = Obligation::associativity(
+    ///     "sum_assoc",
+    ///     Origin::new("karpal-core", "Sum<i32>"),
+    ///     Sort::Int,
+    ///     "combine",
+    /// );
+    /// assert!(certify(&obligation).is_ok());
+    /// ```
+    pub fn certificate(
+        obligation: &Obligation,
+        evidence: ProofEvidence,
+    ) -> Result<Certificate, ObligationError> {
+        Ok(Certificate::from_obligation::<ProofTestCertificate>(
+            obligation,
+            evidence.witness_ref(),
+        )?
+        .with_notes(evidence.certificate_notes()))
     }
 }
 
@@ -111,7 +137,8 @@ mod tests {
         );
         let evidence = ProofEvidence::passed_tests("verify_semigroup_sum::associativity", 256);
 
-        let cert = ProofBridge::certificate(&obligation, evidence);
+        let cert = ProofBridge::certificate(&obligation, evidence)
+            .unwrap_or_else(|error| panic!("valid obligation: {error}"));
 
         assert_eq!(cert.backend, "karpal-proof");
         assert!(

@@ -266,10 +266,13 @@ pub fn coherence_certificates() -> alloc::vec::Vec<karpal_verify::Certificate> {
 
     alloc::vec![
         Certificate::from_obligation::<CoherenceCertificate>(&pentagon, evidence.witness_ref())
+            .unwrap_or_else(|error| panic!("coherence obligation must be valid: {error}"))
             .with_notes(evidence.certificate_notes()),
         Certificate::from_obligation::<CoherenceCertificate>(&triangle, evidence.witness_ref())
+            .unwrap_or_else(|error| panic!("coherence obligation must be valid: {error}"))
             .with_notes(evidence.certificate_notes()),
         Certificate::from_obligation::<CoherenceCertificate>(&hexagon, evidence.witness_ref())
+            .unwrap_or_else(|error| panic!("coherence obligation must be valid: {error}"))
             .with_notes(evidence.certificate_notes()),
     ]
 }

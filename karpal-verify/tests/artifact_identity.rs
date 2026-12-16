@@ -23,13 +23,13 @@ fn bundle_with_same_named_obligations() -> ObligationBundle {
     let origin = Origin::new("karpal-verify", "same named obligations");
     ObligationBundle::new("dupes", origin.clone())
         .with(Obligation::for_property::<SameProperty>(
-            "same",
+            "same_one",
             origin.clone(),
             VerificationTier::External,
             Term::bool(false),
         ))
         .with(Obligation::for_property::<SameProperty>(
-            "same",
+            "same_two",
             origin,
             VerificationTier::External,
             Term::bool(true),
@@ -56,7 +56,7 @@ impl VerifierRunner for FailingBackendsStub {
                     reason_unknown: None,
                 }),
                 lean_output: None,
-                artifact_digest_at_execution: None,
+                artifact_digest_at_execution: plan.artifact_digest.clone(),
             },
             CommandKind::Lean | CommandKind::Kani => ExecutionResult {
                 plan: plan.clone(),
@@ -67,7 +67,7 @@ impl VerifierRunner for FailingBackendsStub {
                 backend_version: None,
                 smt_output: None,
                 lean_output: None,
-                artifact_digest_at_execution: None,
+                artifact_digest_at_execution: plan.artifact_digest.clone(),
             },
         }
     }
@@ -93,7 +93,7 @@ impl VerifierRunner for SuccessStub {
                     reason_unknown: None,
                 }),
                 lean_output: None,
-                artifact_digest_at_execution: None,
+                artifact_digest_at_execution: plan.artifact_digest.clone(),
             },
             CommandKind::Lean => ExecutionResult {
                 plan: plan.clone(),
@@ -108,7 +108,7 @@ impl VerifierRunner for SuccessStub {
                     theorem_hits: Vec::new(),
                     sorry_count: 0,
                 }),
-                artifact_digest_at_execution: None,
+                artifact_digest_at_execution: plan.artifact_digest.clone(),
             },
             CommandKind::Kani => ExecutionResult {
                 plan: plan.clone(),
@@ -119,7 +119,7 @@ impl VerifierRunner for SuccessStub {
                 backend_version: None,
                 smt_output: None,
                 lean_output: None,
-                artifact_digest_at_execution: None,
+                artifact_digest_at_execution: plan.artifact_digest.clone(),
             },
         }
     }
@@ -145,7 +145,7 @@ impl VerifierRunner for OneSatStub {
                     reason_unknown: None,
                 }),
                 lean_output: None,
-                artifact_digest_at_execution: None,
+                artifact_digest_at_execution: plan.artifact_digest.clone(),
             }
         } else {
             SuccessStub.run(plan)
@@ -179,8 +179,8 @@ fn same_named_obligations_get_distinct_artifacts_and_results() {
     assert_eq!(smt_records.len(), 2);
     assert_eq!(smt_records[0].id, Some(0));
     assert_eq!(smt_records[1].id, Some(1));
-    assert!(smt_records[0].path.ends_with("0000-same.smt2"));
-    assert!(smt_records[1].path.ends_with("0001-same.smt2"));
+    assert!(smt_records[0].path.ends_with("0000-same_one.smt2"));
+    assert!(smt_records[1].path.ends_with("0001-same_two.smt2"));
 
     let first = fs::read_to_string(&smt_records[0].path).expect("first script readable");
     let second = fs::read_to_string(&smt_records[1].path).expect("second script readable");
@@ -192,13 +192,13 @@ fn same_named_obligations_get_distinct_artifacts_and_results() {
         report.obligations[0]
             .artifact_path
             .as_deref()
-            .is_some_and(|path| path.ends_with("0000-same.smt2"))
+            .is_some_and(|path| path.ends_with("0000-same_one.smt2"))
     );
     assert!(
         report.obligations[1]
             .artifact_path
             .as_deref()
-            .is_some_and(|path| path.ends_with("0001-same.smt2"))
+            .is_some_and(|path| path.ends_with("0001-same_two.smt2"))
     );
     for (index, obligation) in report.obligations.iter().enumerate() {
         assert_eq!(obligation.obligation_id, index);

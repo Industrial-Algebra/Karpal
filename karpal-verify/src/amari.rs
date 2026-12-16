@@ -584,6 +584,7 @@ mod tests {
                         obligation_id: Some(2),
                         statement_digest: None,
                         artifact_digest: None,
+                        theorem_digests: Vec::new(),
                     },
                     status: ExecutionStatus::Unsat,
                     stdout: "unsat".into(),

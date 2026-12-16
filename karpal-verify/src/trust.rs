@@ -11,7 +11,7 @@ use alloc::{
 #[cfg(feature = "std")]
 use std::string::String;
 
-use crate::{Obligation, hash::sha256_hex};
+use crate::{Obligation, ObligationError, hash::sha256_hex};
 
 use karpal_proof::Proven;
 
@@ -69,12 +69,41 @@ pub struct Certificate {
     pub notes: Option<String>,
 }
 
-/// The certificate's `obligation_digest` is not the digest of `obligation`.
+/// A trust-boundary failure: an invalid obligation, a statement-digest
+/// mismatch, or an artifact digest mismatch.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TrustError {
-    pub expected: String,
-    pub found: Option<String>,
+pub enum TrustError {
+    Invalid(ObligationError),
+    Mismatch {
+        expected: String,
+        found: Option<String>,
+    },
+    ArtifactMismatch {
+        expected: String,
+        found: Option<String>,
+    },
 }
+
+impl core::fmt::Display for TrustError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Invalid(error) => write!(f, "invalid obligation: {error}"),
+            Self::Mismatch { expected, found } => write!(
+                f,
+                "obligation digest mismatch: expected {expected}, found {}",
+                found.as_deref().unwrap_or("none")
+            ),
+            Self::ArtifactMismatch { expected, found } => write!(
+                f,
+                "artifact digest mismatch: expected {expected}, found {}",
+                found.as_deref().unwrap_or("none")
+            ),
+        }
+    }
+}
+
+#[cfg(feature = "std")]
+impl std::error::Error for TrustError {}
 
 impl Certificate {
     pub fn new(
@@ -96,18 +125,19 @@ impl Certificate {
     pub fn from_obligation<B: VerificationBackend>(
         obligation: &Obligation,
         witness_ref: impl Into<String>,
-    ) -> Self {
-        Self::new(B::NAME, obligation.summary(), witness_ref)
-            .with_obligation_digest(obligation_digest(obligation))
+    ) -> Result<Self, ObligationError> {
+        let digest = obligation.digest()?;
+        Ok(Self::new(B::NAME, obligation.summary(), witness_ref).with_obligation_digest(digest))
     }
 
-    /// `Ok` iff `self.obligation_digest == Some(obligation_digest(obligation))`.
+    /// `Ok` iff `obligation` is valid and
+    /// `self.obligation_digest == Some(obligation.digest()?)`.
     pub fn matches_obligation(&self, obligation: &Obligation) -> Result<(), TrustError> {
-        let expected = obligation_digest(obligation);
+        let expected = obligation.digest().map_err(TrustError::Invalid)?;
         if self.obligation_digest.as_deref() == Some(expected.as_str()) {
             Ok(())
         } else {
-            Err(TrustError {
+            Err(TrustError::Mismatch {
                 expected,
                 found: self.obligation_digest.clone(),
             })
@@ -135,6 +165,8 @@ impl Certificate {
     }
 }
 
+/// Digest of an obligation already validated by the caller (exporters, plan
+/// construction). Prefer [`Obligation::digest`] at public boundaries.
 pub(crate) fn obligation_digest(obligation: &Obligation) -> String {
     sha256_hex(obligation.canonical().as_bytes())
 }
@@ -325,6 +357,7 @@ mod tests {
             "combine",
         );
         let cert = Certificate::from_obligation::<SmtCertificate>(&obligation, "z3:proof:assoc")
+            .unwrap_or_else(|error| panic!("valid obligation: {error}"))
             .with_backend_version("4.13.0");
         assert_eq!(cert.backend, "smtlib2");
         assert!(cert.obligation.contains("associativity"));

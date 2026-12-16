@@ -788,15 +788,18 @@ fn digest_distinguishes_statements() {
     let true_obligation = make(true);
     let false_obligation = make(false);
     let true_digest = Certificate::from_obligation::<SmtCertificate>(&true_obligation, "w")
+        .unwrap_or_else(|error| panic!("valid obligation: {error}"))
         .obligation_digest
         .expect("digest should be present");
     let false_digest = Certificate::from_obligation::<SmtCertificate>(&false_obligation, "w")
+        .unwrap_or_else(|error| panic!("valid obligation: {error}"))
         .obligation_digest
         .expect("digest should be present");
     assert_ne!(true_digest, false_digest);
 
     let identical_digest =
         Certificate::from_obligation::<SmtCertificate>(&true_obligation.clone(), "w")
+            .unwrap_or_else(|error| panic!("valid obligation: {error}"))
             .obligation_digest
             .expect("digest should be present");
     assert_eq!(true_digest, identical_digest);

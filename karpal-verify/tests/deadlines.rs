@@ -36,6 +36,7 @@ fn a_hanging_process_is_killed_at_the_deadline() {
         obligation_id: None,
         statement_digest: None,
         artifact_digest: None,
+        theorem_digests: Vec::new(),
     };
     let started = Instant::now();
     let result = LocalProcessRunner::new()
@@ -86,6 +87,7 @@ fn the_version_probe_runs_in_the_plan_directory() {
         obligation_id: None,
         statement_digest: None,
         artifact_digest: None,
+        theorem_digests: Vec::new(),
     };
     let result = LocalProcessRunner::new().run(&plan);
     assert_eq!(result.backend_version.as_deref(), Some("v1"));

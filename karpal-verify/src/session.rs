@@ -105,7 +105,7 @@ impl VerificationSession {
     }
 
     /// Build dry-run artifacts and return the attached verification report.
-    pub fn dry_run_report(&self) -> VerificationReport {
+    pub fn dry_run_report(&self) -> io::Result<VerificationReport> {
         let artifacts = dry_run_bundle_artifacts(
             &self.bundle,
             &self.layout,
@@ -113,8 +113,8 @@ impl VerificationSession {
             &self.smt,
             &self.lean,
         )
-        .expect("dry run artifacts should be created");
-        dry_run_report(&self.bundle, &artifacts)
+        .map_err(|error| io::Error::other(error.to_string()))?;
+        Ok(dry_run_report(&self.bundle, &artifacts))
     }
 
     /// Build artifacts, execute plans, and return the resulting verification report.
@@ -547,7 +547,7 @@ mod tests {
                     theorem_hits: vec!["associativity".into()],
                     sorry_count: 0,
                 }),
-                artifact_digest_at_execution: None,
+                artifact_digest_at_execution: plan.artifact_digest.clone(),
             }
         }
     }
@@ -555,7 +555,9 @@ mod tests {
     #[test]
     fn dry_run_report_orchestrates_artifacts_and_report() {
         let session = sample_session(Path::new("target/karpal-verify-session-dry-run"));
-        let report = session.dry_run_report();
+        let report = session
+            .dry_run_report()
+            .expect("dry run artifacts should be created");
 
         assert_eq!(report.obligation_count(), 3);
         assert_eq!(report.root, "target/karpal-verify-session-dry-run");

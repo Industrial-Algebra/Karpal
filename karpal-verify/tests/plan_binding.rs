@@ -72,7 +72,16 @@ fn plans_carry_statement_and_artifact_digests() {
             }
             CommandKind::Lean => {
                 assert_eq!(plan.statement_digest, None);
-                assert_eq!(plan.artifact_digest, None);
+                let source = fs::read_to_string(&plan.input_files[0])
+                    .expect("lean module artifact should be readable");
+                assert_eq!(
+                    plan.artifact_digest.as_deref(),
+                    Some(sha256_hex(source.as_bytes()).as_str())
+                );
+                assert_eq!(
+                    plan.theorem_digests,
+                    bundle.obligations().iter().map(digest).collect::<Vec<_>>()
+                );
                 lean_plans += 1;
             }
         }
@@ -133,7 +142,10 @@ fn a_rewritten_artifact_is_not_executed() {
         "the fixture must not have been spawned after the artifact changed"
     );
     let obligation = &bundle.obligations()[0];
-    assert!(matches!(result.certificate_for(obligation), Ok(None)));
+    assert!(matches!(
+        result.certificate_for(obligation),
+        Err(TrustError::ArtifactMismatch { .. })
+    ));
 
     let _ = fs::remove_dir_all(&root);
 }
@@ -187,7 +199,7 @@ fn a_certificate_is_served_only_for_the_bound_statement() {
         .expect_err("a different statement must be refused");
     assert_eq!(
         error,
-        TrustError {
+        TrustError::Mismatch {
             expected: digest(&other),
             found: Some(digest(&bound)),
         }
@@ -202,7 +214,8 @@ fn a_certificate_is_served_only_for_the_bound_statement() {
             input_files: Vec::new(),
             obligation_id: Some(0),
             statement_digest: Some(digest(&bound)),
-            artifact_digest: None,
+            artifact_digest: Some("kani-harness-digest-under-test".into()),
+            theorem_digests: Vec::new(),
         },
         status: ExecutionStatus::Success,
         stdout: "VERIFICATION:- SUCCESSFUL".into(),
@@ -211,7 +224,7 @@ fn a_certificate_is_served_only_for_the_bound_statement() {
         backend_version: None,
         smt_output: None,
         lean_output: None,
-        artifact_digest_at_execution: None,
+        artifact_digest_at_execution: Some("kani-harness-digest-under-test".into()),
     };
     assert!(
         kani_result
@@ -224,7 +237,7 @@ fn a_certificate_is_served_only_for_the_bound_statement() {
         .expect_err("a Kani plan bound to another statement must be refused");
     assert_eq!(
         kani_error,
-        TrustError {
+        TrustError::Mismatch {
             expected: digest(&other),
             found: Some(digest(&bound)),
         }

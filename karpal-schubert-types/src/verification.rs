@@ -65,7 +65,8 @@ pub fn verify_schubert() -> VerificationReport {
         .iter()
         .enumerate()
         .map(|(index, obligation)| {
-            let cert = ProofBridge::certificate(obligation, evidence.clone());
+            let cert = ProofBridge::certificate(obligation, evidence.clone())
+                .unwrap_or_else(|error| panic!("schubert obligation must be valid: {error}"));
             ObligationReport {
                 obligation_id: index,
                 obligation: obligation.clone(),
@@ -87,6 +88,7 @@ pub fn verify_schubert() -> VerificationReport {
                         // `is_trusted_success` is false for it.
                         artifact_digest: None,
                         statement_digest: None,
+                        theorem_digests: Vec::new(),
                     },
                     status: ExecutionStatus::Success,
                     stdout: String::new(),

@@ -142,12 +142,20 @@ pub struct InvocationPlan {
     pub working_directory: Option<String>,
     pub input_files: Vec<String>,
     pub obligation_id: Option<usize>,
-    /// Canonical digest of the obligation this plan verifies. `None` only for
-    /// module-level Lean plans, which verify a module rather than one statement.
+    /// Canonical digest of the obligation this plan verifies: `Some` for
+    /// single-statement plans and `None` for a module-level Lean plan. A
+    /// module-level Lean plan instead carries `artifact_digest =
+    /// Some(sha256(module bytes))`, `statement_digest = None`, and the ordered
+    /// theorem digests in `theorem_digests` (one per bundled obligation, in
+    /// order).
     pub statement_digest: Option<String>,
-    /// SHA-256 of the exported bytes of `input_files[0]`. `None` only for
-    /// module-level Lean plans.
+    /// SHA-256 of the exported bytes of `input_files[0]` (`Some` for every
+    /// validated plan, including a module-level Lean plan whose bytes are the
+    /// module source).
     pub artifact_digest: Option<String>,
+    /// Ordered statement digests of the theorems contained in a module-level
+    /// Lean plan; empty for single-statement plans.
+    pub theorem_digests: Vec<String>,
 }
 
 impl InvocationPlan {
@@ -163,6 +171,11 @@ impl InvocationPlan {
 
     pub fn with_artifact_digest(mut self, digest: impl Into<String>) -> Self {
         self.artifact_digest = Some(digest.into());
+        self
+    }
+
+    pub fn with_theorem_digests(mut self, digests: Vec<String>) -> Self {
+        self.theorem_digests = digests;
         self
     }
 
@@ -200,6 +213,7 @@ impl InvocationPlan {
             obligation_id: None,
             statement_digest: None,
             artifact_digest: None,
+            theorem_digests: Vec::new(),
         }
     }
 
@@ -222,6 +236,7 @@ impl InvocationPlan {
                     obligation_id: None,
                     statement_digest: None,
                     artifact_digest: None,
+                    theorem_digests: Vec::new(),
                 }
             }
             LeanDriver::LakeEnv => {
@@ -251,6 +266,7 @@ impl InvocationPlan {
                     obligation_id: None,
                     statement_digest: None,
                     artifact_digest: None,
+                    theorem_digests: Vec::new(),
                 }
             }
             LeanDriver::LakeBuild => {
@@ -277,6 +293,7 @@ impl InvocationPlan {
                     obligation_id: None,
                     statement_digest: None,
                     artifact_digest: None,
+                    theorem_digests: Vec::new(),
                 }
             }
         }
@@ -301,6 +318,7 @@ impl InvocationPlan {
             obligation_id: None,
             statement_digest: None,
             artifact_digest: None,
+            theorem_digests: Vec::new(),
         }
     }
 }
@@ -357,6 +375,7 @@ mod tests {
             obligation_id: None,
             statement_digest: None,
             artifact_digest: None,
+            theorem_digests: Vec::new(),
         };
         assert!(plan.render_shell().contains("'My File.lean'"));
     }

@@ -3,7 +3,7 @@
 
 use crate::{
     Certificate, CommandKind, InvocationPlan, LeanCertificate, LeanTheorem, Obligation,
-    SmtCertificate, TrustError, VerificationBackend, trust::obligation_digest,
+    SmtCertificate, TrustError, VerificationBackend,
 };
 
 #[cfg(feature = "std")]
@@ -13,6 +13,8 @@ use core::time::Duration;
 #[cfg(feature = "std")]
 use std::{
     fs,
+    io::Write,
+    path::{Path, PathBuf},
     process::{Command, Stdio},
     time::Instant,
 };
@@ -191,11 +193,41 @@ impl ExecutionResult {
         &self,
         obligation: &Obligation,
     ) -> Result<Option<Certificate>, TrustError> {
-        let expected = obligation_digest(obligation);
-        if self.plan.statement_digest.as_deref() != Some(expected.as_str()) {
-            return Err(TrustError {
+        let expected = obligation.digest().map_err(TrustError::Invalid)?;
+        let theorem_index = if self.plan.statement_digest.as_deref() == Some(expected.as_str()) {
+            None
+        } else if self.plan.kind == CommandKind::Lean
+            && self
+                .plan
+                .theorem_digests
+                .iter()
+                .any(|digest| digest == &expected)
+        {
+            Some(
+                self.plan
+                    .theorem_digests
+                    .iter()
+                    .position(|digest| digest == &expected)
+                    .unwrap_or_default(),
+            )
+        } else {
+            return Err(TrustError::Mismatch {
                 expected,
                 found: self.plan.statement_digest.clone(),
+            });
+        };
+        // A certificate is evidence about bytes that were hashed and executed;
+        // a plan with no artifact binding has none, so it certifies nothing.
+        let Some(expected_artifact) = self.plan.artifact_digest.as_deref() else {
+            return Err(TrustError::ArtifactMismatch {
+                expected: "a bound artifact digest".into(),
+                found: None,
+            });
+        };
+        if self.artifact_digest_at_execution.as_deref() != Some(expected_artifact) {
+            return Err(TrustError::ArtifactMismatch {
+                expected: expected_artifact.to_string(),
+                found: self.artifact_digest_at_execution.clone(),
             });
         }
         if !self.is_trusted_success() {
@@ -208,11 +240,11 @@ impl ExecutionResult {
             CommandKind::Kani => crate::KaniCertificate::NAME,
         };
 
-        let witness = format!(
-            "{}:{}",
-            self.plan.executable,
-            self.verification_policy().witness_suffix
-        );
+        let weight = self.verification_policy().witness_suffix;
+        let witness = match theorem_index {
+            Some(index) => format!("{}:{}:{}", self.plan.executable, weight, index),
+            None => format!("{}:{}", self.plan.executable, weight),
+        };
 
         let artifact_path = self.plan.input_files.first().cloned();
         let mut cert = Certificate::new(backend, obligation.summary(), witness)
@@ -308,34 +340,162 @@ impl Default for LocalProcessRunner {
 }
 
 #[cfg(feature = "std")]
+struct SnapshotGuard {
+    path: PathBuf,
+}
+
+#[cfg(feature = "std")]
+impl Drop for SnapshotGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
+#[cfg(feature = "std")]
+fn snapshot_file(bytes: &[u8], digest: &str, input: &str) -> Result<PathBuf, String> {
+    let extension = Path::new(input)
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .filter(|extension| !extension.is_empty());
+    let prefix = &digest[..digest.len().min(16)];
+    let pid = std::process::id();
+    let directory = std::env::temp_dir();
+    let mut nonce = 0u32;
+    loop {
+        let stem = if nonce == 0 {
+            format!("karpal-verify-{pid}-{prefix}")
+        } else {
+            format!("karpal-verify-{pid}-{prefix}-{nonce}")
+        };
+        let file_name = match extension {
+            Some(extension) => format!("{stem}.{extension}"),
+            None => stem,
+        };
+        let path = directory.join(file_name);
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
+            Ok(mut file) => {
+                if let Err(error) = file.write_all(bytes) {
+                    let _ = fs::remove_file(&path);
+                    return Err(format!("snapshot write failed: {error}"));
+                }
+                return Ok(path);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                if let Ok(existing) = fs::read(&path)
+                    && existing == bytes
+                {
+                    return Ok(path);
+                }
+                nonce += 1;
+                if nonce > 4 {
+                    return Err(format!("snapshot path collision for {}", path.display()));
+                }
+            }
+            Err(error) => return Err(error.to_string()),
+        }
+    }
+}
+
+#[cfg(feature = "std")]
+fn argument_names_input(arg: &str, input: &str, working_directory: Option<&str>) -> bool {
+    if arg == input {
+        return true;
+    }
+    if let Some(directory) = working_directory
+        && Path::new(directory).join(arg) == Path::new(input)
+    {
+        return true;
+    }
+    false
+}
+
+#[cfg(feature = "std")]
 impl VerifierRunner for LocalProcessRunner {
     fn run(&self, plan: &InvocationPlan) -> ExecutionResult {
-        let artifact_digest_at_execution = plan
-            .input_files
-            .first()
-            .and_then(|path| fs::read(path).ok())
-            .map(|bytes| sha256_hex(&bytes));
-        if let Some(expected) = &plan.artifact_digest
-            && artifact_digest_at_execution.as_deref() != Some(expected.as_str())
-        {
-            let found = artifact_digest_at_execution
-                .clone()
-                .unwrap_or_else(|| "missing".into());
-            return ExecutionResult {
-                plan: plan.clone(),
-                status: ExecutionStatus::Failure,
-                stdout: String::new(),
-                stderr: format!("artifact changed after export: {expected} != {found}"),
-                exit_code: None,
-                backend_version: None,
-                smt_output: None,
-                lean_output: None,
-                artifact_digest_at_execution,
+        let mut artifact_digest_at_execution = None;
+        let mut execution_args = plan.args.clone();
+        let mut snapshot_guard = None;
+
+        if let Some(input) = plan.input_files.first() {
+            let bytes = match fs::read(input) {
+                Ok(bytes) => bytes,
+                Err(_) => {
+                    return ExecutionResult {
+                        plan: plan.clone(),
+                        status: ExecutionStatus::Failure,
+                        stdout: String::new(),
+                        stderr: format!("artifact missing: {input}"),
+                        exit_code: None,
+                        backend_version: None,
+                        smt_output: None,
+                        lean_output: None,
+                        artifact_digest_at_execution: None,
+                    };
+                }
             };
+            let digest = sha256_hex(&bytes);
+            artifact_digest_at_execution = Some(digest.clone());
+            if let Some(expected) = &plan.artifact_digest
+                && digest.as_str() != expected.as_str()
+            {
+                return ExecutionResult {
+                    plan: plan.clone(),
+                    status: ExecutionStatus::Failure,
+                    stdout: String::new(),
+                    stderr: format!("artifact changed after export: {expected} != {digest}"),
+                    exit_code: None,
+                    backend_version: None,
+                    smt_output: None,
+                    lean_output: None,
+                    artifact_digest_at_execution,
+                };
+            }
+            let snapshot = match snapshot_file(&bytes, &digest, input) {
+                Ok(path) => path,
+                Err(error) => {
+                    return ExecutionResult {
+                        plan: plan.clone(),
+                        status: ExecutionStatus::Failure,
+                        stdout: String::new(),
+                        stderr: error,
+                        exit_code: None,
+                        backend_version: None,
+                        smt_output: None,
+                        lean_output: None,
+                        artifact_digest_at_execution,
+                    };
+                }
+            };
+            let snapshot_string = snapshot.to_string_lossy().into_owned();
+            let mut replaced = false;
+            for arg in &mut execution_args {
+                if argument_names_input(arg, input, plan.working_directory.as_deref()) {
+                    *arg = snapshot_string.clone();
+                    replaced = true;
+                }
+            }
+            if !replaced {
+                return ExecutionResult {
+                    plan: plan.clone(),
+                    status: ExecutionStatus::Failure,
+                    stdout: String::new(),
+                    stderr: "plan does not pass its input file".into(),
+                    exit_code: None,
+                    backend_version: None,
+                    smt_output: None,
+                    lean_output: None,
+                    artifact_digest_at_execution,
+                };
+            }
+            snapshot_guard = Some(SnapshotGuard { path: snapshot });
         }
 
         let mut command = Command::new(&plan.executable);
-        command.args(&plan.args);
+        command.args(&execution_args);
         if let Some(dir) = &plan.working_directory {
             command.current_dir(dir);
         }
@@ -347,6 +507,7 @@ impl VerifierRunner for LocalProcessRunner {
         let mut child = match command.spawn() {
             Ok(child) => child,
             Err(err) => {
+                drop(snapshot_guard);
                 return ExecutionResult {
                     plan: plan.clone(),
                     status: ExecutionStatus::Failure,
@@ -370,6 +531,7 @@ impl VerifierRunner for LocalProcessRunner {
                     if elapsed >= self.per_process {
                         let _ = child.kill();
                         let _ = child.wait();
+                        drop(snapshot_guard);
                         return ExecutionResult {
                             plan: plan.clone(),
                             status: ExecutionStatus::Failure,
@@ -391,6 +553,7 @@ impl VerifierRunner for LocalProcessRunner {
                 Err(err) => {
                     let _ = child.kill();
                     let _ = child.wait();
+                    drop(snapshot_guard);
                     return ExecutionResult {
                         plan: plan.clone(),
                         status: ExecutionStatus::Failure,
@@ -406,7 +569,7 @@ impl VerifierRunner for LocalProcessRunner {
             }
         }
 
-        match child.wait_with_output() {
+        let result = match child.wait_with_output() {
             Ok(output) => {
                 let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
                 let mut stderr = String::from_utf8_lossy(&output.stderr).into_owned();
@@ -450,7 +613,9 @@ impl VerifierRunner for LocalProcessRunner {
                 lean_output: None,
                 artifact_digest_at_execution,
             },
-        }
+        };
+        drop(snapshot_guard);
+        result
     }
 }
 
@@ -832,6 +997,7 @@ fn probe_backend_version(executable: &str, working_directory: Option<&str>) -> O
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::trust::obligation_digest;
 
     fn sample_plan(kind: CommandKind) -> InvocationPlan {
         InvocationPlan {
@@ -843,6 +1009,7 @@ mod tests {
             obligation_id: None,
             statement_digest: None,
             artifact_digest: None,
+            theorem_digests: Vec::new(),
         }
     }
 
@@ -879,8 +1046,9 @@ mod tests {
             crate::Sort::Int,
             "combine",
         );
-        let plan =
-            sample_plan(CommandKind::Smt).with_statement_digest(obligation_digest(&obligation));
+        let plan = sample_plan(CommandKind::Smt)
+            .with_statement_digest(obligation_digest(&obligation))
+            .with_artifact_digest("artifact-digest-under-test");
         let result = ExecutionResult {
             plan,
             status: ExecutionStatus::Unsat,
@@ -890,7 +1058,7 @@ mod tests {
             backend_version: Some("Z3 4.13.0".into()),
             smt_output: Some(parse_smt_output("unsat", "")),
             lean_output: None,
-            artifact_digest_at_execution: None,
+            artifact_digest_at_execution: Some("artifact-digest-under-test".into()),
         };
         let cert = result
             .certificate_for(&obligation)

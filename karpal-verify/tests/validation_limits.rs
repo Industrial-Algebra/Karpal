@@ -42,9 +42,12 @@ fn budget_is_enforced_without_recursion() {
         obligation.validate(),
         Err(ObligationError::TermBudgetExceeded { nodes: 65_537 })
     );
+    let canonical = obligation.canonical();
+    assert!(canonical.starts_with("karpal-obligation 2\n"));
+    assert!(!canonical.contains("budget-exceeded"));
     assert_eq!(
-        obligation.canonical(),
-        "karpal-obligation 2\nbudget-exceeded\n"
+        obligation.digest().map(|_| ()),
+        Err(ObligationError::TermBudgetExceeded { nodes: 65_537 })
     );
 }
 
