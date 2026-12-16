@@ -3,7 +3,7 @@
 
 use crate::{
     Certificate, CommandKind, InvocationPlan, LeanCertificate, LeanTheorem, Obligation,
-    SmtCertificate, TrustError, VerificationBackend,
+    SmtCertificate, TrustError, VerificationBackend, json::decode_json_string_value,
 };
 
 #[cfg(feature = "std")]
@@ -43,6 +43,7 @@ pub struct SmtOutput {
     pub error_lines: Vec<String>,
     pub model: Option<String>,
     pub reason_unknown: Option<String>,
+    pub non_response_lines: Vec<String>,
 }
 
 /// Verdict derived from an SMT solver transcript.
@@ -62,8 +63,17 @@ impl SmtOutput {
                 self.statuses.len()
             ));
         }
+        if self.status != Some(self.statuses[0]) {
+            return SmtVerdict::Untrusted(format!(
+                "stored status {:?} disagrees with status token {:?}",
+                self.status, self.statuses[0]
+            ));
+        }
         if let Some(first) = self.error_lines.first() {
             return SmtVerdict::Untrusted(format!("solver reported an error: {first}"));
+        }
+        if let Some(first) = self.non_response_lines.first() {
+            return SmtVerdict::Untrusted(format!("non-response text: {first}"));
         }
         match self.statuses[0] {
             ExecutionStatus::Sat => SmtVerdict::Sat,
@@ -91,6 +101,7 @@ pub struct LeanOutput {
     pub diagnostics: Vec<LeanDiagnostic>,
     pub theorem_hits: Vec<String>,
     pub sorry_count: usize,
+    pub malformed_lines: Vec<String>,
 }
 
 /// Backend-specific verification policy.
@@ -158,12 +169,7 @@ impl ExecutionResult {
         }
         match self.plan.kind {
             CommandKind::Smt => {
-                if !self.stderr.is_empty() {
-                    return false;
-                }
-                let Some(output) = &self.smt_output else {
-                    return false;
-                };
+                let output = parse_smt_output(&self.stdout, &self.stderr);
                 if !output.error_lines.is_empty() || output.statuses.len() != 1 {
                     return false;
                 }
@@ -174,10 +180,10 @@ impl ExecutionResult {
                     SmtVerdict::Untrusted(_) => false,
                 }
             }
-            CommandKind::Lean => self
-                .lean_output
-                .as_ref()
-                .is_some_and(|output| output.error_count() == 0 && output.sorry_count == 0),
+            CommandKind::Lean => {
+                let output = parse_lean_output(&self.stdout, &self.stderr);
+                output.error_count() == 0 && output.sorry_count == 0
+            }
             CommandKind::Kani => {
                 let (success, failed) = kani_completion_records(&self.stdout, &self.stderr);
                 success && !failed
@@ -680,17 +686,28 @@ fn kani_has_completion_record(stdout: &str, stderr: &str) -> bool {
 /// Parse SMT solver output into structured details. Both streams are scanned:
 /// error lines may appear in either, and any non-empty stderr contributes an
 /// error line so a solver that complains cannot pass as a trusted run.
+///
+/// Stdout must be exactly one supported response: one status keyword (or a
+/// whitespace-separated list of status keywords, recorded token by token),
+/// optionally followed by one balanced `(:reason-unknown …)` or — only after a
+/// `sat` status — one balanced `(model …)` block. Anything else is recorded in
+/// `non_response_lines` and makes the transcript untrusted.
 pub fn parse_smt_output(stdout: &str, stderr: &str) -> SmtOutput {
     let mut status = None;
     let mut statuses = Vec::new();
     let mut error_lines = Vec::new();
     let mut model_lines = Vec::new();
     let mut reason_unknown = None;
+    let mut non_response_lines = Vec::new();
     let mut capture_model = false;
+    let mut seen_block = false;
 
-    for line in stdout.lines() {
-        let trimmed = line.trim();
+    let lines = stdout.lines().collect::<Vec<_>>();
+    let mut index = 0;
+    while index < lines.len() {
+        let trimmed = lines[index].trim();
         if trimmed.is_empty() {
+            index += 1;
             continue;
         }
         if let Some(token) = smt_status_token(trimmed) {
@@ -698,36 +715,58 @@ pub fn parse_smt_output(stdout: &str, stderr: &str) -> SmtOutput {
             if token == "sat" {
                 capture_model = true;
             }
+            index += 1;
             continue;
         }
         let tokens = trimmed.split_whitespace().collect::<Vec<_>>();
         if tokens.len() > 1 && tokens.iter().all(|token| smt_status_token(token).is_some()) {
             for token in tokens {
-                let keyword = token;
-                record_smt_token(keyword, &mut status, &mut statuses, &mut error_lines);
-                if keyword == "sat" {
+                record_smt_token(token, &mut status, &mut statuses, &mut error_lines);
+                if token == "sat" {
                     capture_model = true;
                 }
             }
+            index += 1;
             continue;
         }
         if is_smt_error_line(trimmed) {
             error_lines.push(trimmed.to_string());
+            index += 1;
             continue;
         }
-        if let Some(rest) = trimmed.strip_prefix("(:reason-unknown") {
-            reason_unknown = Some(
-                rest.trim()
-                    .trim_end_matches(')')
-                    .trim()
-                    .trim_matches('"')
-                    .to_string(),
-            );
+        let reason_start = starts_with_token(trimmed, "(:reason-unknown");
+        let model_start = starts_with_token(trimmed, "(model");
+        if reason_start || model_start {
+            let (valid, block, next) = take_balanced_block(&lines, index);
+            index = next;
+            let allowed = valid
+                && !seen_block
+                && if model_start {
+                    capture_model
+                } else {
+                    !statuses.is_empty()
+                };
+            if allowed {
+                seen_block = true;
+                if model_start {
+                    model_lines.extend(block);
+                } else {
+                    let joined = block.join("\n");
+                    let inner = joined
+                        .trim_start()
+                        .strip_prefix("(:reason-unknown")
+                        .unwrap_or("")
+                        .trim();
+                    let inner = inner.strip_suffix(')').unwrap_or(inner).trim();
+                    reason_unknown = Some(inner.trim_matches('"').to_string());
+                }
+            } else {
+                non_response_lines.extend(block);
+            }
             continue;
         }
-        if capture_model && !trimmed.is_empty() {
-            model_lines.push(trimmed.to_string());
-        }
+        non_response_lines.push(trimmed.to_string());
+        index += 1;
     }
 
     for line in stderr.lines() {
@@ -755,7 +794,70 @@ pub fn parse_smt_output(stdout: &str, stderr: &str) -> SmtOutput {
         error_lines,
         model: (!model_lines.is_empty()).then(|| model_lines.join("\n")),
         reason_unknown,
+        non_response_lines,
     }
+}
+
+fn starts_with_token(line: &str, prefix: &str) -> bool {
+    match line.strip_prefix(prefix) {
+        Some(rest) => rest
+            .chars()
+            .next()
+            .is_none_or(|c| c.is_whitespace() || c == ')'),
+        None => false,
+    }
+}
+
+/// Consume a balanced parenthesized block beginning on `lines[start]`.
+/// Returns `(valid, trimmed_lines, next_index)`. The block is valid only when
+/// its parentheses balance to zero and the closing line has no trailing text.
+fn take_balanced_block(lines: &[&str], start: usize) -> (bool, Vec<String>, usize) {
+    let mut block = Vec::new();
+    let mut depth = 0i32;
+    let mut in_string = false;
+    let mut escaped = false;
+    let mut started = false;
+    for (offset, raw) in lines[start..].iter().enumerate() {
+        block.push(raw.trim().to_string());
+        for (byte_index, ch) in raw.char_indices() {
+            if !started {
+                if ch.is_whitespace() {
+                    continue;
+                }
+                if ch != '(' {
+                    return (false, block, start + offset + 1);
+                }
+                started = true;
+            }
+            if in_string {
+                if escaped {
+                    escaped = false;
+                } else if ch == '\\' {
+                    escaped = true;
+                } else if ch == '"' {
+                    in_string = false;
+                }
+                continue;
+            }
+            match ch {
+                '"' => in_string = true,
+                '(' => depth += 1,
+                ')' => {
+                    depth -= 1;
+                    if depth < 0 {
+                        return (false, block, start + offset + 1);
+                    }
+                    if depth == 0 {
+                        let rest = &raw[byte_index + ch.len_utf8()..];
+                        let valid = !in_string && rest.trim().is_empty();
+                        return (valid, block, start + offset + 1);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    (false, block, lines.len())
 }
 
 fn smt_status_token(token: &str) -> Option<&str> {
@@ -807,6 +909,7 @@ impl LeanOutput {
             .iter()
             .filter(|diagnostic| diagnostic.severity == "error")
             .count()
+            + self.malformed_lines.len()
     }
 
     pub fn theorem_diagnostics<'a>(&'a self, theorem: &LeanTheorem) -> Vec<&'a LeanDiagnostic> {
@@ -848,19 +951,40 @@ pub fn parse_lean_output(stdout: &str, stderr: &str) -> LeanOutput {
     let mut diagnostics = Vec::new();
     let mut theorem_hits = Vec::new();
     let mut sorry_count = 0usize;
+    let mut malformed_lines = Vec::new();
 
     for line in stdout.lines().chain(stderr.lines()) {
         let trimmed = line.trim();
         if trimmed.is_empty() {
             continue;
         }
+        if trimmed.starts_with('{') {
+            let severity = decode_json_string_value(trimmed, "severity");
+            let message = decode_json_string_value(trimmed, "message");
+            let (Some(severity), Some(message)) = (severity, message) else {
+                malformed_lines.push(trimmed.to_string());
+                continue;
+            };
+            if message.to_ascii_lowercase().contains("sorry") {
+                sorry_count += 1;
+            }
+            let hits = extract_theorem_hits(&message);
+            theorem_hits.extend(hits.iter().cloned());
+            diagnostics.push(LeanDiagnostic {
+                file: None,
+                line: None,
+                column: None,
+                severity,
+                message,
+                theorem_hits: hits,
+            });
+            continue;
+        }
         let lower = trimmed.to_ascii_lowercase();
         if lower.contains("sorry") {
             sorry_count += 1;
         }
-        let has_error_marker = lower.contains(": error:")
-            || lower.starts_with("error:")
-            || lower.contains("\"severity\":\"error\"");
+        let has_error_marker = lower.contains(": error:") || lower.starts_with("error:");
 
         if let Some(diagnostic) = parse_lean_diagnostic_line(trimmed) {
             theorem_hits.extend(diagnostic.theorem_hits.iter().cloned());
@@ -900,6 +1024,7 @@ pub fn parse_lean_output(stdout: &str, stderr: &str) -> LeanOutput {
         diagnostics,
         theorem_hits,
         sorry_count,
+        malformed_lines,
     }
 }
 

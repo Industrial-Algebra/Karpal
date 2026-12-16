@@ -41,7 +41,14 @@ fn run_script(kind: CommandKind, script: &str) -> ExecutionResult {
     plan.input_files = vec![artifact.clone()];
     plan.artifact_digest = Some(artifact_digest);
     plan.args.push(artifact);
-    LocalProcessRunner::new().run(&plan)
+    let result = LocalProcessRunner::new().run(&plan);
+    assert!(
+        result.exit_code.is_some(),
+        "fixture {} failed to spawn: stderr={}",
+        tool.display(),
+        result.stderr
+    );
+    result
 }
 
 #[test]
@@ -225,6 +232,7 @@ fn hand_built_result(status: ExecutionStatus, exit_code: Option<i32>) -> Executi
             error_lines: Vec::new(),
             model: None,
             reason_unknown: None,
+            non_response_lines: Vec::new(),
         }),
         lean_output: None,
         artifact_digest_at_execution: None,
@@ -290,12 +298,13 @@ fn lean_sorry_count_gates_trust_even_with_a_success_status() {
         .with_statement_digest(obligation_digest(&obligation))
         .with_artifact_digest("lean-module-digest-under-test");
     result.artifact_digest_at_execution = Some("lean-module-digest-under-test".into());
-    result.stdout.clear();
+    result.stdout = "sample.lean:4:2: warning: declaration uses 'sorry'\n".into();
     result.smt_output = None;
     result.lean_output = Some(LeanOutput {
         diagnostics: Vec::new(),
         theorem_hits: vec!["theorem law".into()],
         sorry_count: 1,
+        malformed_lines: Vec::new(),
     });
     assert!(!result.is_trusted_success());
     assert!(
@@ -305,6 +314,7 @@ fn lean_sorry_count_gates_trust_even_with_a_success_status() {
             .is_none()
     );
 
+    result.stdout.clear();
     result
         .lean_output
         .as_mut()
@@ -318,9 +328,10 @@ fn lean_sorry_count_gates_trust_even_with_a_success_status() {
             .is_some()
     );
 
+    result.stdout = "sample.lean:4:2: warning: declaration uses 'sorry'\n".into();
     result.lean_output = None;
     assert!(
         !result.is_trusted_success(),
-        "a missing transcript is untrusted"
+        "a missing stored parse cannot hide a sorry transcript"
     );
 }

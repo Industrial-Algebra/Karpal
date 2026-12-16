@@ -599,6 +599,7 @@ mod tests {
                         error_lines: Vec::new(),
                         model: None,
                         reason_unknown: None,
+                        non_response_lines: Vec::new(),
                     }),
                     lean_output: None,
                     artifact_digest_at_execution: None,
@@ -624,11 +625,9 @@ mod tests {
                 .collect()
         };
         let mut untrusted = external.clone();
-        untrusted.obligations[0]
-            .result
-            .as_mut()
-            .expect("result")
-            .smt_output = None;
+        let untrusted_result = untrusted.obligations[0].result.as_mut().expect("result");
+        untrusted_result.stdout.clear();
+        untrusted_result.smt_output = None;
         let report = three_tier_report(
             &bundle,
             std::slice::from_ref(&statistical),

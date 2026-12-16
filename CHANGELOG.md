@@ -35,6 +35,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`karpal-verify` — breaking: the runner executes a snapshot of the hashed bytes and refuses a plan that does not pass its input file (U10).**
 - **`karpal-verify` — breaking: wrong-subject rows are failures (`wrong subject: kind|position|statement|artifact`) (U10).**
 - **`karpal-verify` — breaking: the Lean module certificate fallback is gone (U10).**
+- **`karpal-verify` — breaking: `SmtOutput` gains `non_response_lines` and `LeanOutput` gains `malformed_lines` (struct-literal breaks) (U11).**
+- **`karpal-verify` — breaking: SMT stdout must be exactly one supported response; any other text is untrusted (U11).**
+- **`karpal-verify` — breaking: Lean JSON diagnostics are decoded (space-tolerant keys, escapes and surrogate pairs); undecodable JSON is malformed and untrusted (U11).**
+- **`karpal-verify` — breaking: trust recomputes the parse from the transcript; stored `smt_output`/`lean_output` are caches, never evidence (U11).**
+- **`karpal-verify` — `json::decode_json_string_value` added (U11).**
 
 ### Fixed (0.10 audit)
 

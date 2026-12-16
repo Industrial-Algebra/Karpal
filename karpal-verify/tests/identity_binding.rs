@@ -103,6 +103,7 @@ fn trusted_lean_result(plan: &InvocationPlan) -> ExecutionResult {
             diagnostics: Vec::new(),
             theorem_hits: Vec::new(),
             sorry_count: 0,
+            malformed_lines: Vec::new(),
         }),
         artifact_digest_at_execution: plan.artifact_digest.clone(),
     }
