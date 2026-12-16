@@ -181,6 +181,18 @@ impl KaniConfig {
 ///     input_digests: Vec::new(),
 /// };
 /// ```
+///
+/// The crate-private constructors are not callable either:
+///
+/// ```compile_fail
+/// use karpal_verify::command::{CommandKind, PlanBinding};
+/// let _ = PlanBinding::for_statement(
+///     CommandKind::Smt,
+///     0,
+///     String::new(),
+///     Vec::new(),
+/// );
+/// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlanBinding {
     backend: CommandKind,
