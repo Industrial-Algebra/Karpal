@@ -35,9 +35,7 @@ fn a_hanging_process_is_killed_at_the_deadline() {
         working_directory: None,
         input_files: Vec::new(),
         obligation_id: None,
-        statement_digest: None,
-        artifact_digest: None,
-        theorem_digests: Vec::new(),
+        binding: None,
     };
     let started = Instant::now();
     let result = LocalProcessRunner::new()
@@ -86,9 +84,7 @@ fn the_version_probe_runs_in_the_plan_directory() {
         working_directory: Some(dir.to_str().expect("temp path is UTF-8").to_string()),
         input_files: Vec::new(),
         obligation_id: None,
-        statement_digest: None,
-        artifact_digest: None,
-        theorem_digests: Vec::new(),
+        binding: None,
     };
     let result = LocalProcessRunner::new().run(&plan);
     assert_eq!(result.backend_version.as_deref(), Some("v1"));
@@ -166,9 +162,7 @@ fn the_version_probe_waits_out_a_busy_executable() {
         working_directory: Some(dir.to_str().expect("temp path is UTF-8").to_string()),
         input_files: Vec::new(),
         obligation_id: None,
-        statement_digest: None,
-        artifact_digest: None,
-        theorem_digests: Vec::new(),
+        binding: None,
     };
     let started = Instant::now();
     let result = LocalProcessRunner::new().run(&plan);
@@ -218,9 +212,7 @@ fn tool_plan(dir: &std::path::Path) -> InvocationPlan {
         working_directory: Some(dir.to_str().expect("temp path is UTF-8").to_string()),
         input_files: Vec::new(),
         obligation_id: None,
-        statement_digest: None,
-        artifact_digest: None,
-        theorem_digests: Vec::new(),
+        binding: None,
     }
 }
 

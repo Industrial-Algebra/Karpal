@@ -111,7 +111,10 @@ impl VerifierRunner for TrustedStub {
             backend_version: Some("stub 1.0".into()),
             smt_output: (plan.kind == CommandKind::Smt).then(|| parse_smt_output("unsat", "")),
             lean_output: (plan.kind == CommandKind::Lean).then(|| parse_lean_output("", "")),
-            artifact_digest_at_execution: plan.artifact_digest.clone(),
+            artifact_digest_at_execution: plan
+                .binding
+                .as_ref()
+                .and_then(|binding| binding.input_digests().first().cloned()),
             output_truncated: false,
         }
     }
@@ -132,7 +135,10 @@ fn trusted_lean_result(plan: &InvocationPlan) -> ExecutionResult {
             sorry_count: 0,
             malformed_lines: Vec::new(),
         }),
-        artifact_digest_at_execution: plan.artifact_digest.clone(),
+        artifact_digest_at_execution: plan
+            .binding
+            .as_ref()
+            .and_then(|binding| binding.input_digests().first().cloned()),
         output_truncated: false,
     }
 }
@@ -281,19 +287,24 @@ fn a_module_plan_carries_its_module_digest_and_theorem_digests() {
         .as_ref()
         .expect("lean export should exist")
         .source;
+    let lean_binding = lean_plan.binding.as_ref().expect("Lean plan is bound");
+    assert_eq!(lean_binding.backend(), CommandKind::Lean);
+    assert_eq!(lean_binding.position(), None);
+    assert_eq!(lean_binding.statement_digests(), digests.as_slice());
     assert_eq!(
-        lean_plan.artifact_digest.as_deref(),
-        Some(sha256_hex(source.as_bytes()).as_str())
+        lean_binding.input_digests(),
+        [sha256_hex(source.as_bytes())]
     );
-    assert_eq!(lean_plan.statement_digest, None);
-    assert_eq!(lean_plan.theorem_digests, digests.to_vec());
 
     for (index, digest) in digests.iter().enumerate() {
         let smt = batch
             .plan(CommandKind::Smt, index)
             .expect("SMT plan for each row");
-        assert_eq!(smt.statement_digest.as_deref(), Some(digest.as_str()));
-        assert!(smt.theorem_digests.is_empty());
+        let binding = smt.binding.as_ref().expect("SMT plan is bound");
+        assert_eq!(binding.backend(), CommandKind::Smt);
+        assert_eq!(binding.position(), Some(index));
+        assert_eq!(binding.statement_digests(), std::slice::from_ref(digest));
+        assert_eq!(binding.input_digests().len(), 1);
     }
 }
 
@@ -330,7 +341,7 @@ fn a_module_certificate_is_served_only_for_a_theorem_in_the_plan() {
     let result = trusted_lean_result(&lean_plan);
     let first = &bundle.obligations()[0];
     let cert = result
-        .certificate_for(first)
+        .certificate_for(0, first)
         .expect("listed theorem should not error")
         .expect("listed theorem should receive a certificate");
     assert_eq!(
@@ -340,7 +351,7 @@ fn a_module_certificate_is_served_only_for_a_theorem_in_the_plan() {
 
     let other = Obligation::associativity("other", Origin::new("other", "other"), Sort::Int, "op");
     assert!(matches!(
-        result.certificate_for(&other),
+        result.certificate_for(0, &other),
         Err(TrustError::Mismatch { .. })
     ));
 }
@@ -367,9 +378,15 @@ fn an_observed_digest_mismatch_refuses_the_certificate() {
     let altered = sha256_hex(b"not the module bytes");
     result.artifact_digest_at_execution = Some(altered.clone());
     assert!(result.is_trusted_success());
-    match result.certificate_for(&bundle.obligations()[0]) {
+    match result.certificate_for(0, &bundle.obligations()[0]) {
         Err(TrustError::ArtifactMismatch { expected, found }) => {
-            assert_eq!(Some(expected), lean_plan.artifact_digest.clone());
+            assert_eq!(
+                Some(expected),
+                lean_plan
+                    .binding
+                    .as_ref()
+                    .and_then(|binding| binding.input_digests().first().cloned())
+            );
             assert_eq!(found, Some(altered));
         }
         other => panic!("expected ArtifactMismatch, got {other:?}"),
@@ -492,9 +509,7 @@ fn the_executed_bytes_are_the_hashed_bytes() {
         working_directory: None,
         input_files: vec![input.to_str().expect("input path UTF-8").into()],
         obligation_id: Some(0),
-        statement_digest: None,
-        artifact_digest: Some(sha256_hex(bytes)),
-        theorem_digests: Vec::new(),
+        binding: None,
     };
     let result = LocalProcessRunner::new().run(&plan);
     assert_eq!(result.status, ExecutionStatus::Failure);
@@ -512,10 +527,7 @@ fn the_executed_bytes_are_the_hashed_bytes() {
 fn the_runner_executes_a_snapshot_of_the_hashed_bytes() {
     let _data = sh::acquire();
     let root = temp_dir("snapshot");
-    let input = root.join("input.smt2");
     let record = root.join("recorded_path");
-    let original = b"(assert (not true))\n".to_vec();
-    fs::write(&input, &original).expect("input should be written");
     let script = format!(
         "if [ \"$1\" = \"--version\" ]; then echo 'fixture 1'; exit 0; fi\n\
          printf '%s\\n' \"$1\" > '{}'\n\
@@ -526,13 +538,28 @@ fn the_runner_executes_a_snapshot_of_the_hashed_bytes() {
         record.display()
     );
     let tool = sh::sh_tool(&script);
-    let expected = sha256_hex(&original);
-    let plan = InvocationPlan::smt(
-        &SmtConfig::new(tool.to_str().expect("fixture path UTF-8")),
-        &input,
+    let smt = SmtConfig::new(tool.to_str().expect("fixture path UTF-8"));
+    let bundle = bundle_of(named_goal("same", true));
+    let batch = write_bundle_artifacts(
+        &bundle,
+        &ArtifactLayout::new(&root),
+        "Snapshot",
+        &smt,
+        &LeanConfig::default(),
     )
-    .expect("UTF-8 fixture path should build a plan")
-    .with_artifact_digest(expected.clone());
+    .expect("artifacts should be written");
+    let plan = batch
+        .plan(CommandKind::Smt, 0)
+        .expect("SMT plan should exist")
+        .clone();
+    let input = PathBuf::from(&plan.input_files[0]);
+    let original = fs::read(&input).expect("input should be readable");
+    let expected = plan
+        .binding
+        .as_ref()
+        .and_then(|binding| binding.input_digests().first().cloned())
+        .expect("plan is bound");
+    assert_eq!(expected, sha256_hex(&original));
     let result = LocalProcessRunner::new().run(&plan);
 
     assert_eq!(result.status, ExecutionStatus::Unsat);
@@ -542,8 +569,12 @@ fn the_runner_executes_a_snapshot_of_the_hashed_bytes() {
         Some(expected.as_str())
     );
     assert_eq!(
-        result.plan.artifact_digest.as_deref(),
-        Some(expected.as_str())
+        result
+            .plan
+            .binding
+            .as_ref()
+            .and_then(|binding| binding.input_digests().first()),
+        Some(&expected)
     );
     let recorded = fs::read_to_string(&record)
         .expect("solver should record the path it was given")
@@ -623,8 +654,13 @@ fn the_version_probe_cannot_change_the_executed_bytes() {
     let true_result = true_row.result.as_ref().expect("true row result");
     assert!(true_result.is_trusted_success());
     assert_eq!(
-        true_result.artifact_digest_at_execution,
-        true_result.plan.artifact_digest
+        true_result.artifact_digest_at_execution.as_deref(),
+        true_result
+            .plan
+            .binding
+            .as_ref()
+            .and_then(|binding| binding.input_digests().first())
+            .map(String::as_str)
     );
     let cert = true_row
         .certificate
@@ -657,9 +693,7 @@ fn a_missing_input_is_a_failure_not_a_run() {
         working_directory: None,
         input_files: vec![missing.to_str().expect("missing path UTF-8").into()],
         obligation_id: Some(0),
-        statement_digest: None,
-        artifact_digest: None,
-        theorem_digests: Vec::new(),
+        binding: None,
     };
     let result = LocalProcessRunner::new().run(&plan);
     assert_eq!(result.status, ExecutionStatus::Failure);
@@ -748,8 +782,13 @@ fn the_report_has_no_module_fallback() {
     assert_eq!(second_lean.status, ExecutionStatus::Failure);
     assert!(!second_lean.is_trusted_success());
     assert_ne!(
-        second_lean.artifact_digest_at_execution,
-        second_lean.plan.artifact_digest
+        second_lean.artifact_digest_at_execution.as_deref(),
+        second_lean
+            .plan
+            .binding
+            .as_ref()
+            .and_then(|binding| binding.input_digests().first())
+            .map(String::as_str)
     );
     assert!(second.obligations[0].lean_certificate.is_none());
     assert!(
@@ -764,12 +803,11 @@ fn the_report_has_no_module_fallback() {
 
 #[test]
 fn an_unbound_plan_yields_no_certificate() {
-    // A plan that names a statement but binds no artifact certifies nothing,
-    // however trusted its transcript: no bytes were ever hashed.
+    // A plan that binds no artifact certifies nothing, however trusted its
+    // transcript: no bytes were ever hashed.
     let obligation = named_goal("unbound", true);
     let plan = InvocationPlan::smt(&SmtConfig::default(), "never-read.smt2")
-        .expect("UTF-8 path should build a plan")
-        .with_statement_digest(obligation.digest().expect("valid"));
+        .expect("UTF-8 path should build a plan");
     let result = ExecutionResult {
         plan,
         status: ExecutionStatus::Unsat,
@@ -784,10 +822,7 @@ fn an_unbound_plan_yields_no_certificate() {
     };
     assert!(result.is_trusted_success());
     assert_eq!(
-        result.certificate_for(&obligation),
-        Err(TrustError::ArtifactMismatch {
-            expected: "a bound artifact digest".into(),
-            found: None,
-        })
+        result.certificate_for(0, &obligation),
+        Err(TrustError::Unbound)
     );
 }

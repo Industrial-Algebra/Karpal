@@ -22,7 +22,14 @@ pub enum CommandKind {
 #[cfg(feature = "std")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InvocationError {
-    NonUtf8Path { role: &'static str, path: PathBuf },
+    NonUtf8Path {
+        role: &'static str,
+        path: PathBuf,
+    },
+    UnsupportedDriver {
+        driver: &'static str,
+        reason: &'static str,
+    },
 }
 
 #[cfg(feature = "std")]
@@ -31,6 +38,9 @@ impl core::fmt::Display for InvocationError {
         match self {
             Self::NonUtf8Path { role, path } => {
                 write!(f, "verification {role} is not valid UTF-8: {path:?}")
+            }
+            Self::UnsupportedDriver { driver, reason } => {
+                write!(f, "unsupported driver {driver}: {reason}")
             }
         }
     }
@@ -158,6 +168,80 @@ impl KaniConfig {
     }
 }
 
+/// What an exported artifact binds an [`InvocationPlan`] to. Only the artifact
+/// writers construct one, from the bytes they wrote and the bundle they wrote
+/// them for; callers cannot create or alter one.
+///
+/// ```compile_fail
+/// use karpal_verify::{CommandKind, PlanBinding};
+/// let _ = PlanBinding {
+///     backend: CommandKind::Smt,
+///     position: None,
+///     statement_digests: Vec::new(),
+///     input_digests: Vec::new(),
+/// };
+/// ```
+///
+/// The crate-private constructors are not callable either:
+///
+/// ```compile_fail
+/// use karpal_verify::{CommandKind, PlanBinding};
+/// let _ = PlanBinding::for_statement(
+///     CommandKind::Smt,
+///     0,
+///     String::new(),
+///     Vec::new(),
+/// );
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlanBinding {
+    backend: CommandKind,
+    position: Option<usize>,
+    statement_digests: Vec<String>,
+    input_digests: Vec<String>,
+}
+
+impl PlanBinding {
+    pub fn backend(&self) -> CommandKind {
+        self.backend
+    }
+
+    pub fn position(&self) -> Option<usize> {
+        self.position
+    }
+
+    pub fn statement_digests(&self) -> &[String] {
+        &self.statement_digests
+    }
+
+    pub fn input_digests(&self) -> &[String] {
+        &self.input_digests
+    }
+
+    pub(crate) fn for_statement(
+        backend: CommandKind,
+        position: usize,
+        statement_digest: String,
+        input_digests: Vec<String>,
+    ) -> Self {
+        Self {
+            backend,
+            position: Some(position),
+            statement_digests: vec![statement_digest],
+            input_digests,
+        }
+    }
+
+    pub(crate) fn for_module(input_digests: Vec<String>, theorem_digests: Vec<String>) -> Self {
+        Self {
+            backend: CommandKind::Lean,
+            position: None,
+            statement_digests: theorem_digests,
+            input_digests,
+        }
+    }
+}
+
 /// Dry-run invocation plan for an external tool.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InvocationPlan {
@@ -167,20 +251,9 @@ pub struct InvocationPlan {
     pub working_directory: Option<String>,
     pub input_files: Vec<String>,
     pub obligation_id: Option<usize>,
-    /// Canonical digest of the obligation this plan verifies: `Some` for
-    /// single-statement plans and `None` for a module-level Lean plan. A
-    /// module-level Lean plan instead carries `artifact_digest =
-    /// Some(sha256(module bytes))`, `statement_digest = None`, and the ordered
-    /// theorem digests in `theorem_digests` (one per bundled obligation, in
-    /// order).
-    pub statement_digest: Option<String>,
-    /// SHA-256 of the exported bytes of `input_files[0]` (`Some` for every
-    /// validated plan, including a module-level Lean plan whose bytes are the
-    /// module source).
-    pub artifact_digest: Option<String>,
-    /// Ordered statement digests of the theorems contained in a module-level
-    /// Lean plan; empty for single-statement plans.
-    pub theorem_digests: Vec<String>,
+    /// Set only by the artifact writers; `None` means unbound: the plan runs
+    /// as a bare command and certifies nothing.
+    pub binding: Option<PlanBinding>,
 }
 
 impl InvocationPlan {
@@ -189,18 +262,8 @@ impl InvocationPlan {
         self
     }
 
-    pub fn with_statement_digest(mut self, digest: impl Into<String>) -> Self {
-        self.statement_digest = Some(digest.into());
-        self
-    }
-
-    pub fn with_artifact_digest(mut self, digest: impl Into<String>) -> Self {
-        self.artifact_digest = Some(digest.into());
-        self
-    }
-
-    pub fn with_theorem_digests(mut self, digests: Vec<String>) -> Self {
-        self.theorem_digests = digests;
+    pub(crate) fn bound(mut self, binding: PlanBinding) -> Self {
+        self.binding = Some(binding);
         self
     }
 
@@ -237,9 +300,7 @@ impl InvocationPlan {
             working_directory,
             input_files: vec![path_to_string(&script, "script")?],
             obligation_id: None,
-            statement_digest: None,
-            artifact_digest: None,
-            theorem_digests: Vec::new(),
+            binding: None,
         })
     }
 
@@ -261,9 +322,7 @@ impl InvocationPlan {
                     working_directory,
                     input_files: vec![path_to_string(&module, "module")?],
                     obligation_id: None,
-                    statement_digest: None,
-                    artifact_digest: None,
-                    theorem_digests: Vec::new(),
+                    binding: None,
                 })
             }
             LeanDriver::LakeEnv => {
@@ -288,39 +347,13 @@ impl InvocationPlan {
                         path_to_string(&root.join("lean-toolchain"), "module")?,
                     ],
                     obligation_id: None,
-                    statement_digest: None,
-                    artifact_digest: None,
-                    theorem_digests: Vec::new(),
+                    binding: None,
                 })
             }
-            LeanDriver::LakeBuild => {
-                let lean_dir = module.parent().unwrap_or_else(|| Path::new("."));
-                let root = lean_dir.parent().unwrap_or(lean_dir);
-                let working_directory = path_to_string(root, "working directory")?;
-                let module_target = module
-                    .file_stem()
-                    .and_then(|stem| stem.to_str())
-                    .unwrap_or("Main")
-                    .to_string();
-                let mut args = config.lake_args.clone();
-                args.push("build".into());
-                args.push(module_target);
-                Ok(Self {
-                    kind: CommandKind::Lean,
-                    executable: config.lake_executable.clone(),
-                    args,
-                    working_directory: Some(working_directory),
-                    input_files: vec![
-                        path_to_string(&module, "module")?,
-                        path_to_string(&root.join("lakefile.lean"), "module")?,
-                        path_to_string(&root.join("lean-toolchain"), "module")?,
-                    ],
-                    obligation_id: None,
-                    statement_digest: None,
-                    artifact_digest: None,
-                    theorem_digests: Vec::new(),
-                })
-            }
+            LeanDriver::LakeBuild => Err(InvocationError::UnsupportedDriver {
+                driver: "LakeBuild",
+                reason: "the runner cannot bind a project build to one module; use LakeEnv or Direct",
+            }),
         }
     }
 
@@ -346,9 +379,7 @@ impl InvocationPlan {
             working_directory,
             input_files: vec![path_to_string(&harness, "harness")?],
             obligation_id: None,
-            statement_digest: None,
-            artifact_digest: None,
-            theorem_digests: Vec::new(),
+            binding: None,
         })
     }
 }
@@ -414,9 +445,7 @@ mod tests {
             working_directory: None,
             input_files: vec!["My File.lean".into()],
             obligation_id: None,
-            statement_digest: None,
-            artifact_digest: None,
-            theorem_digests: Vec::new(),
+            binding: None,
         };
         assert!(plan.render_shell().contains("'My File.lean'"));
     }
@@ -460,25 +489,18 @@ mod tests {
     #[cfg(feature = "std")]
     #[test]
     fn lean_project_plan_can_use_lake_build() {
-        let plan = InvocationPlan::lean(
+        let error = InvocationPlan::lean(
             &LeanConfig::default().with_driver(LeanDriver::LakeBuild),
             std::path::PathBuf::from("target/verify/lean/KarpalVerify.lean"),
         )
-        .expect("UTF-8 path should build");
-        assert_eq!(plan.kind, CommandKind::Lean);
-        assert_eq!(plan.executable, "lake");
-        assert_eq!(plan.working_directory.as_deref(), Some("target/verify"));
-        assert_eq!(plan.args, vec!["build", "KarpalVerify"]);
-        assert!(
-            plan.input_files
-                .iter()
-                .any(|path| path.ends_with("lakefile.lean"))
-        );
-        assert!(
-            plan.input_files
-                .iter()
-                .any(|path| path.ends_with("lean-toolchain"))
-        );
+        .expect_err("LakeBuild must be refused at construction");
+        assert!(matches!(
+            error,
+            InvocationError::UnsupportedDriver {
+                driver: "LakeBuild",
+                ..
+            }
+        ));
     }
 
     #[cfg(feature = "std")]

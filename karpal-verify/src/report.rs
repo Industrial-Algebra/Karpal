@@ -72,10 +72,12 @@ impl ObligationReport {
             if !result.is_trusted_success() {
                 return false;
             }
-            if result.plan.statement_digest.is_some() || result.plan.artifact_digest.is_some() {
-                return result.certificate_for(&self.obligation).is_ok();
+            if result.plan.binding.is_some() {
+                return result
+                    .certificate_for(self.obligation_id, &self.obligation)
+                    .is_ok();
             }
-            true
+            false
         })
     }
 
@@ -537,6 +539,7 @@ fn evaluate_slot(
     result: ExecutionResult,
     expected_kind: crate::CommandKind,
     expected_position: Option<usize>,
+    position: usize,
     obligation: &Obligation,
 ) -> ExecutionResult {
     if result.plan.kind != expected_kind {
@@ -553,13 +556,14 @@ fn evaluate_slot(
     ) {
         return result;
     }
-    match result.certificate_for(obligation) {
+    match result.certificate_for(position, obligation) {
         Err(crate::TrustError::Invalid(_)) | Err(crate::TrustError::Mismatch { .. }) => {
             wrong_subject_result(&result.plan, "statement")
         }
         Err(crate::TrustError::ArtifactMismatch { .. }) => {
             wrong_subject_result(&result.plan, "artifact")
         }
+        Err(crate::TrustError::Unbound) => wrong_subject_result(&result.plan, "unbound"),
         Ok(_) => result,
     }
 }
@@ -594,11 +598,11 @@ pub fn execute_report(
         let (result, certificate) = match artifacts.plan(crate::CommandKind::Smt, id) {
             Some(plan) => {
                 let raw = run_checked(runner, plan);
-                let checked = evaluate_slot(raw, crate::CommandKind::Smt, Some(id), obligation);
+                let checked = evaluate_slot(raw, crate::CommandKind::Smt, Some(id), id, obligation);
                 let certificate = if checked.status == ExecutionStatus::DryRun {
                     None
                 } else {
-                    certificate_for_obligation(&checked, obligation, artifact_path.clone())
+                    certificate_for_obligation(&checked, id, obligation, artifact_path.clone())
                         .unwrap_or(None)
                 };
                 (Some(checked), certificate)
@@ -614,11 +618,12 @@ pub fn execute_report(
         let (kani_result, kani_certificate) = match artifacts.plan(crate::CommandKind::Kani, id) {
             Some(plan) => {
                 let raw = run_checked(runner, plan);
-                let checked = evaluate_slot(raw, crate::CommandKind::Kani, Some(id), obligation);
+                let checked =
+                    evaluate_slot(raw, crate::CommandKind::Kani, Some(id), id, obligation);
                 let certificate = if checked.status == ExecutionStatus::DryRun {
                     None
                 } else {
-                    certificate_for_obligation(&checked, obligation, kani_artifact_path.clone())
+                    certificate_for_obligation(&checked, id, obligation, kani_artifact_path.clone())
                         .unwrap_or(None)
                 };
                 (Some(checked), certificate)
@@ -648,10 +653,11 @@ pub fn execute_report(
             .unwrap_or_default();
         let mut lean_certificate = None;
         if let Some(result) = lean_result.take() {
-            let checked = evaluate_slot(result, crate::CommandKind::Lean, None, obligation);
+            let checked = evaluate_slot(result, crate::CommandKind::Lean, None, id, obligation);
             if checked.status != ExecutionStatus::DryRun {
                 lean_certificate = certificate_for_witness(
                     &checked,
+                    id,
                     obligation,
                     lean_record.map(|record| record.path.clone()),
                 );
@@ -768,10 +774,11 @@ pub fn execute_report(
 
 fn certificate_for_obligation(
     result: &ExecutionResult,
+    position: usize,
     obligation: &Obligation,
     artifact_path: Option<String>,
 ) -> Result<Option<Certificate>, crate::TrustError> {
-    let Some(mut cert) = result.certificate_for(obligation)? else {
+    let Some(mut cert) = result.certificate_for(position, obligation)? else {
         return Ok(None);
     };
     if cert.artifact_path.is_none()
@@ -784,10 +791,11 @@ fn certificate_for_obligation(
 
 fn certificate_for_witness(
     result: &ExecutionResult,
+    position: usize,
     obligation: &Obligation,
     artifact_path: Option<String>,
 ) -> Option<Certificate> {
-    let mut cert = match certificate_for_obligation(result, obligation, artifact_path) {
+    let mut cert = match certificate_for_obligation(result, position, obligation, artifact_path) {
         Ok(Some(cert)) => cert,
         Ok(None) | Err(_) => return None,
     };
@@ -935,7 +943,10 @@ mod tests {
                             malformed_lines: Vec::new(),
                         }
                     }),
-                    artifact_digest_at_execution: plan.artifact_digest.clone(),
+                    artifact_digest_at_execution: plan
+                        .binding
+                        .as_ref()
+                        .and_then(|binding| binding.input_digests().first().cloned()),
                     output_truncated: false,
                 }
             }
@@ -1082,7 +1093,10 @@ mod tests {
                             malformed_lines: Vec::new(),
                         }
                     }),
-                    artifact_digest_at_execution: plan.artifact_digest.clone(),
+                    artifact_digest_at_execution: plan
+                        .binding
+                        .as_ref()
+                        .and_then(|binding| binding.input_digests().first().cloned()),
                     output_truncated: false,
                 }
             }
@@ -1172,7 +1186,10 @@ mod tests {
                             malformed_lines: Vec::new(),
                         }
                     }),
-                    artifact_digest_at_execution: plan.artifact_digest.clone(),
+                    artifact_digest_at_execution: plan
+                        .binding
+                        .as_ref()
+                        .and_then(|binding| binding.input_digests().first().cloned()),
                     output_truncated: false,
                 }
             }

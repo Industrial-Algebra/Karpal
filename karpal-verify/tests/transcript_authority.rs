@@ -9,9 +9,9 @@ mod sh;
 #[cfg(unix)]
 use karpal_verify::LocalProcessRunner;
 use karpal_verify::{
-    CommandKind, ExecutionResult, ExecutionStatus, InvocationPlan, LeanDiagnostic, LeanOutput,
-    Obligation, Origin, SmtOutput, SmtVerdict, Sort, VerifierRunner, hash::sha256_hex,
-    parse_lean_output, parse_smt_output,
+    ArtifactLayout, CommandKind, ExecutionResult, ExecutionStatus, InvocationPlan, LeanConfig,
+    LeanDiagnostic, LeanOutput, Obligation, ObligationBundle, Origin, SmtConfig, SmtOutput,
+    SmtVerdict, Sort, VerifierRunner, parse_lean_output, parse_smt_output, write_bundle_artifacts,
 };
 
 #[cfg(unix)]
@@ -212,9 +212,7 @@ fn sample_plan(kind: CommandKind) -> InvocationPlan {
         working_directory: None,
         input_files: Vec::new(),
         obligation_id: None,
-        statement_digest: None,
-        artifact_digest: None,
-        theorem_digests: Vec::new(),
+        binding: None,
     }
 }
 
@@ -235,19 +233,26 @@ fn run_script(kind: CommandKind, script: &str) -> ExecutionResult {
 }
 
 #[cfg(unix)]
-fn run_bound_script(kind: CommandKind, script: &str, obligation: &Obligation) -> ExecutionResult {
+fn run_bound_script(_kind: CommandKind, script: &str, obligation: &Obligation) -> ExecutionResult {
     let _data = sh::acquire();
     let tool = sh::sh_tool(script);
-    let (artifact, artifact_digest) = sh::data_file("(; bound artifact)\n");
-    let artifact = artifact
-        .to_str()
-        .expect("fixture path is UTF-8")
-        .to_string();
-    let mut plan = sh::plan_on(kind, &tool)
-        .with_statement_digest(sha256_hex(obligation.canonical().as_bytes()));
-    plan.input_files = vec![artifact.clone()];
-    plan.artifact_digest = Some(artifact_digest);
-    plan.args.push(artifact);
+    let bundle =
+        ObligationBundle::new("bound", Origin::new("crate", "item")).with(obligation.clone());
+    let layout = ArtifactLayout::new(tool.with_extension("bound"));
+    let batch = write_bundle_artifacts(
+        &bundle,
+        &layout,
+        "Bound",
+        &SmtConfig::default(),
+        &LeanConfig::new(tool.to_str().expect("fixture path is UTF-8")),
+    )
+    .expect("bound artifacts should be written");
+    let plan = batch
+        .plans
+        .iter()
+        .find(|plan| plan.kind == CommandKind::Lean)
+        .expect("Lean plan should exist")
+        .clone();
     let result = LocalProcessRunner::new().run(&plan);
     sh::cleanup();
     assert!(
@@ -552,7 +557,7 @@ fn a_json_error_diagnostic_with_spaces_is_an_error() {
     assert!(!result.is_trusted_success());
     assert!(
         result
-            .certificate_for(&obligation)
+            .certificate_for(0, &obligation)
             .expect("statement is bound")
             .is_none()
     );
