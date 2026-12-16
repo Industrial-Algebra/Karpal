@@ -1179,5 +1179,4 @@ fn a_truncated_transcript_is_never_trusted() {
     assert!(result.output_truncated);
     assert!(!result.is_trusted_success());
     assert!(matches!(result.certificate_for(0, &obligation), Ok(None)));
-    sh::cleanup();
 }
