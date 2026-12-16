@@ -9,10 +9,11 @@ mod sh;
 use std::fs;
 
 use karpal_verify::{
-    ArtifactLayout, CommandKind, ExecutionResult, ExecutionStatus, InvocationError, InvocationPlan,
-    LeanConfig, LeanDriver, LocalProcessRunner, Obligation, ObligationBundle, ObligationReport,
-    Origin, SmtConfig, Sort, TrustError, VerifierRunner, dry_run_bundle_artifacts, execute_report,
-    hash::sha256_hex, parse_lean_output, parse_smt_output, write_bundle_artifacts,
+    ArtifactError, ArtifactLayout, CommandKind, ExecutionResult, ExecutionStatus, InvocationError,
+    InvocationPlan, LeanConfig, LeanDriver, LocalProcessRunner, Obligation, ObligationBundle,
+    ObligationReport, Origin, SmtConfig, Sort, TrustError, VerifierRunner,
+    dry_run_bundle_artifacts, execute_report, hash::sha256_hex, parse_lean_output,
+    parse_smt_output, write_bundle_artifacts,
 };
 
 fn digest(obligation: &Obligation) -> String {
@@ -563,8 +564,29 @@ fn project_inputs_are_hashed_against_the_binding() {
         marker.exists(),
         "the restored plan should execute the fixture"
     );
+
+    let unreadable_root = temp_root("project_input_unreadable");
+    fs::create_dir_all(&unreadable_root).expect("unreadable root should be created");
+    let unreadable_lakefile = unreadable_root.join("lakefile.lean");
+    fs::create_dir(&unreadable_lakefile).expect("lakefile path should be a directory");
+    let error = write_bundle_artifacts(
+        &bundle,
+        &ArtifactLayout::new(&unreadable_root),
+        "LakeProject",
+        &SmtConfig::default(),
+        &lean,
+    )
+    .expect_err("an unreadable project input must fail the export");
+    match error {
+        ArtifactError::Io(message) => assert!(
+            message.contains(&unreadable_lakefile.display().to_string()),
+            "Io message should name the unreadable project input: {message}"
+        ),
+        other => panic!("expected ArtifactError::Io, got {other:?}"),
+    }
     sh::cleanup();
     let _ = fs::remove_dir_all(&root);
+    let _ = fs::remove_dir_all(&unreadable_root);
 }
 
 #[test]

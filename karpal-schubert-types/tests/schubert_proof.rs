@@ -12,7 +12,6 @@ use karpal_schubert_types::{
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Sigma1;
 
-#[allow(dead_code)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Sigma2;
 

@@ -1,7 +1,7 @@
 // Copyright (C) 2026 Industrial Algebra
 // SPDX-License-Identifier: Apache-2.0
 
-use karpal_schubert_types::{IntersectionKind, SchubertType, check_intersection};
+use karpal_schubert_types::{Intersection, IntersectionKind, SchubertType, check_intersection};
 
 // ---------------------------------------------------------------------------
 // SchubertType construction

@@ -460,7 +460,12 @@ pub fn write_bundle_artifacts(
     });
 
     let lakefile_path = layout.root.join("lakefile.lean");
-    fs::write(&lakefile_path, lean_project.render_lakefile())?;
+    fs::write(&lakefile_path, lean_project.render_lakefile()).map_err(|error| {
+        ArtifactError::Io(format!(
+            "cannot write project input {}: {error}",
+            lakefile_path.display()
+        ))
+    })?;
     records.push(ArtifactRecord {
         id: None,
         name: "lakefile".into(),
@@ -469,7 +474,12 @@ pub fn write_bundle_artifacts(
     });
 
     let toolchain_path = layout.root.join("lean-toolchain");
-    fs::write(&toolchain_path, lean_project.render_toolchain())?;
+    fs::write(&toolchain_path, lean_project.render_toolchain()).map_err(|error| {
+        ArtifactError::Io(format!(
+            "cannot write project input {}: {error}",
+            toolchain_path.display()
+        ))
+    })?;
     records.push(ArtifactRecord {
         id: None,
         name: "lean_toolchain".into(),
@@ -482,22 +492,16 @@ pub fn write_bundle_artifacts(
         LeanDriver::Direct => vec![module_digest],
         LeanDriver::LakeEnv => {
             let lakefile_bytes = fs::read(&lakefile_path).map_err(|error| {
-                ArtifactError::Invalid(ObligationError::UnsupportedExport {
-                    backend: "artifact",
-                    reason: format!(
-                        "cannot read project input {}: {error}",
-                        lakefile_path.display()
-                    ),
-                })
+                ArtifactError::Io(format!(
+                    "cannot read project input {}: {error}",
+                    lakefile_path.display()
+                ))
             })?;
             let toolchain_bytes = fs::read(&toolchain_path).map_err(|error| {
-                ArtifactError::Invalid(ObligationError::UnsupportedExport {
-                    backend: "artifact",
-                    reason: format!(
-                        "cannot read project input {}: {error}",
-                        toolchain_path.display()
-                    ),
-                })
+                ArtifactError::Io(format!(
+                    "cannot read project input {}: {error}",
+                    toolchain_path.display()
+                ))
             })?;
             vec![
                 module_digest,

@@ -70,7 +70,8 @@ pub use artifact::{
 pub use bundle::ObligationBundle;
 #[cfg(feature = "std")]
 pub use command::{
-    CommandKind, InvocationError, InvocationPlan, KaniConfig, LeanConfig, LeanDriver, SmtConfig,
+    CommandKind, InvocationError, InvocationPlan, KaniConfig, LeanConfig, LeanDriver, PlanBinding,
+    SmtConfig,
 };
 #[cfg(any(feature = "std", feature = "alloc"))]
 pub use export::{

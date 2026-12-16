@@ -173,7 +173,7 @@ impl KaniConfig {
 /// them for; callers cannot create or alter one.
 ///
 /// ```compile_fail
-/// use karpal_verify::command::{CommandKind, PlanBinding};
+/// use karpal_verify::{CommandKind, PlanBinding};
 /// let _ = PlanBinding {
 ///     backend: CommandKind::Smt,
 ///     position: None,
@@ -185,7 +185,7 @@ impl KaniConfig {
 /// The crate-private constructors are not callable either:
 ///
 /// ```compile_fail
-/// use karpal_verify::command::{CommandKind, PlanBinding};
+/// use karpal_verify::{CommandKind, PlanBinding};
 /// let _ = PlanBinding::for_statement(
 ///     CommandKind::Smt,
 ///     0,
