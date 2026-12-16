@@ -31,7 +31,7 @@ fn a_thousand_deep_term_validates_and_canonicalizes_without_recursing() {
 
 #[test]
 fn budget_is_enforced_without_recursion() {
-    let leaves = vec![Term::bool(true); 65_537];
+    let leaves = vec![Term::bool(true); 65_536];
     let obligation = Obligation::for_property::<IsAssociative>(
         "over_budget",
         origin(),

@@ -124,15 +124,25 @@ fn every_term_node_counts_toward_the_budget() {
         Err(ObligationError::TermBudgetExceeded { nodes: 65_537 })
     );
 
-    // The flat boundary shape: `full` is accepted, `over` is rejected at the
-    // same node count.
-    let full = obligation("full", Term::and(vec![Term::bool(true); 65_536]));
+    // The flat boundary shape: 65,535 leaves plus the root connective is
+    // exactly 65,536 nodes; one more leaf exceeds the budget at 65,537, and
+    // the probe's two-over shape at 65,538.
+    let full = obligation("full", Term::and(vec![Term::bool(true); 65_535]));
     assert_eq!(full.validate(), Ok(()));
     assert!(full.digest().is_ok());
-    let flat_over = obligation("flat_over", Term::and(vec![Term::bool(true); 65_537]));
+    let flat_over = obligation("flat_over", Term::and(vec![Term::bool(true); 65_536]));
     assert_eq!(
         flat_over.validate(),
         Err(ObligationError::TermBudgetExceeded { nodes: 65_537 })
+    );
+    assert_eq!(
+        flat_over.digest().map(|_| ()),
+        Err(ObligationError::TermBudgetExceeded { nodes: 65_537 })
+    );
+    let flat_over_two = obligation("flat_over_two", Term::and(vec![Term::bool(true); 65_537]));
+    assert_eq!(
+        flat_over_two.validate(),
+        Err(ObligationError::TermBudgetExceeded { nodes: 65_538 })
     );
 }
 
@@ -145,23 +155,27 @@ fn empty_connectives_count_toward_the_budget() {
         }
         term
     };
-    let nested_at_budget = obligation("nested_at_budget", nested(65_536));
+    // 65,535 wrappers plus the Bool leaf is exactly 65,536 nodes; one more
+    // wrapper exceeds the budget at 65,537.
+    let nested_at_budget = obligation("nested_at_budget", nested(65_535));
     assert_eq!(nested_at_budget.validate(), Ok(()));
-    let nested_over = obligation("nested_over", nested(65_537));
+    let nested_over = obligation("nested_over", nested(65_536));
     assert_eq!(
         nested_over.validate(),
         Err(ObligationError::TermBudgetExceeded { nodes: 65_537 })
     );
 
-    // Each bare empty conjunction/disjunction counts as one node.
+    // Each bare empty conjunction/disjunction counts as one node, and the
+    // root conjunction counts as one: 65,535 empty children plus the root is
+    // exactly 65,536; 65,536 children exceed at 65,537.
     let empty_ands = obligation(
         "empty_ands_at_budget",
-        Term::and((0..65_536).map(|_| Term::And(vec![]))),
+        Term::and((0..65_535).map(|_| Term::And(vec![]))),
     );
     assert_eq!(empty_ands.validate(), Ok(()));
     let empty_ands_over = obligation(
         "empty_ands_over",
-        Term::and((0..65_537).map(|_| Term::And(vec![]))),
+        Term::and((0..65_536).map(|_| Term::And(vec![]))),
     );
     assert_eq!(
         empty_ands_over.validate(),
@@ -170,12 +184,12 @@ fn empty_connectives_count_toward_the_budget() {
 
     let empty_ors = obligation(
         "empty_ors_at_budget",
-        Term::and((0..65_536).map(|_| Term::Or(vec![]))),
+        Term::and((0..65_535).map(|_| Term::Or(vec![]))),
     );
     assert_eq!(empty_ors.validate(), Ok(()));
     let empty_ors_over = obligation(
         "empty_ors_over",
-        Term::and((0..65_537).map(|_| Term::Or(vec![]))),
+        Term::and((0..65_536).map(|_| Term::Or(vec![]))),
     );
     assert_eq!(
         empty_ors_over.validate(),

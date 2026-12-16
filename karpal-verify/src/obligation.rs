@@ -952,9 +952,9 @@ impl Obligation {
     /// term sorts, and the total term-node budget.
     ///
     /// Every term node counts toward [`TERM_NODE_BUDGET`]: leaves,
-    /// applications, arithmetic, connectives (empty ones included), and
-    /// quantifier-free structural nodes across declared symbol bodies,
-    /// assumptions, and the conclusion.
+    /// applications, arithmetic, connectives (empty ones included, the root
+    /// connective included), and quantifier-free structural nodes across
+    /// declared symbol bodies, assumptions, and the conclusion.
     pub fn validate(&self) -> Result<(), ObligationError> {
         if self.name.is_empty() {
             return Err(ObligationError::EmptyName);
@@ -1092,7 +1092,7 @@ impl Obligation {
     ///
     /// Validation applies the term-node budget: every term node counts,
     /// whether leaf, application, arithmetic, or connective (empty connectives
-    /// included).
+    /// and the root connective included).
     pub fn digest(&self) -> Result<String, ObligationError> {
         self.validate()?;
         Ok(crate::hash::sha256_hex(self.canonical().as_bytes()))
@@ -1107,7 +1107,7 @@ impl Obligation {
     /// is encoded in full — the term-node budget is a validation rule, not an
     /// encoding rule. Validation checks the budget, where every term node
     /// counts (leaves, applications, arithmetic, connectives including empty
-    /// ones).
+    /// ones and the root connective).
     pub fn canonical(&self) -> String {
         let mut out = String::new();
         out.push_str("karpal-obligation 2\n");
@@ -1895,7 +1895,8 @@ impl Obligation {
 
 /// Maximum number of term nodes in one obligation across declared symbol
 /// bodies, assumptions, and the conclusion. Every term node counts: leaves,
-/// applications, arithmetic, and connectives including empty `And`/`Or`.
+/// applications, arithmetic, and connectives including empty `And`/`Or` and
+/// the root connective.
 const TERM_NODE_BUDGET: usize = 65_536;
 
 fn write_name(out: &mut String, name: &str) {
@@ -1914,38 +1915,29 @@ fn ensure_nonempty_sort(sort: &Sort) -> Result<(), ObligationError> {
 }
 
 fn count_term_nodes(term: &Term) -> usize {
-    // Every term node counts, including connectives and empty `And`/`Or`.
-    // The non-empty top-level conjunction/disjunction is the obligation's
-    // top-level grouping and is counted through its operands (so the flat
-    // 65,536/65,537-leaf boundary and nested connective boundaries agree).
-    let mut stack: Vec<(&Term, bool)> = vec![(term, true)];
+    // Every term node counts, including connectives (empty or not) and the
+    // root connective.
+    let mut stack = vec![term];
     let mut count = 0usize;
-    while let Some((current, is_root)) = stack.pop() {
+    while let Some(current) = stack.pop() {
+        count += 1;
         match current {
-            Term::Var(_) | Term::Bool(_) | Term::Int(_) => count += 1,
+            Term::Var(_) | Term::Bool(_) | Term::Int(_) => {}
             Term::App { args, .. } | Term::Arith { args, .. } => {
-                count += 1;
                 for arg in args.iter().rev() {
-                    stack.push((arg, false));
+                    stack.push(arg);
                 }
             }
             Term::Eq(left, right) | Term::Implies(left, right) => {
-                count += 1;
-                stack.push((right, false));
-                stack.push((left, false));
+                stack.push(right);
+                stack.push(left);
             }
             Term::And(terms) | Term::Or(terms) => {
-                if !(is_root && !terms.is_empty()) {
-                    count += 1;
-                }
                 for item in terms.iter().rev() {
-                    stack.push((item, false));
+                    stack.push(item);
                 }
             }
-            Term::Not(inner) => {
-                count += 1;
-                stack.push((inner, false));
-            }
+            Term::Not(inner) => stack.push(inner),
         }
     }
     count
