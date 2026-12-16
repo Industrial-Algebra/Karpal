@@ -480,7 +480,8 @@ impl Obligation {
     /// different signatures is an error reported by [`Obligation::validate`]
     /// as [`ObligationError::DuplicateDeclaration`]. The symbol path interns
     /// by `PartialEq`; variable declarations are pushed unchanged so repeated
-    /// variables remain a duplicate-declaration error.
+    /// variables remain a duplicate-declaration error. Only symbol
+    /// declarations are interned.
     pub fn with_decl(mut self, declaration: Declaration) -> Self {
         match declaration {
             Declaration::Symbol(symbol) => {
@@ -498,6 +499,8 @@ impl Obligation {
     ///
     /// Identical declarations are interned; a name declared twice with two
     /// different signatures is an error reported by [`Obligation::validate`].
+    /// Only symbol declarations are interned; duplicate quantified variables
+    /// remain [`ObligationError::DuplicateDeclaration`].
     pub fn with_symbol(self, declaration: SymbolDeclaration) -> Self {
         self.with_decl(Declaration::Symbol(declaration))
     }

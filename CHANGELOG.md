@@ -54,6 +54,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`karpal-verify` — breaking: `InvocationPlan::{smt, lean, kani}` return `Result<Self, InvocationError>` (U14).** Non-UTF-8 script, module, harness and working-directory paths are typed `InvocationError::NonUtf8Path` errors instead of panics.
 - **`karpal-verify` — breaking: `ArtifactLayout::validate` and `ArtifactError::{NonUtf8Dir, Invocation}` are new (U14).** Artifact entry points validate the root and every subdirectory; non-UTF-8 subdirectories are typed errors and plan-construction errors propagate.
 - **`karpal-verify` — summaries distinguish executed, unrun and failed (U14).** `VerificationReport::{executed_count, unrun_count}` and `BackendFailure` / `failed_backend_details` are added; `failed_backends` includes failed SMT results in report order, `unrun_count` is serialized in JSON and Markdown, and `is_success` is false when nothing ran.
+- **`karpal-verify` — `with_decl`/`with_symbol` intern symbol declarations only; duplicate quantified variables remain `DuplicateDeclaration` (U20).**
+- **`karpal-verify` — GPU builders' binders are allocated independently of the parameter label, never colliding with their own predicates (U20).**
+- **`karpal-verify` — `assume_checked`'s documented contract states that `matches_obligation` checks only the certificate-to-obligation digest and `P`-for-`T` correspondence remains the caller's condition; no API change (U20).**
 
 ### Fixed (0.10 audit)
 

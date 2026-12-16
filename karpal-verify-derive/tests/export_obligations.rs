@@ -120,6 +120,35 @@ fn macro_exports_lattice_bundle() {
 }
 
 #[test]
+fn derived_group_passes_identity_and_inverse_in_order() {
+    let bundle = GroupLike::karpal_obligation_bundle();
+    let canonical = |name: &str| {
+        bundle
+            .obligations()
+            .iter()
+            .find(|obligation| obligation.name == name)
+            .unwrap_or_else(|| panic!("group bundle should contain `{name}`"))
+            .canonical()
+    };
+    assert_eq!(
+        canonical("left_identity"),
+        "karpal-obligation 2\nname 13:left_identity\nproperty 15:HasLeftIdentity\norigin 7:example :: 9:GroupLike\ntier External\nvariable 2:x0 : Int\nsymbol 7:combine ( 1:a : Int , 1:b : Int ) : Int uninterpreted\nsymbol 5:empty () : Int uninterpreted\nconclude (= (app 7:combine 2 (app 5:empty 0) (var 2:x0)) (var 2:x0))\n"
+    );
+    assert_eq!(
+        canonical("right_identity"),
+        "karpal-obligation 2\nname 14:right_identity\nproperty 16:HasRightIdentity\norigin 7:example :: 9:GroupLike\ntier External\nvariable 2:x0 : Int\nsymbol 7:combine ( 1:a : Int , 1:b : Int ) : Int uninterpreted\nsymbol 5:empty () : Int uninterpreted\nconclude (= (app 7:combine 2 (var 2:x0) (app 5:empty 0)) (var 2:x0))\n"
+    );
+    assert_eq!(
+        canonical("left_inverse"),
+        "karpal-obligation 2\nname 12:left_inverse\nproperty 12:left inverse\norigin 7:example :: 9:GroupLike\ntier External\nvariable 2:x0 : Int\nsymbol 7:combine ( 1:a : Int , 1:b : Int ) : Int uninterpreted\nsymbol 5:empty () : Int uninterpreted\nsymbol 6:invert ( 1:a : Int ) : Int uninterpreted\nconclude (= (app 7:combine 2 (app 6:invert 1 (var 2:x0)) (var 2:x0)) (app 5:empty 0))\n"
+    );
+    assert_eq!(
+        canonical("right_inverse"),
+        "karpal-obligation 2\nname 13:right_inverse\nproperty 13:right inverse\norigin 7:example :: 9:GroupLike\ntier External\nvariable 2:x0 : Int\nsymbol 7:combine ( 1:a : Int , 1:b : Int ) : Int uninterpreted\nsymbol 5:empty () : Int uninterpreted\nsymbol 6:invert ( 1:a : Int ) : Int uninterpreted\nconclude (= (app 7:combine 2 (var 2:x0) (app 6:invert 1 (var 2:x0))) (app 5:empty 0))\n"
+    );
+}
+
+#[test]
 fn derive_multiplication_uses_mul() {
     let bundle = RingLike::karpal_obligation_bundle();
     let obligation = bundle

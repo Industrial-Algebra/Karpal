@@ -1,10 +1,8 @@
 // Copyright (C) 2026 Industrial Algebra
 // SPDX-License-Identifier: Apache-2.0
 
-#[cfg(all(not(feature = "std"), test))]
-use alloc::format;
 #[cfg(not(feature = "std"))]
-use alloc::{string::String, vec, vec::Vec};
+use alloc::{format, string::String, vec, vec::Vec};
 #[cfg(feature = "std")]
 use std::{string::String, vec, vec::Vec};
 
@@ -73,23 +71,25 @@ impl GpuObligationBundle {
     }
 
     pub fn with_buffer_alignment(mut self, buffer: impl Into<String>, alignment: i64) -> Self {
-        let buffer = buffer.into();
+        let label = buffer.into();
+        let predicate = aligned_to_symbol();
+        let binder = fresh_binder(&label, &[predicate.name.as_str()]);
         let property = if alignment == 16 {
             IsBufferAlignedTo16::NAME
         } else {
             "IsBufferAligned"
         };
         self.bundle.push(Obligation {
-            name: format_obligation_name(&buffer, "buffer_alignment"),
+            name: format_obligation_name(&label, "buffer_alignment"),
             property,
             declarations: vec![
-                Declaration::variable(buffer.clone(), Sort::Int),
-                Declaration::Symbol(aligned_to_symbol()),
+                Declaration::variable(binder.clone(), Sort::Int),
+                Declaration::Symbol(predicate),
             ],
             assumptions: Vec::new(),
             conclusion: Term::and(vec![
                 literal_gt(alignment, 0),
-                Term::app("aligned_to", [Term::var(buffer), Term::int(alignment)]),
+                Term::app("aligned_to", [Term::var(binder), Term::int(alignment)]),
             ]),
             origin: self.bundle.origin.clone(),
             tier: VerificationTier::External,
@@ -98,18 +98,20 @@ impl GpuObligationBundle {
     }
 
     pub fn with_workgroup_divisibility(mut self, symbol: impl Into<String>, divisor: i64) -> Self {
-        let symbol = symbol.into();
+        let label = symbol.into();
+        let predicate = divisible_by_symbol();
+        let binder = fresh_binder(&label, &[predicate.name.as_str()]);
         self.bundle.push(Obligation {
-            name: format_obligation_name(&symbol, "workgroup_divisibility"),
+            name: format_obligation_name(&label, "workgroup_divisibility"),
             property: IsWorkgroupSizeDivisible::NAME,
             declarations: vec![
-                Declaration::variable(symbol.clone(), Sort::Int),
-                Declaration::Symbol(divisible_by_symbol()),
+                Declaration::variable(binder.clone(), Sort::Int),
+                Declaration::Symbol(predicate),
             ],
             assumptions: Vec::new(),
             conclusion: Term::and(vec![
                 literal_gt(divisor, 0),
-                Term::app("divisible_by", [Term::var(symbol), Term::int(divisor)]),
+                Term::app("divisible_by", [Term::var(binder), Term::int(divisor)]),
             ]),
             origin: self.bundle.origin.clone(),
             tier: VerificationTier::External,
@@ -118,20 +120,22 @@ impl GpuObligationBundle {
     }
 
     pub fn with_dispatch_limit(mut self, symbol: impl Into<String>, limit: i64) -> Self {
-        let symbol = symbol.into();
+        let label = symbol.into();
+        let predicate = within_dispatch_limit_symbol();
+        let binder = fresh_binder(&label, &[predicate.name.as_str()]);
         self.bundle.push(Obligation {
-            name: format_obligation_name(&symbol, "dispatch_limit"),
+            name: format_obligation_name(&label, "dispatch_limit"),
             property: IsDispatchWithinLimits::NAME,
             declarations: vec![
-                Declaration::variable(symbol.clone(), Sort::Int),
-                Declaration::Symbol(within_dispatch_limit_symbol()),
+                Declaration::variable(binder.clone(), Sort::Int),
+                Declaration::Symbol(predicate),
             ],
             assumptions: Vec::new(),
             conclusion: Term::and(vec![
                 literal_le(0, limit),
                 Term::app(
                     "within_dispatch_limit",
-                    [Term::var(symbol), Term::int(limit)],
+                    [Term::var(binder), Term::int(limit)],
                 ),
             ]),
             origin: self.bundle.origin.clone(),
@@ -141,16 +145,18 @@ impl GpuObligationBundle {
     }
 
     pub fn with_kernel_determinism(mut self, kernel: impl Into<String>) -> Self {
-        let kernel = kernel.into();
+        let label = kernel.into();
+        let predicate = deterministic_kernel_symbol();
+        let binder = fresh_binder(&label, &[predicate.name.as_str()]);
         self.bundle.push(Obligation {
-            name: format_obligation_name(&kernel, "kernel_determinism"),
+            name: format_obligation_name(&label, "kernel_determinism"),
             property: IsMSLKernelDeterministic::NAME,
             declarations: vec![
-                Declaration::variable(kernel.clone(), Sort::Int),
-                Declaration::Symbol(deterministic_kernel_symbol()),
+                Declaration::variable(binder.clone(), Sort::Int),
+                Declaration::Symbol(predicate),
             ],
             assumptions: Vec::new(),
-            conclusion: Term::app("deterministic_kernel", [Term::var(kernel)]),
+            conclusion: Term::app("deterministic_kernel", [Term::var(binder)]),
             origin: self.bundle.origin.clone(),
             tier: VerificationTier::External,
         });
@@ -186,14 +192,16 @@ impl GpuObligationBundle {
         threshold: i64,
         trials: u32,
     ) -> Self {
-        let kernel = kernel.into();
+        let label = kernel.into();
+        let predicate = numerically_correct_under_exact_match_symbol();
+        let binder = fresh_binder(&label, &[predicate.name.as_str()]);
         let trials = i64::from(trials);
         self.bundle.push(Obligation {
-            name: format_obligation_name(&kernel, "numerical_correctness"),
+            name: format_obligation_name(&label, "numerical_correctness"),
             property: IsNumericallyCorrect::NAME,
             declarations: vec![
-                Declaration::variable(kernel.clone(), Sort::Int),
-                Declaration::Symbol(numerically_correct_under_exact_match_symbol()),
+                Declaration::variable(binder.clone(), Sort::Int),
+                Declaration::Symbol(predicate),
             ],
             assumptions: Vec::new(),
             conclusion: Term::and(vec![
@@ -201,11 +209,7 @@ impl GpuObligationBundle {
                 literal_le(1, trials),
                 Term::app(
                     "numerically_correct_under_exact_match",
-                    [
-                        Term::var(kernel.clone()),
-                        Term::int(threshold),
-                        Term::int(trials),
-                    ],
+                    [Term::var(binder), Term::int(threshold), Term::int(trials)],
                 ),
             ]),
             origin: self.bundle.origin.clone(),
@@ -216,6 +220,23 @@ impl GpuObligationBundle {
 
     pub fn into_bundle(self) -> ObligationBundle {
         self.bundle
+    }
+}
+
+fn fresh_binder(label: &str, reserved: &[&str]) -> String {
+    const CANDIDATES: [&str; 4] = ["x", "v", "x_", "karpal_x"];
+    for candidate in CANDIDATES {
+        if candidate != label && !reserved.contains(&candidate) {
+            return String::from(candidate);
+        }
+    }
+    let mut index = 0usize;
+    loop {
+        let candidate = format!("karpal_x{index}");
+        if candidate != label && !reserved.contains(&candidate.as_str()) {
+            return candidate;
+        }
+        index += 1;
     }
 }
 

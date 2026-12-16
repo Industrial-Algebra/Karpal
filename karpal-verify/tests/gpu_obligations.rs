@@ -81,6 +81,12 @@ fn numerical_correctness_constrains_the_literals() {
             .variables()
             .any(|declaration| declaration.name() == "threshold" || declaration.name() == "trials")
     );
+    let kernel = obligation
+        .variables()
+        .next()
+        .expect("numerical correctness binds the kernel variable")
+        .name()
+        .to_string();
     match &obligation.conclusion {
         Term::And(terms) => {
             assert_eq!(terms.len(), 3);
@@ -90,7 +96,7 @@ fn numerical_correctness_constrains_the_literals() {
                 terms[2],
                 Term::app(
                     "numerically_correct_under_exact_match",
-                    [Term::var("k"), Term::int(5), Term::int(100)]
+                    [Term::var(kernel), Term::int(5), Term::int(100)]
                 )
             );
         }
@@ -102,16 +108,19 @@ fn numerical_correctness_constrains_the_literals() {
         .into_bundle();
     let dispatch_obligation = &dispatch.obligations()[0];
     assert_eq!(dispatch_obligation.validate(), Ok(()));
+    let grid = dispatch_obligation
+        .variables()
+        .next()
+        .expect("dispatch limit binds the grid variable")
+        .name()
+        .to_string();
     match &dispatch_obligation.conclusion {
         Term::And(terms) => {
             assert_eq!(terms.len(), 2);
             assert_eq!(terms[0], Term::Bool(true));
             assert_eq!(
                 terms[1],
-                Term::app(
-                    "within_dispatch_limit",
-                    [Term::var("threads"), Term::int(1024)]
-                )
+                Term::app("within_dispatch_limit", [Term::var(grid), Term::int(1024)])
             );
         }
         other => panic!("expected conjunction, got {other:?}"),
@@ -212,6 +221,44 @@ fn an_out_of_range_literal_bound_makes_the_gpu_obligation_false() {
             obligation.name
         );
     }
+}
+
+#[test]
+fn gpu_binders_never_collide_with_their_predicates() {
+    let bundle = GpuObligationBundle::metal_kernel("kernel", origin())
+        .with_buffer_alignment("aligned_to", 16)
+        .with_workgroup_divisibility("divisible_by", 32)
+        .with_dispatch_limit("within_dispatch_limit", 1024)
+        .with_kernel_determinism("deterministic_kernel")
+        .with_numerical_correctness("numerically_correct_under_exact_match", 2048, 16)
+        .into_bundle();
+    assert_eq!(bundle.obligations().len(), 5);
+    for obligation in bundle.obligations() {
+        assert_eq!(
+            obligation.validate(),
+            Ok(()),
+            "{} failed: {:?}",
+            obligation.name,
+            obligation.validate()
+        );
+        let symbols: Vec<&str> = obligation
+            .symbols()
+            .map(|symbol| symbol.name.as_str())
+            .collect();
+        let variables: Vec<&str> = obligation
+            .variables()
+            .map(|declaration| declaration.name())
+            .collect();
+        assert_eq!(variables.len(), 1, "{} binds one variable", obligation.name);
+        for variable in variables {
+            assert!(
+                !symbols.contains(&variable),
+                "{} binder {variable} collides with declared symbols {symbols:?}",
+                obligation.name
+            );
+        }
+    }
+    assert_eq!(bundle.validate(), Ok(()));
 }
 
 #[test]
