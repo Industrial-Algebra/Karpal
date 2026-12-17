@@ -105,12 +105,13 @@ fn lean_definitions_scope_over_the_statement() {
     let def_line = lines
         .iter()
         .position(|line| {
-            line.trim() == "private def demo__d0 (p : Int) : Int := 1 -- demo__d0 = id"
+            line.trim()
+                == "private def «demo__d0» («p» : Int) : Int := (1 : Int) -- «demo__d0» = id"
         })
         .unwrap_or_else(|| panic!("missing private def line:\n{source}"));
     let theorem_line = lines
         .iter()
-        .position(|line| line.trim_start().starts_with("theorem demo"))
+        .position(|line| line.trim_start().starts_with("theorem «demo»"))
         .unwrap_or_else(|| panic!("missing theorem line:\n{source}"));
     assert!(
         def_line < theorem_line,
@@ -118,10 +119,10 @@ fn lean_definitions_scope_over_the_statement() {
     );
     assert_eq!(
         lines[theorem_line].trim(),
-        "theorem demo : (demo__d0 0) = 0 := by"
+        "theorem «demo» : ((«demo__d0» (0 : Int)) = (0 : Int)) := by"
     );
     assert!(
-        lines[theorem_line].contains("demo__d0"),
+        lines[theorem_line].contains("«demo__d0»"),
         "theorem statement must use the allocated definition name:\n{source}"
     );
     let proof_start = source.find(":= by").expect("theorem proof header");
@@ -399,6 +400,10 @@ fn lean_line_spans_track_the_new_layout() {
             .split_whitespace()
             .next()
             .expect("theorem name");
+        let theorem_name = theorem_name
+            .strip_prefix('«')
+            .and_then(|rest| rest.strip_suffix('»'))
+            .unwrap_or(theorem_name);
         let theorem = export
             .theorems
             .iter()

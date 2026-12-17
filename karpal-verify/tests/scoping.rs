@@ -91,20 +91,28 @@ fn exporters_agree_with_the_checker_on_function_position() {
     );
     assert!(lean.contains("k"), "Lean export should name the symbol k");
     let definition_line =
-        "private def scoping_case__d0 (x : Int) : Int := k -- scoping_case__d0 = f";
+        "private def «scoping_case__d0» («x» : Int) : Int := «k» -- «scoping_case__d0» = f";
     let definition_position = lean
         .find(definition_line)
         .unwrap_or_else(|| panic!("Lean should emit the allocated definition:\n{lean}"));
     let theorem_position = lean
-        .find("theorem scoping_case")
+        .find("theorem «scoping_case»")
         .unwrap_or_else(|| panic!("Lean should emit the theorem:\n{lean}"));
     assert!(
         definition_position < theorem_position,
         "Lean should define the allocated symbol before the theorem:\n{lean}"
     );
     assert!(
-        !lean.contains("\ndef f"),
-        "Lean must not emit a module-level def"
+        !lean.lines().any(|line| {
+            let trimmed = line.trim_start();
+            let declaration = trimmed
+                .strip_prefix("private def ")
+                .or_else(|| trimmed.strip_prefix("protected def "))
+                .or_else(|| trimmed.strip_prefix("def "));
+            declaration
+                .is_some_and(|rest| matches!(rest.split_whitespace().next(), Some("f" | "«f»")))
+        }),
+        "Lean must not emit a module-level def for f (bare or quoted):\n{lean}"
     );
     assert!(
         kani.source.contains('k'),

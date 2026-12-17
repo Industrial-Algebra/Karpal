@@ -504,7 +504,7 @@ fn a_different_script_passed_as_an_extra_argument_is_refused() {
     let true_batch = write_bundle_artifacts(
         &truth_bundle("true_goal", true),
         &ArtifactLayout::new(root.join("true")),
-        "True",
+        "TrueGoal",
         &smt,
         &LeanConfig::default(),
     )
@@ -512,7 +512,7 @@ fn a_different_script_passed_as_an_extra_argument_is_refused() {
     let false_batch = write_bundle_artifacts(
         &truth_bundle("false_goal", false),
         &ArtifactLayout::new(root.join("false")),
-        "False",
+        "FalseGoal",
         &smt,
         &LeanConfig::default(),
     )

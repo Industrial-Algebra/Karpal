@@ -13,7 +13,7 @@ use alloc::{
 use std::{
     collections::{BTreeMap, BTreeSet},
     format,
-    string::String,
+    string::{String, ToString},
     vec,
     vec::Vec,
 };
@@ -88,32 +88,15 @@ impl LeanPrelude {
         self
     }
 
-    pub fn for_obligations(obligations: &[Obligation]) -> Self {
-        let mut prelude = Self::new();
-        let mut symbols = BTreeSet::new();
-
-        for obligation in obligations {
-            for symbol in obligation.symbols() {
-                if symbol.body.is_none() {
-                    symbols.insert(symbol.name.clone());
-                }
-            }
-        }
-
-        for symbol in symbols {
-            if !is_lean_identifier(&symbol) {
-                prelude = prelude.with_alias(alias_name(&symbol), symbol);
-            }
-        }
-
-        prelude
+    pub fn for_obligations(_obligations: &[Obligation]) -> Self {
+        Self::new()
     }
 
     pub fn symbol_name(&self, target: &str) -> String {
         self.aliases
             .iter()
             .find(|alias| alias.target == target)
-            .map(|alias| alias.alias.clone())
+            .map(|alias| render_identifier(&alias.alias))
             .unwrap_or_else(|| render_identifier(target))
     }
 }
@@ -131,7 +114,11 @@ pub struct LeanTheorem {
 
 impl LeanTheorem {
     pub fn witness_ref(&self, module_name: &str) -> String {
-        format!("{module_name}.{}", self.theorem_name)
+        format!(
+            "{}.{}",
+            render_identifier(module_name),
+            render_identifier(&self.theorem_name)
+        )
     }
 
     pub fn contains_line(&self, line: usize) -> bool {
@@ -315,9 +302,276 @@ pub fn export_with_prelude(
     render_export(module_name, obligations, prelude)
 }
 
+fn lean_unsupported(reason: impl Into<String>) -> ObligationError {
+    ObligationError::UnsupportedExport {
+        backend: "lean",
+        reason: reason.into(),
+    }
+}
+
+fn is_refused_builtin(name: &str) -> bool {
+    matches!(
+        name,
+        "True"
+            | "False"
+            | "Bool"
+            | "Int"
+            | "Rat"
+            | "Prop"
+            | "Type"
+            | "Sort"
+            | "true"
+            | "false"
+            | "_root_"
+    )
+}
+
+fn validate_import_path(path: &str) -> Result<(), ObligationError> {
+    if path.is_empty() {
+        return Err(lean_unsupported("import path is empty"));
+    }
+    for component in path.split('.') {
+        if component.is_empty() || component == "_" || component == "_root_" {
+            return Err(lean_unsupported(format!(
+                "import path `{path}` has an invalid component `{component}`"
+            )));
+        }
+        let mut chars = component.chars();
+        let Some(first) = chars.next() else {
+            return Err(lean_unsupported(format!(
+                "import path `{path}` has an empty component"
+            )));
+        };
+        let valid_start = first.is_ascii_alphabetic() || first == '_';
+        let valid_rest = chars.all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '\'');
+        if !valid_start || !valid_rest {
+            return Err(lean_unsupported(format!(
+                "import path `{path}` has an invalid component `{component}`"
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn check_source_name(name: &str, role: &str) -> Result<(), ObligationError> {
+    if name.is_empty()
+        || name == "_"
+        || name.contains('»')
+        || name.chars().any(|ch| ch.is_control())
+    {
+        return Err(lean_unsupported(format!(
+            "{role} `{name}` is not an admitted Lean source name"
+        )));
+    }
+    if is_refused_builtin(name) {
+        return Err(lean_unsupported(format!(
+            "{role} `{name}` collides with an emitted Lean built-in"
+        )));
+    }
+    Ok(())
+}
+
+fn check_sort(sort: &Sort) -> Result<(), ObligationError> {
+    match sort {
+        Sort::Bool | Sort::Int => Ok(()),
+        Sort::Real => Err(lean_unsupported(
+            "sort Real has no supported Lean rendering",
+        )),
+        Sort::Named(name) => Err(lean_unsupported(format!(
+            "named sort `{name}` has no declared Lean rendering"
+        ))),
+    }
+}
+
+fn theorem_base(name: &str) -> String {
+    let base = sanitize(name);
+    if base.is_empty() || base == "_" {
+        "theorem".to_string()
+    } else {
+        base
+    }
+}
+
+fn check_symbol_consistency(obligations: &[Obligation]) -> Result<(), ObligationError> {
+    enum Use {
+        Opaque(Vec<Sort>, Sort),
+        Defined,
+    }
+
+    let mut seen: BTreeMap<String, Use> = BTreeMap::new();
+    for obligation in obligations {
+        for symbol in obligation.symbols() {
+            let signature = (
+                symbol
+                    .parameters
+                    .iter()
+                    .map(|parameter| parameter.sort.clone())
+                    .collect::<Vec<_>>(),
+                symbol.result.clone(),
+            );
+            let defined = symbol.body.is_some();
+            match seen.get(&symbol.name) {
+                None => {
+                    seen.insert(
+                        symbol.name.clone(),
+                        if defined {
+                            Use::Defined
+                        } else {
+                            Use::Opaque(signature.0, signature.1)
+                        },
+                    );
+                }
+                Some(Use::Defined) => {
+                    if !defined {
+                        return Err(ObligationError::InconsistentSymbol {
+                            name: symbol.name.clone(),
+                        });
+                    }
+                }
+                Some(Use::Opaque(previous_params, previous_result)) => {
+                    if defined || *previous_params != signature.0 || *previous_result != signature.1
+                    {
+                        return Err(ObligationError::InconsistentSymbol {
+                            name: symbol.name.clone(),
+                        });
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn insert_identity(set: &mut BTreeSet<String>, name: &str) {
+    set.insert(name.to_string());
+    set.insert(render_identifier(name));
+}
+
+fn validate_aliases(
+    module_name: &str,
+    obligations: &[Obligation],
+    prelude: &LeanPrelude,
+) -> Result<(), ObligationError> {
+    let mut user_keys = BTreeSet::new();
+    insert_identity(&mut user_keys, module_name);
+    for obligation in obligations {
+        for declaration in &obligation.declarations {
+            match declaration {
+                Declaration::Variable { name, .. } => insert_identity(&mut user_keys, name),
+                Declaration::Symbol(symbol) => {
+                    insert_identity(&mut user_keys, &symbol.name);
+                    for parameter in &symbol.parameters {
+                        insert_identity(&mut user_keys, &parameter.name);
+                    }
+                }
+            }
+        }
+    }
+
+    let mut declared_symbols = BTreeSet::new();
+    for obligation in obligations {
+        for symbol in obligation.symbols() {
+            declared_symbols.insert(symbol.name.clone());
+        }
+    }
+
+    let mut alias_targets: BTreeMap<String, String> = BTreeMap::new();
+    for alias in &prelude.aliases {
+        check_source_name(&alias.alias, "alias")?;
+        if alias.alias.contains('«') || alias.alias.contains('»') {
+            return Err(lean_unsupported(format!(
+                "alias `{}` must be a raw name, not quoted Lean syntax",
+                alias.alias
+            )));
+        }
+        if alias.alias == alias.target {
+            return Err(ObligationError::DuplicateDeclaration {
+                name: alias.alias.clone(),
+            });
+        }
+        if let Some(previous) = alias_targets.get(&alias.alias) {
+            if previous != &alias.target {
+                return Err(ObligationError::DuplicateDeclaration {
+                    name: alias.alias.clone(),
+                });
+            }
+        } else {
+            alias_targets.insert(alias.alias.clone(), alias.target.clone());
+        }
+        if !declared_symbols.contains(&alias.target) {
+            return Err(lean_unsupported(format!(
+                "alias `{}` targets absent symbol `{}`",
+                alias.alias, alias.target
+            )));
+        }
+        let rendered = render_identifier(&alias.alias);
+        if user_keys.contains(&alias.alias) || user_keys.contains(&rendered) {
+            return Err(ObligationError::DuplicateDeclaration {
+                name: alias.alias.clone(),
+            });
+        }
+    }
+    Ok(())
+}
+
+fn preflight(
+    module_name: &str,
+    obligations: &[Obligation],
+    prelude: &LeanPrelude,
+) -> Result<(), ObligationError> {
+    check_source_name(module_name, "module")?;
+    for import in &prelude.imports {
+        validate_import_path(&import.module)?;
+    }
+    for obligation in obligations {
+        if obligation.property.contains('\r') || obligation.property.contains('\n') {
+            return Err(lean_unsupported("property contains a line break"));
+        }
+        if obligation.origin.crate_name.contains('\r')
+            || obligation.origin.crate_name.contains('\n')
+            || obligation.origin.item_path.contains('\r')
+            || obligation.origin.item_path.contains('\n')
+        {
+            return Err(lean_unsupported("origin summary contains a line break"));
+        }
+        if obligation.name.contains('»') {
+            return Err(lean_unsupported(format!(
+                "obligation name `{}` is not an admitted theorem base",
+                obligation.name
+            )));
+        }
+        let base = theorem_base(&obligation.name);
+        if is_refused_builtin(&base) {
+            return Err(lean_unsupported(format!(
+                "theorem base `{base}` collides with an emitted Lean built-in"
+            )));
+        }
+        for declaration in &obligation.declarations {
+            match declaration {
+                Declaration::Variable { name, sort } => {
+                    check_source_name(name, "variable")?;
+                    check_sort(sort)?;
+                }
+                Declaration::Symbol(symbol) => {
+                    check_source_name(&symbol.name, "symbol")?;
+                    check_sort(&symbol.result)?;
+                    for parameter in &symbol.parameters {
+                        check_source_name(&parameter.name, "parameter")?;
+                        check_sort(&parameter.sort)?;
+                    }
+                }
+            }
+        }
+    }
+    check_symbol_consistency(obligations)?;
+    validate_aliases(module_name, obligations, prelude)?;
+    Ok(())
+}
+
 struct NameAllocator {
     reserved: BTreeSet<String>,
     allocated: BTreeSet<String>,
+    next_suffix: BTreeMap<String, usize>,
 }
 
 impl NameAllocator {
@@ -325,58 +579,72 @@ impl NameAllocator {
         Self {
             reserved,
             allocated: BTreeSet::new(),
+            next_suffix: BTreeMap::new(),
         }
     }
 
-    fn allocate(&mut self, prefix: &str) -> String {
-        let mut index = 0usize;
+    fn is_free(&self, candidate: &str) -> bool {
+        let rendered = render_identifier(candidate);
+        !self.reserved.contains(candidate)
+            && !self.reserved.contains(&rendered)
+            && !self.allocated.contains(candidate)
+            && !self.allocated.contains(&rendered)
+    }
+
+    fn commit(&mut self, candidate: &str) {
+        self.allocated.insert(candidate.to_string());
+        self.allocated.insert(render_identifier(candidate));
+    }
+
+    fn allocate_suffixed(&mut self, prefix: &str) -> String {
+        let mut index = self.next_suffix.get(prefix).copied().unwrap_or(0);
         loop {
             let candidate = format!("{prefix}__d{index}");
-            if !self.reserved.contains(&candidate) && !self.allocated.contains(&candidate) {
-                self.allocated.insert(candidate.clone());
+            if self.is_free(&candidate) {
+                self.commit(&candidate);
+                self.next_suffix.insert(prefix.to_string(), index + 1);
                 return candidate;
             }
             index += 1;
         }
     }
+
+    fn allocate_definition(&mut self, prefix: &str) -> String {
+        self.allocate_suffixed(prefix)
+    }
+
+    fn allocate_base(&mut self, base: &str) -> String {
+        if self.is_free(base) {
+            self.commit(base);
+            return base.to_string();
+        }
+        self.allocate_suffixed(base)
+    }
 }
 
-fn module_reserved_names(
+fn reserved_names(
     module_name: &str,
     obligations: &[Obligation],
     prelude: &LeanPrelude,
 ) -> BTreeSet<String> {
     let mut reserved = BTreeSet::new();
-    reserved.insert(module_name.to_string());
-    for alias in &prelude.aliases {
-        reserved.insert(alias.alias.clone());
-        reserved.insert(render_identifier(&alias.target));
-        reserved.insert(alias.target.clone());
-    }
+    insert_identity(&mut reserved, module_name);
     for obligation in obligations {
-        let theorem_name = LeanTheorem::from(obligation).theorem_name;
-        reserved.insert(theorem_name);
         for declaration in &obligation.declarations {
             match declaration {
-                Declaration::Variable { name, .. } => {
-                    reserved.insert(render_identifier(name));
-                    reserved.insert(name.clone());
-                }
+                Declaration::Variable { name, .. } => insert_identity(&mut reserved, name),
                 Declaration::Symbol(symbol) => {
-                    reserved.insert(render_identifier(&symbol.name));
-                    reserved.insert(symbol.name.clone());
-                    reserved.insert(sanitize(&symbol.name));
-                    reserved.insert(prelude.symbol_name(&symbol.name));
+                    insert_identity(&mut reserved, &symbol.name);
                     for parameter in &symbol.parameters {
-                        reserved.insert(render_identifier(&parameter.name));
-                        reserved.insert(parameter.name.clone());
+                        insert_identity(&mut reserved, &parameter.name);
                     }
                 }
             }
         }
-        for index in 1..=obligation.assumptions.len() {
-            reserved.insert(format!("h{index}"));
-        }
+    }
+    for alias in &prelude.aliases {
+        insert_identity(&mut reserved, &alias.alias);
+        insert_identity(&mut reserved, &alias.target);
     }
     reserved
 }
@@ -386,38 +654,63 @@ pub(crate) fn render_export(
     obligations: &[Obligation],
     prelude: LeanPrelude,
 ) -> Result<LeanExport, ObligationError> {
-    let mut theorems = Vec::new();
-    let mut lines = Vec::new();
+    preflight(module_name, obligations, &prelude)?;
 
+    let mut lines = Vec::new();
     for import in &prelude.imports {
         lines.push(format!("import {}", import.module));
     }
     if !prelude.imports.is_empty() {
         lines.push(String::new());
     }
-
-    lines.push(format!("namespace {}", module_name));
+    lines.push(format!("namespace {}", render_identifier(module_name)));
     lines.push(String::new());
 
-    let reserved = module_reserved_names(module_name, obligations, &prelude);
+    let reserved = reserved_names(module_name, obligations, &prelude);
     let mut allocator = NameAllocator::new(reserved);
-    let mut allocated_definitions = Vec::with_capacity(obligations.len());
+
+    // Phase 2: allocate raw theorem bases in obligation order.
+    let mut allocated_theorem_names = Vec::with_capacity(obligations.len());
     for obligation in obligations {
-        let theorem = LeanTheorem::from(obligation);
+        let allocated = allocator.allocate_base(&theorem_base(&obligation.name));
+        allocated_theorem_names.push(allocated);
+    }
+
+    // Phase 3: allocate private definitions as `<allocated theorem>__d<N>`.
+    let mut allocated_definitions = Vec::with_capacity(obligations.len());
+    for (obligation, theorem_name) in obligations.iter().zip(&allocated_theorem_names) {
         let mut defined_names = BTreeMap::new();
         for symbol in obligation.symbols() {
             if symbol.body.is_none() {
                 continue;
             }
-            let chosen = allocator.allocate(&theorem.theorem_name);
-            defined_names.insert(symbol.name.clone(), chosen);
+            let allocated = allocator.allocate_definition(theorem_name);
+            defined_names.insert(symbol.name.clone(), allocated);
         }
         allocated_definitions.push(defined_names);
     }
 
     let mut emitted_symbols = BTreeSet::new();
     let mut emitted_aliases = BTreeSet::new();
+    let mut theorems = Vec::with_capacity(obligations.len());
     for (obligation_index, obligation) in obligations.iter().enumerate() {
+        let symbol_signatures = obligation
+            .symbols()
+            .map(|symbol| {
+                (
+                    symbol.name.clone(),
+                    (
+                        symbol
+                            .parameters
+                            .iter()
+                            .map(|parameter| parameter.sort.clone())
+                            .collect::<Vec<_>>(),
+                        symbol.result.clone(),
+                    ),
+                )
+            })
+            .collect::<BTreeMap<String, (Vec<Sort>, Sort)>>();
+
         for symbol in obligation.symbols() {
             if symbol.body.is_some() {
                 continue;
@@ -425,71 +718,95 @@ pub(crate) fn render_export(
             if !emitted_symbols.insert(symbol.name.clone()) {
                 continue;
             }
-            if let Some(declaration) = render_symbol_declaration(symbol, &prelude) {
+            if let Some(declaration) = render_symbol_declaration(symbol)? {
                 lines.push(declaration);
             }
             for alias in &prelude.aliases {
                 if alias.target == symbol.name && emitted_aliases.insert(alias.alias.clone()) {
                     lines.push(format!(
                         "abbrev {} := {}",
-                        alias.alias,
+                        render_identifier(&alias.alias),
                         render_identifier(&alias.target)
                     ));
                 }
             }
         }
-        let theorem = LeanTheorem::from(obligation);
+
         let defined_names = &allocated_definitions[obligation_index];
-        let names = LeanNames {
-            prelude: &prelude,
-            defined: defined_names,
-        };
         let ordered = obligation.definitions_in_order()?;
         let mut definition_lines = Vec::new();
         for symbol in ordered {
             let Some(body) = &symbol.body else {
                 continue;
             };
-            let Some(mangled) = names.defined.get(&symbol.name) else {
+            let Some(mangled) = defined_names.get(&symbol.name) else {
                 continue;
             };
-            let mut line = format!("private def {mangled}");
+            let rendered_mangled = render_identifier(mangled);
+            let mut line = format!("private def {rendered_mangled}");
             for parameter in &symbol.parameters {
                 line.push_str(&format!(
                     " ({} : {})",
                     render_identifier(&parameter.name),
-                    render_sort(&parameter.sort)
+                    render_sort(&parameter.sort)?
                 ));
             }
+            let parameter_variables = symbol
+                .parameters
+                .iter()
+                .map(|parameter| (parameter.name.clone(), parameter.sort.clone()))
+                .collect::<BTreeMap<String, Sort>>();
+            let body_names = LeanNames {
+                prelude: &prelude,
+                defined: defined_names,
+                variables: &parameter_variables,
+                symbols: &symbol_signatures,
+            };
+            let body_context = context_for_sort(&symbol.result)?;
             line.push_str(&format!(
                 " : {} := {}",
-                render_sort(&symbol.result),
-                render_term(body, &names)?
+                render_sort(&symbol.result)?,
+                render_term(body, body_context, &body_names)?
             ));
-            line.push_str(&format!(" -- {mangled} = {}", symbol.name));
+            line.push_str(&format!(" -- {rendered_mangled} = {}", symbol.name));
             definition_lines.push(line);
         }
-        let definition_start_line = if definition_lines.is_empty() {
-            None
-        } else {
-            Some(lines.len() + 1)
-        };
         lines.extend(definition_lines);
 
-        let theorem_text = render_theorem(obligation, &theorem, &names)?;
+        let theorem_variables = obligation
+            .variables()
+            .filter_map(|declaration| match declaration {
+                Declaration::Variable { name, sort } => Some((name.clone(), sort.clone())),
+                Declaration::Symbol(_) => None,
+            })
+            .collect::<BTreeMap<String, Sort>>();
+        let theorem_names = LeanNames {
+            prelude: &prelude,
+            defined: defined_names,
+            variables: &theorem_variables,
+            symbols: &symbol_signatures,
+        };
+        let theorem = LeanTheorem {
+            obligation_name: obligation.name.clone(),
+            theorem_name: allocated_theorem_names[obligation_index].clone(),
+            property: obligation.property.into(),
+            origin_summary: obligation.summary(),
+            declaration_start_line: 0,
+            declaration_end_line: 0,
+        };
+        let theorem_text = render_theorem(obligation, &theorem, &theorem_names, &mut allocator)?;
+
         lines.push(format!("-- property: {}", obligation.property));
         lines.push(format!("-- origin: {}", obligation.summary()));
         let theorem_start_line = lines.len() + 1;
         let theorem_line_count = theorem_text.lines().count();
         let theorem_end_line = theorem_start_line + theorem_line_count.saturating_sub(1);
-        lines.push(theorem_text);
+        lines.extend(theorem_text.lines().map(str::to_string));
         lines.push(String::new());
-
-        let start_line = definition_start_line.unwrap_or(theorem_start_line);
-        theorems.push(theorem.with_line_span(start_line, theorem_end_line));
+        theorems.push(theorem.with_line_span(theorem_start_line, theorem_end_line));
     }
 
-    lines.push(format!("end {}", module_name));
+    lines.push(format!("end {}", render_identifier(module_name)));
 
     Ok(LeanExport {
         module_name: module_name.into(),
@@ -514,35 +831,89 @@ pub fn export_module_with_prelude(
     export_with_prelude(module_name, obligations, prelude).map(|export| export.source)
 }
 
-fn render_symbol_declaration(symbol: &SymbolDeclaration, _prelude: &LeanPrelude) -> Option<String> {
+fn render_symbol_declaration(
+    symbol: &SymbolDeclaration,
+) -> Result<Option<String>, ObligationError> {
     if symbol.body.is_some() {
-        return None;
+        return Ok(None);
     }
     let name = render_identifier(&symbol.name);
     if symbol.parameters.is_empty() {
-        return Some(format!("opaque {} : {}", name, render_sort(&symbol.result)));
+        return Ok(Some(format!(
+            "opaque {} : {}",
+            name,
+            render_sort(&symbol.result)?
+        )));
     }
-    let mut parts = symbol
-        .parameters
-        .iter()
-        .map(|parameter| render_sort(&parameter.sort))
-        .collect::<Vec<_>>();
-    parts.push(render_sort(&symbol.result));
-    Some(format!("opaque {} : {}", name, parts.join(" → ")))
+    let mut parts = Vec::with_capacity(symbol.parameters.len() + 1);
+    for parameter in &symbol.parameters {
+        parts.push(render_sort(&parameter.sort)?.to_string());
+    }
+    parts.push(render_sort(&symbol.result)?.to_string());
+    Ok(Some(format!("opaque {} : {}", name, parts.join(" → "))))
+}
+
+fn render_sort(sort: &Sort) -> Result<&'static str, ObligationError> {
+    match sort {
+        Sort::Bool => Ok("Bool"),
+        Sort::Int => Ok("Int"),
+        Sort::Real => Err(lean_unsupported(
+            "sort Real has no supported Lean rendering",
+        )),
+        Sort::Named(name) => Err(lean_unsupported(format!(
+            "named sort `{name}` has no declared Lean rendering"
+        ))),
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LeanContext {
+    Prop,
+    DataBool,
+    DataInt,
+}
+
+fn context_for_sort(sort: &Sort) -> Result<LeanContext, ObligationError> {
+    match sort {
+        Sort::Bool => Ok(LeanContext::DataBool),
+        Sort::Int => Ok(LeanContext::DataInt),
+        Sort::Real => Err(lean_unsupported(
+            "sort Real has no supported Lean rendering",
+        )),
+        Sort::Named(name) => Err(lean_unsupported(format!(
+            "named sort `{name}` has no declared Lean rendering"
+        ))),
+    }
 }
 
 struct LeanNames<'a> {
     prelude: &'a LeanPrelude,
     defined: &'a BTreeMap<String, String>,
+    variables: &'a BTreeMap<String, Sort>,
+    symbols: &'a BTreeMap<String, (Vec<Sort>, Sort)>,
 }
 
 impl LeanNames<'_> {
     fn function_name(&self, name: &str) -> String {
         if let Some(mangled) = self.defined.get(name) {
-            mangled.clone()
+            render_identifier(mangled)
         } else {
             self.prelude.symbol_name(name)
         }
+    }
+
+    fn variable_sort(&self, name: &str) -> Result<&Sort, ObligationError> {
+        self.variables.get(name).ok_or_else(|| {
+            lean_unsupported(format!(
+                "variable `{name}` has no declared sort in this rendering environment"
+            ))
+        })
+    }
+
+    fn symbol_signature(&self, name: &str) -> Result<&(Vec<Sort>, Sort), ObligationError> {
+        self.symbols
+            .get(name)
+            .ok_or_else(|| lean_unsupported(format!("symbol `{name}` has no declared signature")))
     }
 }
 
@@ -550,25 +921,30 @@ fn render_theorem(
     obligation: &Obligation,
     theorem: &LeanTheorem,
     names: &LeanNames<'_>,
+    allocator: &mut NameAllocator,
 ) -> Result<String, ObligationError> {
-    let binders = obligation
-        .variables()
-        .map(|decl| match decl {
-            Declaration::Variable { name, sort } => {
-                format!("({} : {})", render_identifier(name), render_sort(sort))
-            }
-            Declaration::Symbol(_) => String::new(),
-        })
-        .collect::<Vec<_>>()
-        .join(" ");
+    let mut binders = Vec::new();
+    for declaration in obligation.variables() {
+        if let Declaration::Variable { name, sort } = declaration {
+            binders.push(format!(
+                "({} : {})",
+                render_identifier(name),
+                render_sort(sort)?
+            ));
+        }
+    }
+    let binders = binders.join(" ");
 
     let mut assumptions = Vec::new();
     for (idx, term) in obligation.assumptions.iter().enumerate() {
-        assumptions.push(format!("(h{} : {})", idx + 1, render_term(term, names)?));
+        let raw = allocator.allocate_base(&format!("h{}", idx + 1));
+        let binder = render_identifier(&raw);
+        let proposition = render_term(term, LeanContext::Prop, names)?;
+        assumptions.push(format!("({binder} : {proposition})"));
     }
     let assumptions = assumptions.join(" ");
 
-    let mut header = format!("theorem {}", theorem.theorem_name);
+    let mut header = format!("theorem {}", render_identifier(&theorem.theorem_name));
     if !binders.is_empty() {
         header.push(' ');
         header.push_str(&binders);
@@ -579,124 +955,69 @@ fn render_theorem(
     }
     header.push_str(&format!(
         " : {} := by",
-        render_term(&obligation.conclusion, names)?
+        render_term(&obligation.conclusion, LeanContext::Prop, names)?
     ));
     header.push_str("\n  sorry");
     Ok(header)
 }
 
-fn render_sort(sort: &Sort) -> String {
-    match sort {
-        Sort::Bool => "Bool".to_string(),
-        Sort::Int => "Int".to_string(),
-        Sort::Real => "Rat".to_string(),
-        Sort::Named(name) => render_identifier(name),
-    }
-}
-
 enum LeanAction<'a> {
-    Term(&'a Term),
-    Paren(&'a Term),
-    Static(&'static str),
+    Term(&'a Term, LeanContext),
+    Text(&'static str),
     Owned(String),
 }
 
-fn render_term(term: &Term, names: &LeanNames<'_>) -> Result<String, ObligationError> {
+fn supported_root_sort(sort: &Sort) -> Result<Sort, ObligationError> {
+    match sort {
+        Sort::Bool => Ok(Sort::Bool),
+        Sort::Int => Ok(Sort::Int),
+        _ => Err(lean_unsupported(
+            "term sort has no supported Lean rendering",
+        )),
+    }
+}
+
+fn infer_term_sort(term: &Term, names: &LeanNames<'_>) -> Result<Sort, ObligationError> {
+    match term {
+        Term::Var(name) => supported_root_sort(names.variable_sort(name)?),
+        Term::Bool(_) => Ok(Sort::Bool),
+        Term::Int(_) => Ok(Sort::Int),
+        Term::App { function, args } => {
+            let (parameters, result) = names.symbol_signature(function)?;
+            if parameters.len() != args.len() {
+                return Err(lean_unsupported(format!(
+                    "symbol `{function}` arity does not match application"
+                )));
+            }
+            supported_root_sort(result)
+        }
+        Term::Arith { .. } => Ok(Sort::Int),
+        Term::Eq(_, _) | Term::And(_) | Term::Or(_) | Term::Not(_) | Term::Implies(_, _) => {
+            Ok(Sort::Bool)
+        }
+    }
+}
+
+fn render_term(
+    term: &Term,
+    root_context: LeanContext,
+    names: &LeanNames<'_>,
+) -> Result<String, ObligationError> {
     let mut out = String::new();
-    let mut stack: Vec<LeanAction<'_>> = vec![LeanAction::Term(term)];
+    let mut stack: Vec<LeanAction<'_>> = vec![LeanAction::Term(term, root_context)];
     while let Some(action) = stack.pop() {
         match action {
-            LeanAction::Static(text) => out.push_str(text),
+            LeanAction::Text(text) => out.push_str(text),
             LeanAction::Owned(text) => out.push_str(&text),
-            LeanAction::Paren(inner) => match inner {
-                Term::Var(_)
-                | Term::Bool(_)
-                | Term::Int(_)
-                | Term::App { .. }
-                | Term::Arith { .. } => stack.push(LeanAction::Term(inner)),
-                _ => {
-                    stack.push(LeanAction::Static(")"));
-                    stack.push(LeanAction::Term(inner));
-                    stack.push(LeanAction::Static("("));
+            LeanAction::Term(current, context) => match context {
+                LeanContext::Prop => {
+                    render_prop_step(current, &mut out, &mut stack, names)?;
                 }
-            },
-            LeanAction::Term(current) => match current {
-                Term::Var(name) => out.push_str(&render_identifier(name)),
-                Term::Bool(true) => out.push_str("True"),
-                Term::Bool(false) => out.push_str("False"),
-                Term::Int(value) => out.push_str(&value.to_string()),
-                Term::App { function, args } => {
-                    let function = names.function_name(function);
-                    if args.is_empty() {
-                        out.push_str(&function);
-                    } else {
-                        stack.push(LeanAction::Static(")"));
-                        for arg in args.iter().rev() {
-                            stack.push(LeanAction::Term(arg));
-                            stack.push(LeanAction::Static(" "));
-                        }
-                        stack.push(LeanAction::Owned(format!("({function}")));
-                    }
+                LeanContext::DataBool => {
+                    render_bool_data_step(current, &mut out, &mut stack, names)?;
                 }
-                Term::Arith { op, args } => {
-                    let separator = match op {
-                        ArithOp::Add => Some(" + "),
-                        ArithOp::Sub => Some(" - "),
-                        ArithOp::Mul => Some(" * "),
-                        ArithOp::Neg => None,
-                    };
-                    stack.push(LeanAction::Static(")"));
-                    for (index, arg) in args.iter().enumerate().rev() {
-                        stack.push(LeanAction::Term(arg));
-                        if index > 0 {
-                            stack.push(LeanAction::Static(match separator {
-                                Some(text) => text,
-                                None => " ",
-                            }));
-                        }
-                    }
-                    stack.push(LeanAction::Static(match separator {
-                        Some(_) => "(",
-                        None => "(- ",
-                    }));
-                }
-                Term::Eq(left, right) => {
-                    stack.push(LeanAction::Term(right));
-                    stack.push(LeanAction::Static(" = "));
-                    stack.push(LeanAction::Term(left));
-                }
-                Term::And(terms) => match terms.as_slice() {
-                    [] => out.push_str("True"),
-                    [only] => stack.push(LeanAction::Term(only)),
-                    _ => {
-                        for (index, item) in terms.iter().enumerate().rev() {
-                            stack.push(LeanAction::Term(item));
-                            if index > 0 {
-                                stack.push(LeanAction::Static(" ∧ "));
-                            }
-                        }
-                    }
-                },
-                Term::Or(terms) => match terms.as_slice() {
-                    [] => out.push_str("False"),
-                    [only] => stack.push(LeanAction::Term(only)),
-                    _ => {
-                        for (index, item) in terms.iter().enumerate().rev() {
-                            stack.push(LeanAction::Term(item));
-                            if index > 0 {
-                                stack.push(LeanAction::Static(" ∨ "));
-                            }
-                        }
-                    }
-                },
-                Term::Not(inner) => {
-                    stack.push(LeanAction::Paren(inner));
-                    stack.push(LeanAction::Static("¬"));
-                }
-                Term::Implies(lhs, rhs) => {
-                    stack.push(LeanAction::Term(rhs));
-                    stack.push(LeanAction::Static(" → "));
-                    stack.push(LeanAction::Paren(lhs));
+                LeanContext::DataInt => {
+                    render_int_data_step(current, &mut out, &mut stack, names)?;
                 }
             },
         }
@@ -704,31 +1025,239 @@ fn render_term(term: &Term, names: &LeanNames<'_>) -> Result<String, ObligationE
     Ok(out)
 }
 
+fn render_prop_step<'a>(
+    current: &'a Term,
+    out: &mut String,
+    stack: &mut Vec<LeanAction<'a>>,
+    names: &LeanNames<'_>,
+) -> Result<(), ObligationError> {
+    match current {
+        Term::Bool(true) => out.push_str("True"),
+        Term::Bool(false) => out.push_str("False"),
+        Term::Eq(left, right) => {
+            let operand_sort = infer_term_sort(left, names)?;
+            let context = context_for_sort(&operand_sort)?;
+            stack.push(LeanAction::Text(")"));
+            stack.push(LeanAction::Term(right, context));
+            stack.push(LeanAction::Text(" = "));
+            stack.push(LeanAction::Term(left, context));
+            stack.push(LeanAction::Text("("));
+        }
+        Term::And(terms) => match terms.as_slice() {
+            [] => out.push_str("True"),
+            [only] => stack.push(LeanAction::Term(only, LeanContext::Prop)),
+            _ => {
+                stack.push(LeanAction::Text(")"));
+                for (index, item) in terms.iter().enumerate().rev() {
+                    stack.push(LeanAction::Term(item, LeanContext::Prop));
+                    if index > 0 {
+                        stack.push(LeanAction::Text(" ∧ "));
+                    }
+                }
+                stack.push(LeanAction::Text("("));
+            }
+        },
+        Term::Or(terms) => match terms.as_slice() {
+            [] => out.push_str("False"),
+            [only] => stack.push(LeanAction::Term(only, LeanContext::Prop)),
+            _ => {
+                stack.push(LeanAction::Text(")"));
+                for (index, item) in terms.iter().enumerate().rev() {
+                    stack.push(LeanAction::Term(item, LeanContext::Prop));
+                    if index > 0 {
+                        stack.push(LeanAction::Text(" ∨ "));
+                    }
+                }
+                stack.push(LeanAction::Text("("));
+            }
+        },
+        Term::Not(inner) => {
+            stack.push(LeanAction::Text(")"));
+            stack.push(LeanAction::Term(inner, LeanContext::Prop));
+            stack.push(LeanAction::Text("(¬"));
+        }
+        Term::Implies(left, right) => {
+            stack.push(LeanAction::Text(")"));
+            stack.push(LeanAction::Term(right, LeanContext::Prop));
+            stack.push(LeanAction::Text(" → "));
+            stack.push(LeanAction::Term(left, LeanContext::Prop));
+            stack.push(LeanAction::Text("("));
+        }
+        Term::Var(name) => {
+            let sort = names.variable_sort(name)?;
+            if *sort == Sort::Bool {
+                out.push('(');
+                out.push_str(&render_identifier(name));
+                out.push_str(" = true)");
+            } else {
+                return Err(lean_unsupported(format!(
+                    "term `{name}` is not a proposition"
+                )));
+            }
+        }
+        Term::App { function, args } => {
+            let (parameters, result) = names.symbol_signature(function)?;
+            if parameters.len() != args.len() {
+                return Err(lean_unsupported(format!(
+                    "symbol `{function}` arity does not match application"
+                )));
+            }
+            if *result != Sort::Bool {
+                return Err(lean_unsupported(format!(
+                    "application of `{function}` returns {:?}, not a proposition",
+                    result
+                )));
+            }
+            stack.push(LeanAction::Text(" = true)"));
+            stack.push(LeanAction::Term(current, LeanContext::DataBool));
+            stack.push(LeanAction::Text("("));
+        }
+        Term::Int(_) | Term::Arith { .. } => {
+            return Err(lean_unsupported(
+                "integer arithmetic cannot be used directly as a proposition",
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn push_application<'a>(
+    function: &str,
+    args: &'a [Term],
+    parameters: &[Sort],
+    names: &LeanNames<'_>,
+    out: &mut String,
+    stack: &mut Vec<LeanAction<'a>>,
+) -> Result<(), ObligationError> {
+    if parameters.len() != args.len() {
+        return Err(lean_unsupported(format!(
+            "symbol `{function}` arity does not match application"
+        )));
+    }
+    let function_name = names.function_name(function);
+    if args.is_empty() {
+        out.push_str(&function_name);
+        return Ok(());
+    }
+    stack.push(LeanAction::Text(")"));
+    for (arg, parameter_sort) in args.iter().zip(parameters.iter()).rev() {
+        let context = context_for_sort(parameter_sort)?;
+        stack.push(LeanAction::Term(arg, context));
+        stack.push(LeanAction::Text(" "));
+    }
+    stack.push(LeanAction::Owned(format!("({function_name}")));
+    Ok(())
+}
+
+fn render_bool_data_step<'a>(
+    current: &'a Term,
+    out: &mut String,
+    stack: &mut Vec<LeanAction<'a>>,
+    names: &LeanNames<'_>,
+) -> Result<(), ObligationError> {
+    match current {
+        Term::Bool(true) => out.push_str("true"),
+        Term::Bool(false) => out.push_str("false"),
+        Term::Var(name) => {
+            if *names.variable_sort(name)? != Sort::Bool {
+                return Err(lean_unsupported(format!(
+                    "variable `{name}` is not Bool data"
+                )));
+            }
+            out.push_str(&render_identifier(name));
+        }
+        Term::App { function, args } => {
+            let (parameters, result) = names.symbol_signature(function)?;
+            if *result != Sort::Bool {
+                return Err(lean_unsupported(format!(
+                    "application of `{function}` does not return Bool data"
+                )));
+            }
+            push_application(function, args, parameters, names, out, stack)?;
+        }
+        Term::Eq(_, _) | Term::And(_) | Term::Or(_) | Term::Not(_) | Term::Implies(_, _) => {
+            return Err(lean_unsupported(
+                "proposition forms cannot appear in Bool data",
+            ));
+        }
+        Term::Int(_) | Term::Arith { .. } => {
+            return Err(lean_unsupported("integer terms cannot appear in Bool data"));
+        }
+    }
+    Ok(())
+}
+
+fn render_int_data_step<'a>(
+    current: &'a Term,
+    out: &mut String,
+    stack: &mut Vec<LeanAction<'a>>,
+    names: &LeanNames<'_>,
+) -> Result<(), ObligationError> {
+    match current {
+        Term::Int(value) => {
+            out.push('(');
+            out.push_str(&value.to_string());
+            out.push_str(" : Int)");
+        }
+        Term::Var(name) => {
+            if *names.variable_sort(name)? != Sort::Int {
+                return Err(lean_unsupported(format!(
+                    "variable `{name}` is not Int data"
+                )));
+            }
+            out.push_str(&render_identifier(name));
+        }
+        Term::App { function, args } => {
+            let (parameters, result) = names.symbol_signature(function)?;
+            if *result != Sort::Int {
+                return Err(lean_unsupported(format!(
+                    "application of `{function}` does not return Int data"
+                )));
+            }
+            push_application(function, args, parameters, names, out, stack)?;
+        }
+        Term::Arith { op, args } => match op {
+            ArithOp::Add | ArithOp::Sub | ArithOp::Mul => {
+                if args.len() != 2 {
+                    return Err(lean_unsupported("binary arithmetic arity mismatch"));
+                }
+                let separator = match op {
+                    ArithOp::Add => " + ",
+                    ArithOp::Sub => " - ",
+                    ArithOp::Mul => " * ",
+                    ArithOp::Neg => unreachable!(),
+                };
+                stack.push(LeanAction::Text(")"));
+                stack.push(LeanAction::Term(&args[1], LeanContext::DataInt));
+                stack.push(LeanAction::Text(separator));
+                stack.push(LeanAction::Term(&args[0], LeanContext::DataInt));
+                stack.push(LeanAction::Text("("));
+            }
+            ArithOp::Neg => {
+                if args.len() != 1 {
+                    return Err(lean_unsupported("unary arithmetic arity mismatch"));
+                }
+                stack.push(LeanAction::Text(")"));
+                stack.push(LeanAction::Term(&args[0], LeanContext::DataInt));
+                stack.push(LeanAction::Text("(- "));
+            }
+        },
+        Term::Bool(_)
+        | Term::Eq(_, _)
+        | Term::And(_)
+        | Term::Or(_)
+        | Term::Not(_)
+        | Term::Implies(_, _) => {
+            return Err(lean_unsupported(
+                "propositional terms cannot appear in Int data",
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn render_identifier(name: &str) -> String {
-    if is_lean_identifier(name) {
-        name.to_string()
-    } else {
-        format!("«{}»", name.replace('»', "_"))
-    }
-}
-
-fn alias_name(name: &str) -> String {
-    let mut alias = String::from("sym_");
-    alias.push_str(&sanitize(name));
-    alias
-}
-
-fn is_lean_identifier(name: &str) -> bool {
-    let mut chars = name.chars();
-    let Some(first) = chars.next() else {
-        return false;
-    };
-
-    if !(first.is_ascii_alphabetic() || first == '_') {
-        return false;
-    }
-
-    chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '\'')
+    format!("«{}»", name)
 }
 
 fn sanitize(name: &str) -> String {
@@ -747,7 +1276,7 @@ impl From<&Obligation> for LeanTheorem {
     fn from(obligation: &Obligation) -> Self {
         Self {
             obligation_name: obligation.name.clone(),
-            theorem_name: sanitize(&obligation.name),
+            theorem_name: theorem_base(&obligation.name),
             property: obligation.property.into(),
             origin_summary: obligation.summary(),
             declaration_start_line: 0,
@@ -791,8 +1320,8 @@ mod tests {
         .with_variable("b", Sort::Int);
 
         let text = export_module("KarpalVerify", &[obligation]).expect("valid obligation");
-        assert!(text.contains("namespace KarpalVerify"));
-        assert!(text.contains("theorem sum_commutative"));
+        assert!(text.contains("namespace «KarpalVerify»"));
+        assert!(text.contains("theorem «sum_commutative»"));
         assert!(text.contains("sorry"));
     }
 
@@ -811,13 +1340,13 @@ mod tests {
         assert_eq!(export.theorems[0].theorem_name, "sum_assoc");
         assert_eq!(
             export.theorems[0].witness_ref("KarpalVerify"),
-            "KarpalVerify.sum_assoc"
+            "«KarpalVerify».«sum_assoc»"
         );
         assert!(export.theorems[0].declaration_start_line > 0);
         assert!(
             export.theorems[0].declaration_end_line >= export.theorems[0].declaration_start_line
         );
-        assert!(export.source.contains("theorem sum_assoc"));
+        assert!(export.source.contains("theorem «sum_assoc»"));
     }
 
     #[test]
@@ -848,19 +1377,25 @@ mod tests {
         .with_variable("a", Sort::Int)
         .with_variable("b", Sort::Int);
 
-        let export = export("KarpalVerify", &[obligation]).expect("valid obligation");
+        let prelude = LeanPrelude::new().with_alias("sym_combine_op", "combine-op");
+        let export =
+            export_with_prelude("KarpalVerify", &[obligation], prelude).expect("valid obligation");
         assert_eq!(export.prelude.aliases.len(), 1);
         assert_eq!(export.prelude.aliases[0].alias, "sym_combine_op");
         assert_eq!(export.prelude.aliases[0].target, "combine-op");
+        let opaque = export
+            .source
+            .find("opaque «combine-op» : Int → Int → Int")
+            .expect("opaque declaration");
+        let abbrev = export
+            .source
+            .find("abbrev «sym_combine_op» := «combine-op»")
+            .expect("alias declaration");
+        assert!(opaque < abbrev);
         assert!(
             export
                 .source
-                .contains("abbrev sym_combine_op := «combine-op»")
-        );
-        assert!(
-            export
-                .source
-                .contains("(sym_combine_op a b) = (sym_combine_op b a)")
+                .contains("((«sym_combine_op» «a» «b») = («sym_combine_op» «b» «a»))")
         );
     }
 
@@ -876,7 +1411,7 @@ mod tests {
 
         let text = export_module_with_prelude("KarpalVerify", &[obligation], prelude)
             .expect("valid obligation");
-        assert!(text.starts_with("import Mathlib\n\nnamespace KarpalVerify"));
+        assert!(text.starts_with("import Mathlib\n\nnamespace «KarpalVerify»"));
     }
 
     #[test]
