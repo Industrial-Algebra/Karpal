@@ -176,12 +176,20 @@ fn eval_term_checked(
         Term::Bool(value) => Ok(Some(Value::Bool(*value))),
         Term::Int(value) => Ok(Some(Value::Int(*value))),
         Term::App { function, args } => {
-            let mut values = Vec::with_capacity(args.len());
+            let mut evaluated = Vec::with_capacity(args.len());
             for arg in args {
-                match eval_term_checked(arg, env, decls, uninterpreted)? {
+                evaluated.push(eval_term_checked(arg, env, decls, uninterpreted));
+            }
+            let mut values = Vec::with_capacity(evaluated.len());
+            let mut unknown = false;
+            for result in evaluated {
+                match result? {
                     Some(value) => values.push(value),
-                    None => return Ok(None),
+                    None => unknown = true,
                 }
+            }
+            if unknown {
+                return Ok(None);
             }
             if let Some(symbol) = declared_symbol(decls, function) {
                 if values.len() != symbol.parameters.len() {
@@ -255,12 +263,20 @@ fn eval_term_checked(
             Ok(Some(value))
         }
         Term::Arith { op, args } => {
-            let mut values = Vec::with_capacity(args.len());
+            let mut evaluated = Vec::with_capacity(args.len());
             for arg in args {
-                match eval_term_checked(arg, env, decls, uninterpreted)? {
+                evaluated.push(eval_term_checked(arg, env, decls, uninterpreted));
+            }
+            let mut values = Vec::with_capacity(evaluated.len());
+            let mut unknown = false;
+            for result in evaluated {
+                match result? {
                     Some(value) => values.push(value),
-                    None => return Ok(None),
+                    None => unknown = true,
                 }
+            }
+            if unknown {
+                return Ok(None);
             }
             let mut ints = Vec::with_capacity(values.len());
             for value in &values {
