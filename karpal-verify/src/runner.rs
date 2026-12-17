@@ -401,57 +401,188 @@ impl Default for LocalProcessRunner {
 }
 
 #[cfg(feature = "std")]
-struct SnapshotGuard {
+struct OwnedFileGuard {
     path: PathBuf,
 }
 
 #[cfg(feature = "std")]
-impl Drop for SnapshotGuard {
+impl Drop for OwnedFileGuard {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.path);
     }
 }
 
 #[cfg(feature = "std")]
-fn snapshot_file(bytes: &[u8], digest: &str, input: &str) -> Result<PathBuf, String> {
-    static COUNTER: AtomicUsize = AtomicUsize::new(0);
-    let extension = Path::new(input)
-        .extension()
-        .and_then(|extension| extension.to_str())
-        .filter(|extension| !extension.is_empty());
-    let prefix = &digest[..digest.len().min(16)];
+struct OwnedDirGuard {
+    path: PathBuf,
+}
+
+#[cfg(feature = "std")]
+impl Drop for OwnedDirGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
+#[cfg(feature = "std")]
+type AfterClassificationHook = Box<dyn FnMut(Instant) -> Option<Instant>>;
+#[cfg(feature = "std")]
+type ArgumentsHook = Box<dyn FnMut(&mut Vec<String>)>;
+#[cfg(feature = "std")]
+type DeadlineHook = Box<dyn FnMut(Instant)>;
+#[cfg(feature = "std")]
+type UnitHook = Box<dyn FnMut()>;
+
+#[cfg(feature = "std")]
+#[derive(Default)]
+struct RunHooks {
+    after_classification: Option<AfterClassificationHook>,
+    after_cache: Option<AfterClassificationHook>,
+    after_substitution: Option<ArgumentsHook>,
+    on_original_deadline: Option<DeadlineHook>,
+    on_probe_deadline: Option<DeadlineHook>,
+    before_probe: Option<UnitHook>,
+    forced_final_now: Option<Instant>,
+    fail_snapshot_write: bool,
+    fail_probe_root: bool,
+    fail_stage_root: bool,
+    fail_stage_write: bool,
+    temp_directory: Option<PathBuf>,
+    forced_stem: Option<String>,
+}
+
+#[cfg(feature = "std")]
+static UNIQUE_COUNTER: AtomicUsize = AtomicUsize::new(0);
+
+#[cfg(feature = "std")]
+fn resolve_temp_base(temp: &Path) -> Result<PathBuf, String> {
+    if temp.to_str().is_none() {
+        return Err("snapshot path is not valid UTF-8".into());
+    }
+    let absolute = if temp.is_absolute() {
+        temp.to_path_buf()
+    } else {
+        let cwd = std::env::current_dir().map_err(|error| error.to_string())?;
+        cwd.join(temp)
+    };
+    fs::canonicalize(&absolute).map_err(|error| error.to_string())
+}
+
+#[cfg(feature = "std")]
+fn resolved_temp_directory() -> Result<PathBuf, String> {
+    let temp = std::env::temp_dir();
+    resolve_temp_base(&temp)
+}
+
+#[cfg(feature = "std")]
+fn ensure_representable_temp(temp: &Path) -> Result<(), String> {
+    if temp.to_str().is_none() {
+        return Err("snapshot path is not valid UTF-8".into());
+    }
+    Ok(())
+}
+
+#[cfg(feature = "std")]
+fn unique_stem(tag: &str, digest_prefix: &str) -> String {
     let pid = std::process::id();
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|elapsed| elapsed.as_nanos())
         .unwrap_or(0);
-    let counter = COUNTER.fetch_add(1, Ordering::Relaxed);
-    let directory = std::env::temp_dir();
+    let counter = UNIQUE_COUNTER.fetch_add(1, Ordering::Relaxed);
+    format!("karpal-verify-{tag}-{pid}-{nanos}-{counter}-{digest_prefix}")
+}
+
+#[cfg(feature = "std")]
+fn create_owned_directory_in(
+    base: &Path,
+    tag: &str,
+    digest_prefix: &str,
+    forced_stem: Option<&str>,
+    controlled_failure: bool,
+) -> Result<(PathBuf, OwnedDirGuard), String> {
+    let stem = match forced_stem {
+        Some(stem) => stem.to_string(),
+        None => unique_stem(tag, digest_prefix),
+    };
     let mut nonce = 0u32;
     loop {
-        let stem = if nonce == 0 {
-            format!("karpal-verify-{pid}-{nanos}-{counter}-{prefix}")
+        let name = if nonce == 0 {
+            stem.clone()
         } else {
-            format!("karpal-verify-{pid}-{nanos}-{counter}-{prefix}-{nonce}")
+            format!("{stem}-{nonce}")
+        };
+        let path = base.join(name);
+        if path.to_str().is_none() {
+            return Err("snapshot path is not valid UTF-8".into());
+        }
+        match fs::create_dir(&path) {
+            Ok(()) => {
+                let guard = OwnedDirGuard { path: path.clone() };
+                if controlled_failure {
+                    return Err("controlled staging root failure".into());
+                }
+                return Ok((path, guard));
+            }
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                nonce += 1;
+                if nonce > 64 {
+                    return Err(format!("staging path collision for {}", path.display()));
+                }
+            }
+            Err(error) => return Err(error.to_string()),
+        }
+    }
+}
+
+#[cfg(feature = "std")]
+fn create_snapshot_file_in(
+    directory: &Path,
+    bytes: &[u8],
+    digest: &str,
+    input: &str,
+    hooks: &mut RunHooks,
+) -> Result<(PathBuf, OwnedFileGuard), String> {
+    let extension = Path::new(input)
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .filter(|extension| !extension.is_empty());
+    let prefix = &digest[..digest.len().min(16)];
+    let stem = match hooks.forced_stem.as_deref() {
+        Some(stem) => stem.to_string(),
+        None => unique_stem("snapshot", prefix),
+    };
+    let mut nonce = 0u32;
+    loop {
+        let name = if nonce == 0 {
+            stem.clone()
+        } else {
+            format!("{stem}-{nonce}")
         };
         let file_name = match extension {
-            Some(extension) => format!("{stem}.{extension}"),
-            None => stem,
+            Some(extension) => format!("{name}.{extension}"),
+            None => name,
         };
         let path = directory.join(file_name);
+        if path.to_str().is_none() {
+            return Err("snapshot path is not valid UTF-8".into());
+        }
         match fs::OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(&path)
         {
             Ok(mut file) => {
+                let guard = OwnedFileGuard { path: path.clone() };
+                if hooks.fail_snapshot_write {
+                    return Err("controlled snapshot write failure".into());
+                }
                 if let Err(error) = file.write_all(bytes) {
-                    let _ = fs::remove_file(&path);
                     return Err(format!("snapshot write failed: {error}"));
                 }
-                return Ok(path);
+                return Ok((path, guard));
             }
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
                 nonce += 1;
                 if nonce > 64 {
                     return Err(format!("snapshot path collision for {}", path.display()));
@@ -460,6 +591,473 @@ fn snapshot_file(bytes: &[u8], digest: &str, input: &str) -> Result<PathBuf, Str
             Err(error) => return Err(error.to_string()),
         }
     }
+}
+
+#[cfg(feature = "std")]
+fn write_staged_file(
+    path: &Path,
+    bytes: &[u8],
+    hooks: &mut RunHooks,
+) -> Result<OwnedFileGuard, String> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|error| format!("staging failed: {error}"))?;
+    }
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .map_err(|error| format!("staging failed: {error}"))?;
+    let guard = OwnedFileGuard {
+        path: path.to_path_buf(),
+    };
+    if hooks.fail_stage_write {
+        return Err("controlled staging write failure".into());
+    }
+    file.write_all(bytes)
+        .map_err(|error| format!("staging write failed: {error}"))?;
+    Ok(guard)
+}
+
+#[cfg(feature = "std")]
+enum BoundShape {
+    Smt {
+        flag: bool,
+    },
+    Kani {
+        selector: String,
+    },
+    LeanDirect,
+    LakeEnv {
+        lean_executable: String,
+        relative_module: String,
+    },
+}
+
+#[cfg(feature = "std")]
+fn invocation_error_reason(error: crate::InvocationError) -> String {
+    match error {
+        crate::InvocationError::UnsupportedArguments { reason } => reason,
+        other => other.to_string(),
+    }
+}
+
+#[cfg(feature = "std")]
+fn normalize_plan_path(path: &Path, role: &str) -> Result<PathBuf, String> {
+    let mut normalized = PathBuf::new();
+    for component in path.components() {
+        match component {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                return Err(format!("{role} contains a .. component"));
+            }
+            std::path::Component::RootDir
+            | std::path::Component::Prefix(_)
+            | std::path::Component::Normal(_) => normalized.push(component.as_os_str()),
+        }
+    }
+    Ok(normalized)
+}
+
+#[cfg(feature = "std")]
+fn validate_original_invocation(
+    plan: &InvocationPlan,
+    binding: &crate::PlanBinding,
+) -> Result<BoundShape, String> {
+    if binding.backend() != plan.kind {
+        return Err("binding backend does not match the plan kind".into());
+    }
+    match plan.kind {
+        CommandKind::Smt => {
+            crate::command::validate_executable_string(&plan.executable, "SMT")
+                .map_err(invocation_error_reason)?;
+            if binding.driver().is_some() || binding.selector().is_some() {
+                return Err("SMT binding carries a Lean driver or Kani selector".into());
+            }
+            if plan.input_files.len() != 1 {
+                return Err("SMT requires exactly one checked input".into());
+            }
+            let flag = match plan.args.as_slice() {
+                [arg]
+                    if argument_names_input(
+                        arg,
+                        &plan.input_files[0],
+                        plan.working_directory.as_deref(),
+                    ) =>
+                {
+                    false
+                }
+                [first, arg]
+                    if first == "-smt2"
+                        && argument_names_input(
+                            arg,
+                            &plan.input_files[0],
+                            plan.working_directory.as_deref(),
+                        ) =>
+                {
+                    true
+                }
+                _ => {
+                    return Err(
+                        "SMT accepts only the optional -smt2 flag before the checked input".into(),
+                    );
+                }
+            };
+            Ok(BoundShape::Smt { flag })
+        }
+        CommandKind::Kani => {
+            crate::command::validate_executable_string(&plan.executable, "Kani")
+                .map_err(invocation_error_reason)?;
+            if binding.driver().is_some() {
+                return Err("Kani binding carries a Lean driver".into());
+            }
+            let Some(binding_selector) = binding.selector() else {
+                return Err("Kani binding is missing its selector".into());
+            };
+            if plan.input_files.len() != 1 {
+                return Err("Kani requires exactly one checked input".into());
+            }
+            let [flag, selector, operand] = plan.args.as_slice() else {
+                return Err("Kani requires --harness <selector> <checked input>".into());
+            };
+            if flag != "--harness" {
+                return Err("Kani requires --harness <selector> <checked input>".into());
+            }
+            crate::command::validate_kani_selector(selector)?;
+            if selector != binding_selector {
+                return Err("Kani selector does not match the binding".into());
+            }
+            if !argument_names_input(
+                operand,
+                &plan.input_files[0],
+                plan.working_directory.as_deref(),
+            ) {
+                return Err("Kani final operand is not the checked input".into());
+            }
+            Ok(BoundShape::Kani {
+                selector: selector.clone(),
+            })
+        }
+        CommandKind::Lean => {
+            if binding.selector().is_some() {
+                return Err("Lean binding carries a Kani selector".into());
+            }
+            match binding.driver() {
+                Some(crate::LeanDriver::Direct) => {
+                    crate::command::validate_executable_string(&plan.executable, "Lean")
+                        .map_err(invocation_error_reason)?;
+                    if plan.input_files.len() != 1 {
+                        return Err("Lean Direct requires exactly one checked input".into());
+                    }
+                    let [operand] = plan.args.as_slice() else {
+                        return Err("Lean Direct accepts only the checked input".into());
+                    };
+                    if !argument_names_input(
+                        operand,
+                        &plan.input_files[0],
+                        plan.working_directory.as_deref(),
+                    ) {
+                        return Err("Lean Direct final operand is not the checked input".into());
+                    }
+                    Ok(BoundShape::LeanDirect)
+                }
+                Some(crate::LeanDriver::LakeEnv) => {
+                    crate::command::validate_executable_string(&plan.executable, "Lake")
+                        .map_err(invocation_error_reason)?;
+                    if plan.input_files.len() != 3 {
+                        return Err(
+                            "LakeEnv requires module, lakefile and lean-toolchain inputs in order"
+                                .into(),
+                        );
+                    }
+                    let [env, lean_executable, relative_module] = plan.args.as_slice() else {
+                        return Err(
+                            "LakeEnv requires env <lean_executable> <relative_module>".into()
+                        );
+                    };
+                    if env != "env" {
+                        return Err(
+                            "LakeEnv requires env <lean_executable> <relative_module>".into()
+                        );
+                    }
+                    crate::command::validate_executable_string(lean_executable, "Lean")
+                        .map_err(invocation_error_reason)?;
+                    let relative = Path::new(relative_module);
+                    crate::command::validate_relative_lean_module(relative)
+                        .map_err(invocation_error_reason)?;
+                    let Some(cwd) = plan.working_directory.as_deref() else {
+                        return Err("LakeEnv requires a project working directory".into());
+                    };
+                    if cwd.is_empty() {
+                        return Err("LakeEnv working directory is empty".into());
+                    }
+                    if crate::command::path_has_raw_component(Path::new(cwd), ".") {
+                        return Err("LakeEnv working directory contains a . component".into());
+                    }
+                    for (label, value) in [
+                        ("module input", plan.input_files[0].as_str()),
+                        ("lakefile input", plan.input_files[1].as_str()),
+                        ("toolchain input", plan.input_files[2].as_str()),
+                    ] {
+                        if crate::command::path_has_raw_component(Path::new(value), ".") {
+                            return Err(format!("LakeEnv {label} contains a . component"));
+                        }
+                    }
+                    let cwd_normalized = normalize_plan_path(Path::new(cwd), "working directory")?;
+                    let module_normalized =
+                        normalize_plan_path(Path::new(&plan.input_files[0]), "module input")?;
+                    let expected_module = normalize_plan_path(
+                        &cwd_normalized.join(relative),
+                        "relative module operand",
+                    )?;
+                    if module_normalized != expected_module {
+                        return Err(
+                            "LakeEnv working directory, module input and relative operand do not describe one contained project"
+                                .into(),
+                        );
+                    }
+                    let expected_lakefile = normalize_plan_path(
+                        &cwd_normalized.join("lakefile.lean"),
+                        "lakefile input",
+                    )?;
+                    let lakefile_normalized =
+                        normalize_plan_path(Path::new(&plan.input_files[1]), "lakefile input")?;
+                    if lakefile_normalized != expected_lakefile {
+                        return Err(
+                            "LakeEnv lakefile input does not correspond to the project root".into(),
+                        );
+                    }
+                    let expected_toolchain = normalize_plan_path(
+                        &cwd_normalized.join("lean-toolchain"),
+                        "toolchain input",
+                    )?;
+                    let toolchain_normalized =
+                        normalize_plan_path(Path::new(&plan.input_files[2]), "toolchain input")?;
+                    if toolchain_normalized != expected_toolchain {
+                        return Err(
+                            "LakeEnv toolchain input does not correspond to the project root"
+                                .into(),
+                        );
+                    }
+                    Ok(BoundShape::LakeEnv {
+                        lean_executable: lean_executable.clone(),
+                        relative_module: relative_module.clone(),
+                    })
+                }
+                Some(crate::LeanDriver::LakeBuild) => {
+                    Err("LakeBuild is not a bindable Lean driver".into())
+                }
+                None => Err("Lean binding is missing its driver".into()),
+            }
+        }
+    }
+}
+
+#[cfg(feature = "std")]
+fn validate_execution_arguments(
+    shape: &BoundShape,
+    arguments: &[String],
+    snapshot: Option<&str>,
+    check_root: Option<&Path>,
+    staged_module: Option<&Path>,
+) -> Result<(), String> {
+    match shape {
+        BoundShape::Smt { flag } => {
+            let snapshot = snapshot.ok_or_else(|| "missing staged SMT snapshot".to_string())?;
+            let admitted = if *flag {
+                arguments.len() == 2 && arguments[0] == "-smt2" && arguments[1] == snapshot
+            } else {
+                arguments.len() == 1 && arguments[0] == snapshot
+            };
+            if !admitted {
+                return Err("execution arguments do not match the admitted SMT production".into());
+            }
+            Ok(())
+        }
+        BoundShape::Kani { selector } => {
+            let snapshot = snapshot.ok_or_else(|| "missing staged Kani snapshot".to_string())?;
+            if arguments.len() != 3
+                || arguments[0] != "--harness"
+                || arguments[1] != *selector
+                || arguments[2] != snapshot
+            {
+                return Err("execution arguments do not match the admitted Kani production".into());
+            }
+            Ok(())
+        }
+        BoundShape::LeanDirect => {
+            let snapshot = snapshot.ok_or_else(|| "missing staged Lean snapshot".to_string())?;
+            if arguments.len() != 1 || arguments[0] != snapshot {
+                return Err(
+                    "execution arguments do not match the admitted Lean Direct production".into(),
+                );
+            }
+            Ok(())
+        }
+        BoundShape::LakeEnv {
+            lean_executable,
+            relative_module,
+        } => {
+            let root = check_root.ok_or_else(|| "missing staged LakeEnv root".to_string())?;
+            let module =
+                staged_module.ok_or_else(|| "missing staged LakeEnv module".to_string())?;
+            if arguments.len() != 3
+                || arguments[0] != "env"
+                || arguments[1] != *lean_executable
+                || arguments[2] != *relative_module
+            {
+                return Err(
+                    "execution arguments do not match the admitted LakeEnv production".into(),
+                );
+            }
+            let resolved = normalize_plan_path(
+                &root.join(Path::new(&arguments[2])),
+                "staged module operand",
+            )?;
+            let expected = normalize_plan_path(module, "staged module")?;
+            if resolved != expected {
+                return Err(
+                    "execution final operand does not identify the owned staged module".into(),
+                );
+            }
+            Ok(())
+        }
+    }
+}
+
+#[cfg(feature = "std")]
+fn precheck_bound_invocation_shape(
+    plan: &InvocationPlan,
+    binding: &crate::PlanBinding,
+) -> Result<(), String> {
+    if binding.backend() != plan.kind {
+        return Err("binding backend does not match the plan kind".into());
+    }
+    let (expected_inputs, cardinality_reason) = match plan.kind {
+        CommandKind::Smt => {
+            if binding.driver().is_some() || binding.selector().is_some() {
+                return Err("SMT binding carries a Lean driver or Kani selector".into());
+            }
+            (1, "SMT requires exactly one checked input")
+        }
+        CommandKind::Kani => {
+            if binding.driver().is_some() {
+                return Err("Kani binding carries a Lean driver".into());
+            }
+            if binding.selector().is_none() {
+                return Err("Kani binding is missing its selector".into());
+            }
+            (1, "Kani requires exactly one checked input")
+        }
+        CommandKind::Lean => {
+            if binding.selector().is_some() {
+                return Err("Lean binding carries a Kani selector".into());
+            }
+            match binding.driver() {
+                Some(crate::LeanDriver::Direct) => {
+                    (1, "Lean Direct requires exactly one checked input")
+                }
+                Some(crate::LeanDriver::LakeEnv) => (
+                    3,
+                    "LakeEnv requires module, lakefile and lean-toolchain inputs in order",
+                ),
+                Some(crate::LeanDriver::LakeBuild) => {
+                    return Err("LakeBuild is not a bindable Lean driver".into());
+                }
+                None => return Err("Lean binding is missing its driver".into()),
+            }
+        }
+    };
+    if plan.input_files.len() != expected_inputs {
+        return Err(cardinality_reason.into());
+    }
+    Ok(())
+}
+
+#[cfg(feature = "std")]
+fn is_genuine_lake_executable_role(arg: &str) -> bool {
+    crate::command::validate_executable_string(arg, "Lean").is_ok()
+}
+
+#[cfg(feature = "std")]
+fn structural_binding_check(
+    plan: &InvocationPlan,
+    binding: &crate::PlanBinding,
+) -> Result<(), String> {
+    if plan.input_files.len() != binding.input_digests().len() {
+        return Err(format!(
+            "input set differs from the binding: {} files, {} digests",
+            plan.input_files.len(),
+            binding.input_digests().len()
+        ));
+    }
+    if plan.input_files.is_empty() {
+        return Err("the input is not the last argument".into());
+    }
+    let lake_env =
+        plan.kind == CommandKind::Lean && binding.driver() == Some(crate::LeanDriver::LakeEnv);
+    let input = &plan.input_files[0];
+    let working_directory = plan.working_directory.as_deref();
+    if plan
+        .args
+        .last()
+        .is_none_or(|arg| !argument_names_input(arg, input, working_directory))
+    {
+        return Err("the input is not the last argument".into());
+    }
+    let last_index = plan.args.len() - 1;
+    for (index, arg) in plan.args.iter().enumerate() {
+        if index == last_index {
+            continue;
+        }
+        if argument_names_input(arg, input, working_directory) {
+            return Err(format!(
+                "ambiguous input: argument {index} also names the checked input"
+            ));
+        }
+    }
+    let skip_role = |index: usize| -> bool {
+        if plan.kind == CommandKind::Lean {
+            if lake_env {
+                let arg = &plan.args[index];
+                if index == 0 && arg == "env" {
+                    return true;
+                }
+                if index == 1 && is_genuine_lake_executable_role(arg) {
+                    return true;
+                }
+                return false;
+            }
+            return false;
+        }
+        match plan.kind {
+            CommandKind::Smt => index == 0 && plan.args.first().is_some_and(|arg| arg == "-smt2"),
+            CommandKind::Kani => {
+                let harness_flag = plan.args.first().is_some_and(|arg| arg == "--harness");
+                harness_flag && (index == 0 || index == 1)
+            }
+            CommandKind::Lean => false,
+        }
+    };
+    for (index, arg) in plan.args.iter().enumerate() {
+        if index == last_index || skip_role(index) {
+            continue;
+        }
+        let path = if Path::new(arg).is_absolute() {
+            PathBuf::from(arg)
+        } else if let Some(directory) = working_directory {
+            Path::new(directory).join(arg)
+        } else {
+            PathBuf::from(arg)
+        };
+        if fs::metadata(&path).ok().map(|m| m.is_file()) != Some(true) {
+            continue;
+        }
+        return Err(format!(
+            "unexpected file argument {index}: {}",
+            path.display()
+        ));
+    }
+    Ok(())
 }
 
 #[cfg(feature = "std")]
@@ -571,15 +1169,29 @@ fn deadline_text(per_process: Duration) -> String {
 }
 
 #[cfg(feature = "std")]
-fn deadline_failure(
-    plan: &InvocationPlan,
-    per_process: Duration,
+struct DeadlineFailureData {
     stdout: Vec<u8>,
     stderr: Vec<u8>,
     output_truncated: bool,
     backend_version: Option<String>,
     artifact_digest_at_execution: Option<String>,
+    exit_code: Option<i32>,
+}
+
+#[cfg(feature = "std")]
+fn deadline_failure(
+    plan: &InvocationPlan,
+    per_process: Duration,
+    data: DeadlineFailureData,
 ) -> ExecutionResult {
+    let DeadlineFailureData {
+        stdout,
+        stderr,
+        output_truncated,
+        backend_version,
+        artifact_digest_at_execution,
+        exit_code,
+    } = data;
     let stdout = String::from_utf8_lossy(&stdout).into_owned();
     let mut stderr = String::from_utf8_lossy(&stderr).into_owned();
     if !stderr.is_empty() && !stderr.ends_with('\n') {
@@ -591,7 +1203,7 @@ fn deadline_failure(
         status: ExecutionStatus::Failure,
         stdout,
         stderr,
-        exit_code: None,
+        exit_code,
         backend_version,
         smt_output: None,
         lean_output: None,
@@ -608,19 +1220,30 @@ fn deadline_failure(
 /// are detached and finish when the last write end closes; the result does not
 /// wait for them.
 ///
-/// A bound plan passes exactly one file — its checked input; anything else
-/// that resolves to a file is not an invocation this runner will bind.
+/// A bound plan is validated against the admitted per-backend invocation
+/// production before any probe or spawn. Its checked inputs are hashed once in
+/// order and retained in memory; staging never reopens the source paths. Bound
+/// plans probe in an owned empty probe directory, create an owned check tree
+/// (or absolute snapshot) only afterward, and clean every owned path on every
+/// exit.
+///
+/// Trust limitation: the configured prover executable is trusted to implement
+/// the admitted CLI semantics. This grammar proves argument roles and staged
+/// bytes, not that an arbitrary executable actually reads or checks its input.
 ///
 /// Input acquisition checks that the checked path is a regular file before
 /// reading it; the read itself is not time-bounded (a regular file on a hung
 /// filesystem is outside the runner's deadline).
 #[cfg(feature = "std")]
-impl VerifierRunner for LocalProcessRunner {
-    fn run(&self, plan: &InvocationPlan) -> ExecutionResult {
+impl LocalProcessRunner {
+    fn run_with_hooks(&self, plan: &InvocationPlan, hooks: &mut RunHooks) -> ExecutionResult {
         let started = Instant::now();
         let mut artifact_digest_at_execution = None;
         let mut execution_args = plan.args.clone();
-        let mut snapshot_guard = None;
+        let mut main_cwd = plan.working_directory.clone();
+        let backend_version: Option<String>;
+        let mut _check_root_guard: Option<OwnedDirGuard> = None;
+        let mut file_guards: Vec<OwnedFileGuard> = Vec::new();
         let fail = |stderr: String, digest: Option<String>| ExecutionResult {
             plan: plan.clone(),
             status: ExecutionStatus::Failure,
@@ -636,136 +1259,292 @@ impl VerifierRunner for LocalProcessRunner {
         let Some(deadline_at) = started.checked_add(self.per_process) else {
             return fail("deadline out of range".into(), None);
         };
-
-        if let Some(binding) = &plan.binding {
-            if plan.input_files.len() != binding.input_digests().len() {
-                return fail(
-                    format!(
-                        "input set differs from the binding: {} files, {} digests",
-                        plan.input_files.len(),
-                        binding.input_digests().len()
-                    ),
-                    None,
-                );
-            }
-            if plan.input_files.is_empty() {
-                return fail("the input is not the last argument".into(), None);
-            }
-            let input = &plan.input_files[0];
-            let working_directory = plan.working_directory.as_deref();
-            if plan
-                .args
-                .last()
-                .is_none_or(|arg| !argument_names_input(arg, input, working_directory))
-            {
-                return fail("the input is not the last argument".into(), None);
-            }
-            let last_index = plan.args.len() - 1;
-            for (index, arg) in plan.args.iter().enumerate() {
-                if index == last_index {
-                    continue;
-                }
-                if argument_names_input(arg, input, working_directory) {
-                    return fail(
-                        format!("ambiguous input: argument {index} also names the checked input"),
-                        None,
-                    );
-                }
-            }
-            for (index, arg) in plan.args.iter().enumerate() {
-                if index == last_index {
-                    continue;
-                }
-                let path = if Path::new(arg).is_absolute() {
-                    PathBuf::from(arg)
-                } else if let Some(directory) = working_directory {
-                    Path::new(directory).join(arg)
-                } else {
-                    PathBuf::from(arg)
-                };
-                if fs::metadata(&path).ok().map(|m| m.is_file()) != Some(true) {
-                    continue;
-                }
-                return fail(
-                    format!("unexpected file argument {index}: {}", path.display()),
-                    None,
-                );
-            }
-            for (path, expected) in plan
-                .input_files
-                .iter()
-                .skip(1)
-                .zip(binding.input_digests().iter().skip(1))
-            {
-                let bytes = match fs::metadata(path) {
-                    Ok(metadata) if metadata.is_file() => match fs::read(path) {
-                        Ok(bytes) => bytes,
-                        Err(_) => {
-                            return fail(
-                                format!("project input changed after export: {path}"),
-                                None,
-                            );
-                        }
-                    },
-                    _ => {
-                        return fail(format!("project input changed after export: {path}"), None);
-                    }
-                };
-                if sha256_hex(&bytes) != *expected {
-                    return fail(format!("project input changed after export: {path}"), None);
-                }
-            }
+        if let Some(hook) = hooks.on_original_deadline.as_mut() {
+            hook(deadline_at);
         }
 
-        if let Some(input) = plan.input_files.first() {
-            let metadata = match fs::metadata(input) {
-                Ok(metadata) => metadata,
-                Err(_) => {
-                    return fail(format!("artifact missing: {input}"), None);
+        if let Some(binding) = &plan.binding {
+            if let Err(reason) = precheck_bound_invocation_shape(plan, binding) {
+                return fail(format!("unsupported invocation: {reason}"), None);
+            }
+            if let Err(message) = structural_binding_check(plan, binding) {
+                return fail(message, None);
+            }
+            let shape = match validate_original_invocation(plan, binding) {
+                Ok(shape) => shape,
+                Err(reason) => {
+                    return fail(format!("unsupported invocation: {reason}"), None);
                 }
             };
-            if !metadata.is_file() {
-                return fail(format!("input is not a regular file: {input}"), None);
-            }
-            let bytes = match fs::read(input) {
-                Ok(bytes) => bytes,
-                Err(_) => {
-                    return fail(format!("artifact missing: {input}"), None);
+            let mut retained = Vec::with_capacity(plan.input_files.len());
+            for (index, path) in plan.input_files.iter().enumerate() {
+                if index == 0 {
+                    let metadata = match fs::metadata(path) {
+                        Ok(metadata) => metadata,
+                        Err(_) => return fail(format!("artifact missing: {path}"), None),
+                    };
+                    if !metadata.is_file() {
+                        return fail(format!("input is not a regular file: {path}"), None);
+                    }
+                    let bytes = match fs::read(path) {
+                        Ok(bytes) => bytes,
+                        Err(_) => return fail(format!("artifact missing: {path}"), None),
+                    };
+                    let digest = sha256_hex(&bytes);
+                    artifact_digest_at_execution = Some(digest.clone());
+                    let expected = &binding.input_digests()[0];
+                    if digest.as_str() != expected.as_str() {
+                        return fail(
+                            format!("artifact changed after export: {expected} != {digest}"),
+                            artifact_digest_at_execution,
+                        );
+                    }
+                    retained.push(bytes);
+                } else {
+                    let expected = &binding.input_digests()[index];
+                    let bytes = match fs::metadata(path) {
+                        Ok(metadata) if metadata.is_file() => match fs::read(path) {
+                            Ok(bytes) => bytes,
+                            Err(_) => {
+                                return fail(
+                                    format!("project input changed after export: {path}"),
+                                    artifact_digest_at_execution,
+                                );
+                            }
+                        },
+                        _ => {
+                            return fail(
+                                format!("project input changed after export: {path}"),
+                                artifact_digest_at_execution,
+                            );
+                        }
+                    };
+                    if sha256_hex(&bytes) != *expected {
+                        return fail(
+                            format!("project input changed after export: {path}"),
+                            artifact_digest_at_execution,
+                        );
+                    }
+                    retained.push(bytes);
                 }
-            };
-            let digest = sha256_hex(&bytes);
-            artifact_digest_at_execution = Some(digest.clone());
-            if let Some(binding) = &plan.binding {
-                let expected = &binding.input_digests()[0];
-                if digest.as_str() != expected.as_str() {
-                    return fail(
-                        format!("artifact changed after export: {expected} != {digest}"),
-                        artifact_digest_at_execution,
-                    );
-                }
             }
-            let snapshot = match snapshot_file(&bytes, &digest, input) {
+            let temp_base = match hooks
+                .temp_directory
+                .clone()
+                .map_or_else(resolved_temp_directory, Ok)
+            {
                 Ok(path) => path,
                 Err(error) => {
                     return fail(error, artifact_digest_at_execution);
                 }
             };
-            snapshot_guard = Some(SnapshotGuard { path: snapshot });
-            let snapshot_valid = snapshot_guard
-                .as_ref()
-                .and_then(|guard| guard.path.to_str())
-                .map(str::to_string);
-            let Some(snapshot_string) = snapshot_valid else {
-                drop(snapshot_guard);
-                return fail(
-                    "snapshot path is not valid UTF-8".into(),
-                    artifact_digest_at_execution,
-                );
+            if let Err(message) = ensure_representable_temp(&temp_base) {
+                return fail(message, artifact_digest_at_execution);
+            }
+            let digest_prefix = artifact_digest_at_execution
+                .as_deref()
+                .unwrap_or("0000000000000000")
+                .to_string();
+            let (probe_path, probe_guard) = match create_owned_directory_in(
+                &temp_base,
+                "probe",
+                &digest_prefix,
+                hooks.forced_stem.as_deref(),
+                hooks.fail_probe_root,
+            ) {
+                Ok(value) => value,
+                Err(error) => return fail(error, artifact_digest_at_execution),
             };
-            if plan.binding.is_some() {
-                let last = execution_args.len() - 1;
-                execution_args[last] = snapshot_string;
-            } else {
+            let probe_dir = probe_path.to_str().map(str::to_string).unwrap_or_default();
+            if let Some(hook) = hooks.before_probe.as_mut() {
+                hook();
+            }
+            backend_version =
+                probe_backend_version(&plan.executable, Some(&probe_dir), deadline_at, hooks);
+            drop(probe_guard);
+            if Instant::now() >= deadline_at {
+                return deadline_failure(
+                    plan,
+                    self.per_process,
+                    DeadlineFailureData {
+                        stdout: Vec::new(),
+                        stderr: Vec::new(),
+                        output_truncated: false,
+                        backend_version,
+                        artifact_digest_at_execution,
+                        exit_code: None,
+                    },
+                );
+            }
+            match &shape {
+                BoundShape::Smt { .. } | BoundShape::Kani { .. } | BoundShape::LeanDirect => {
+                    let digest = artifact_digest_at_execution.clone().unwrap_or_default();
+                    let (snapshot_path, snapshot_file_guard) = match create_snapshot_file_in(
+                        &temp_base,
+                        &retained[0],
+                        &digest,
+                        &plan.input_files[0],
+                        hooks,
+                    ) {
+                        Ok(value) => value,
+                        Err(error) => return fail(error, artifact_digest_at_execution),
+                    };
+                    let Some(snapshot_string) = snapshot_path.to_str().map(str::to_string) else {
+                        drop(snapshot_file_guard);
+                        return fail(
+                            "snapshot path is not valid UTF-8".into(),
+                            artifact_digest_at_execution,
+                        );
+                    };
+                    file_guards.push(snapshot_file_guard);
+                    let last = execution_args.len() - 1;
+                    execution_args[last] = snapshot_string.clone();
+                    if let Some(hook) = hooks.after_substitution.as_mut() {
+                        hook(&mut execution_args);
+                    }
+                    if let Err(reason) = validate_execution_arguments(
+                        &shape,
+                        &execution_args,
+                        Some(&snapshot_string),
+                        None,
+                        None,
+                    ) {
+                        return fail(
+                            format!("unsupported invocation: {reason}"),
+                            artifact_digest_at_execution,
+                        );
+                    }
+                }
+                BoundShape::LakeEnv {
+                    relative_module, ..
+                } => {
+                    let (check_root, root_guard) = match create_owned_directory_in(
+                        &temp_base,
+                        "check",
+                        &digest_prefix,
+                        hooks.forced_stem.as_deref(),
+                        hooks.fail_stage_root,
+                    ) {
+                        Ok(value) => value,
+                        Err(error) => return fail(error, artifact_digest_at_execution),
+                    };
+                    let Some(root_string) = check_root.to_str().map(str::to_string) else {
+                        drop(root_guard);
+                        return fail(
+                            "snapshot path is not valid UTF-8".into(),
+                            artifact_digest_at_execution,
+                        );
+                    };
+                    let staged_module = check_root.join(Path::new(relative_module));
+                    let module_guard = match write_staged_file(&staged_module, &retained[0], hooks)
+                    {
+                        Ok(guard) => guard,
+                        Err(error) => {
+                            drop(root_guard);
+                            return fail(error, artifact_digest_at_execution);
+                        }
+                    };
+                    file_guards.push(module_guard);
+                    let lakefile_path = check_root.join("lakefile.lean");
+                    let lakefile_guard =
+                        match write_staged_file(&lakefile_path, &retained[1], hooks) {
+                            Ok(guard) => guard,
+                            Err(error) => {
+                                drop(root_guard);
+                                return fail(error, artifact_digest_at_execution);
+                            }
+                        };
+                    file_guards.push(lakefile_guard);
+                    let toolchain_path = check_root.join("lean-toolchain");
+                    let toolchain_guard =
+                        match write_staged_file(&toolchain_path, &retained[2], hooks) {
+                            Ok(guard) => guard,
+                            Err(error) => {
+                                drop(root_guard);
+                                return fail(error, artifact_digest_at_execution);
+                            }
+                        };
+                    file_guards.push(toolchain_guard);
+                    if let Some(hook) = hooks.after_substitution.as_mut() {
+                        hook(&mut execution_args);
+                    }
+                    if let Err(reason) = validate_execution_arguments(
+                        &shape,
+                        &execution_args,
+                        None,
+                        Some(&check_root),
+                        Some(&staged_module),
+                    ) {
+                        drop(root_guard);
+                        return fail(
+                            format!("unsupported invocation: {reason}"),
+                            artifact_digest_at_execution,
+                        );
+                    }
+                    main_cwd = Some(root_string);
+                    _check_root_guard = Some(root_guard);
+                }
+            }
+            if Instant::now() >= deadline_at {
+                return deadline_failure(
+                    plan,
+                    self.per_process,
+                    DeadlineFailureData {
+                        stdout: Vec::new(),
+                        stderr: Vec::new(),
+                        output_truncated: false,
+                        backend_version,
+                        artifact_digest_at_execution,
+                        exit_code: None,
+                    },
+                );
+            }
+        } else {
+            if let Err(error) =
+                crate::command::validate_executable_string(&plan.executable, "executable")
+            {
+                return fail(
+                    format!("unsupported invocation: {}", invocation_error_reason(error)),
+                    None,
+                );
+            }
+            if let Some(input) = plan.input_files.first() {
+                let metadata = match fs::metadata(input) {
+                    Ok(metadata) => metadata,
+                    Err(_) => return fail(format!("artifact missing: {input}"), None),
+                };
+                if !metadata.is_file() {
+                    return fail(format!("input is not a regular file: {input}"), None);
+                }
+                let bytes = match fs::read(input) {
+                    Ok(bytes) => bytes,
+                    Err(_) => return fail(format!("artifact missing: {input}"), None),
+                };
+                let digest = sha256_hex(&bytes);
+                artifact_digest_at_execution = Some(digest.clone());
+                let temp_base = match hooks
+                    .temp_directory
+                    .clone()
+                    .map_or_else(resolved_temp_directory, Ok)
+                {
+                    Ok(path) => path,
+                    Err(error) => return fail(error, artifact_digest_at_execution),
+                };
+                if let Err(message) = ensure_representable_temp(&temp_base) {
+                    return fail(message, artifact_digest_at_execution);
+                }
+                let (snapshot_path, snapshot_file_guard) =
+                    match create_snapshot_file_in(&temp_base, &bytes, &digest, input, hooks) {
+                        Ok(value) => value,
+                        Err(error) => return fail(error, artifact_digest_at_execution),
+                    };
+                let Some(snapshot_string) = snapshot_path.to_str().map(str::to_string) else {
+                    drop(snapshot_file_guard);
+                    return fail(
+                        "snapshot path is not valid UTF-8".into(),
+                        artifact_digest_at_execution,
+                    );
+                };
                 let mut replaced = false;
                 for arg in &mut execution_args {
                     if argument_names_input(arg, input, plan.working_directory.as_deref()) {
@@ -779,39 +1558,43 @@ impl VerifierRunner for LocalProcessRunner {
                         artifact_digest_at_execution,
                     );
                 }
+                file_guards.push(snapshot_file_guard);
+            }
+            if let Some(hook) = hooks.before_probe.as_mut() {
+                hook();
+            }
+            backend_version = probe_backend_version(
+                &plan.executable,
+                plan.working_directory.as_deref(),
+                deadline_at,
+                hooks,
+            );
+            if Instant::now() >= deadline_at {
+                return deadline_failure(
+                    plan,
+                    self.per_process,
+                    DeadlineFailureData {
+                        stdout: Vec::new(),
+                        stderr: Vec::new(),
+                        output_truncated: false,
+                        backend_version,
+                        artifact_digest_at_execution,
+                        exit_code: None,
+                    },
+                );
             }
         }
 
         let mut command = Command::new(&plan.executable);
         command.args(&execution_args);
-        if let Some(dir) = &plan.working_directory {
+        if let Some(dir) = &main_cwd {
             command.current_dir(dir);
         }
         command.stdout(Stdio::piped()).stderr(Stdio::piped());
 
-        let remaining = deadline_at.saturating_duration_since(Instant::now());
-        let backend_version = probe_backend_version(
-            &plan.executable,
-            plan.working_directory.as_deref(),
-            remaining,
-        );
-        if Instant::now() >= deadline_at {
-            drop(snapshot_guard);
-            return deadline_failure(
-                plan,
-                self.per_process,
-                Vec::new(),
-                Vec::new(),
-                false,
-                backend_version,
-                artifact_digest_at_execution,
-            );
-        }
-
         let mut child = match command.spawn() {
             Ok(child) => child,
             Err(err) => {
-                drop(snapshot_guard);
                 return ExecutionResult {
                     plan: plan.clone(),
                     status: ExecutionStatus::Failure,
@@ -852,11 +1635,14 @@ impl VerifierRunner for LocalProcessRunner {
                         return deadline_failure(
                             plan,
                             self.per_process,
-                            stdout,
-                            stderr,
-                            truncated,
-                            backend_version,
-                            artifact_digest_at_execution,
+                            DeadlineFailureData {
+                                stdout,
+                                stderr,
+                                output_truncated: truncated,
+                                backend_version,
+                                artifact_digest_at_execution,
+                                exit_code: None,
+                            },
                         );
                     }
                     break status;
@@ -872,11 +1658,14 @@ impl VerifierRunner for LocalProcessRunner {
                         return deadline_failure(
                             plan,
                             self.per_process,
-                            stdout,
-                            stderr,
-                            truncated,
-                            backend_version,
-                            artifact_digest_at_execution,
+                            DeadlineFailureData {
+                                stdout,
+                                stderr,
+                                output_truncated: truncated,
+                                backend_version,
+                                artifact_digest_at_execution,
+                                exit_code: None,
+                            },
                         );
                     }
                     std::thread::sleep(remaining.min(Duration::from_millis(100)));
@@ -909,11 +1698,14 @@ impl VerifierRunner for LocalProcessRunner {
             return deadline_failure(
                 plan,
                 self.per_process,
-                stdout,
-                stderr,
-                truncated,
-                backend_version,
-                artifact_digest_at_execution,
+                DeadlineFailureData {
+                    stdout,
+                    stderr,
+                    output_truncated: truncated,
+                    backend_version,
+                    artifact_digest_at_execution,
+                    exit_code: None,
+                },
             );
         }
 
@@ -923,13 +1715,21 @@ impl VerifierRunner for LocalProcessRunner {
         let stdout = String::from_utf8_lossy(&stdout_bytes).into_owned();
         let mut stderr = String::from_utf8_lossy(&stderr_bytes).into_owned();
         let process_success = exit_status.success();
+        let exit_code = exit_status.code();
         let mut status = classify_status(plan.kind, process_success, &stdout, &stderr);
+        let mut kani_augmented = false;
         if plan.kind == CommandKind::Kani && !kani_has_completion_record(&stdout, &stderr) {
             if !stderr.is_empty() && !stderr.ends_with('\n') {
                 stderr.push('\n');
             }
             stderr.push_str("kani: no completion record");
+            kani_augmented = true;
             status = classify_status(plan.kind, process_success, &stdout, &stderr);
+        }
+        if let Some(hook) = hooks.after_classification.as_mut()
+            && let Some(forced) = hook(deadline_at)
+        {
+            hooks.forced_final_now = Some(forced);
         }
         let smt_output = match plan.kind {
             CommandKind::Smt => Some(parse_smt_output(&stdout, &stderr)),
@@ -939,18 +1739,54 @@ impl VerifierRunner for LocalProcessRunner {
             CommandKind::Lean => Some(parse_lean_output(&stdout, &stderr)),
             CommandKind::Smt | CommandKind::Kani => None,
         };
+        if let Some(hook) = hooks.after_cache.as_mut()
+            && let Some(forced) = hook(deadline_at)
+        {
+            hooks.forced_final_now = Some(forced);
+        }
+        let expired = match hooks.forced_final_now {
+            Some(now) => now >= deadline_at,
+            None => Instant::now() >= deadline_at,
+        };
+        if expired {
+            let expiry_stderr = if kani_augmented {
+                stderr.into_bytes()
+            } else {
+                stderr_bytes
+            };
+            return deadline_failure(
+                plan,
+                self.per_process,
+                DeadlineFailureData {
+                    stdout: stdout_bytes,
+                    stderr: expiry_stderr,
+                    output_truncated,
+                    backend_version,
+                    artifact_digest_at_execution,
+                    exit_code,
+                },
+            );
+        }
         ExecutionResult {
             plan: plan.clone(),
             status,
             stdout,
             stderr,
-            exit_code: exit_status.code(),
+            exit_code,
             backend_version,
             smt_output,
             lean_output,
             artifact_digest_at_execution,
             output_truncated,
         }
+    }
+}
+
+#[cfg(feature = "std")]
+impl VerifierRunner for LocalProcessRunner {
+    fn run(&self, plan: &InvocationPlan) -> ExecutionResult {
+        let mut hooks = RunHooks::default();
+        self.run_with_hooks(plan, &mut hooks)
     }
 }
 
@@ -1500,9 +2336,12 @@ const BUSY_EXECUTABLE_STEP: Duration = Duration::from_millis(5);
 fn probe_backend_version(
     executable: &str,
     working_directory: Option<&str>,
-    remaining: Duration,
+    deadline_at: Instant,
+    hooks: &mut RunHooks,
 ) -> Option<String> {
-    let deadline_at = Instant::now().checked_add(remaining)?;
+    if let Some(hook) = hooks.on_probe_deadline.as_mut() {
+        hook(deadline_at);
+    }
     let probes = [["--version"], ["-version"]];
     let give_up_at = Instant::now()
         .checked_add(BUSY_EXECUTABLE_BUDGET)
@@ -1590,10 +2429,19 @@ mod tests {
     #[test]
     fn snapshot_file_never_reuses_an_existing_file() {
         let digest = "0123456789abcdef";
-        let first = snapshot_file(b"bytes", digest, "input.smt2")
-            .expect("first snapshot should be written");
-        let second = snapshot_file(b"bytes", digest, "input.smt2")
-            .expect("second snapshot should be written");
+        let directory = std::env::temp_dir().join(format!(
+            "karpal-verify-snapshot-unit-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&directory);
+        fs::create_dir_all(&directory).expect("unit temp dir should be created");
+        let mut hooks = RunHooks::default();
+        let (first, first_guard) =
+            create_snapshot_file_in(&directory, b"bytes", digest, "input.smt2", &mut hooks)
+                .expect("first snapshot should be written");
+        let (second, second_guard) =
+            create_snapshot_file_in(&directory, b"bytes", digest, "input.smt2", &mut hooks)
+                .expect("second snapshot should be written");
         assert_ne!(second, first, "a snapshot path must never be reused");
         assert_eq!(
             fs::read(&first).expect("first snapshot should remain readable"),
@@ -1603,8 +2451,11 @@ mod tests {
             fs::read(&second).expect("second snapshot should be readable"),
             b"bytes"
         );
-        let _ = fs::remove_file(&first);
-        let _ = fs::remove_file(&second);
+        drop(first_guard);
+        drop(second_guard);
+        assert!(!first.exists());
+        assert!(!second.exists());
+        let _ = fs::remove_dir_all(&directory);
     }
 
     fn sample_plan(kind: CommandKind) -> InvocationPlan {
@@ -1756,5 +2607,618 @@ mod tests {
         assert_eq!(parsed.theorem_diagnostics(&theorem).len(), 1);
         assert!(parsed.has_theorem_failure(&theorem));
         assert!(!parsed.has_theorem_failure(&other));
+    }
+    #[cfg(all(feature = "std", unix))]
+    fn runner_fixture_root(name: &str) -> PathBuf {
+        let base = std::env::temp_dir();
+        let base = fs::canonicalize(&base).unwrap_or(base);
+        let root = base.join(format!(
+            "karpal-verify-runner-{name}-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).expect("runner fixture root should be created");
+        root
+    }
+
+    #[cfg(all(feature = "std", unix))]
+    fn write_unix_executable(path: &Path, body: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        fs::write(path, format!("#!/bin/sh\n{body}\n")).expect("fixture should be written");
+        let mut permissions = fs::metadata(path)
+            .expect("fixture metadata should be readable")
+            .permissions();
+        permissions.set_mode(0o755);
+        fs::set_permissions(path, permissions).expect("fixture should be executable");
+    }
+
+    #[cfg(all(feature = "std", unix))]
+    fn bound_smt_fixture(root: &Path, script_body: &str) -> (InvocationPlan, String, String) {
+        let fixture = root.join("tool.sh");
+        write_unix_executable(&fixture, script_body);
+        let input = root.join("input.smt2");
+        let bytes = b"original bytes\n";
+        fs::write(&input, bytes).expect("input should be written");
+        let digest = sha256_hex(bytes);
+        let input_path = input.to_str().expect("input path UTF-8").to_string();
+        let executable = fixture.to_str().expect("fixture path UTF-8").to_string();
+        let binding = crate::PlanBinding::for_statement_with_roles(
+            CommandKind::Smt,
+            0,
+            "statement".into(),
+            vec![digest.clone()],
+            None,
+            None,
+        );
+        let plan = InvocationPlan {
+            kind: CommandKind::Smt,
+            executable,
+            args: vec![input_path.clone()],
+            working_directory: None,
+            input_files: vec![input_path],
+            obligation_id: Some(0),
+            binding: Some(binding),
+        };
+        (plan, digest, fixture.to_string_lossy().into_owned())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn final_decision_after_expiry_is_a_failure() {
+        let root = runner_fixture_root("final-deadline");
+        let script = "case \"$1\" in --version|-version) printf 'fixture 1\\n'; exit 0;; esac\nprintf 'unsat\\n'\nexit 0";
+        let (plan, digest, _) = bound_smt_fixture(&root, script);
+        let runner = LocalProcessRunner::new().with_deadline(Duration::from_secs(10));
+
+        let mut before_hooks = RunHooks {
+            after_classification: Some(Box::new(|deadline_at| {
+                deadline_at.checked_sub(Duration::from_nanos(100))
+            })),
+            after_cache: Some(Box::new(|deadline_at| {
+                deadline_at.checked_sub(Duration::from_nanos(1))
+            })),
+            ..RunHooks::default()
+        };
+        let before = runner.run_with_hooks(&plan, &mut before_hooks);
+        assert_eq!(before.status, ExecutionStatus::Unsat);
+        assert_eq!(before.stdout, "unsat\n");
+        assert_eq!(before.exit_code, Some(0));
+        assert_eq!(
+            before.artifact_digest_at_execution.as_deref(),
+            Some(digest.as_str())
+        );
+        assert!(!before.output_truncated);
+        assert!(before.is_trusted_success());
+        assert!(before.smt_output.is_some());
+
+        for offset in [0i64, 1i64] {
+            let mut hooks = RunHooks {
+                after_classification: Some(Box::new(|deadline_at| {
+                    deadline_at.checked_sub(Duration::from_nanos(100))
+                })),
+                after_cache: Some(Box::new(move |deadline_at| {
+                    if offset == 0 {
+                        Some(deadline_at)
+                    } else {
+                        deadline_at.checked_add(Duration::from_nanos(1))
+                    }
+                })),
+                ..RunHooks::default()
+            };
+            let result = runner.run_with_hooks(&plan, &mut hooks);
+            assert_eq!(result.status, ExecutionStatus::Failure, "offset {offset}");
+            assert_eq!(result.stdout, "unsat\n", "offset {offset}");
+            assert_eq!(
+                result.stderr, "deadline exceeded after 10s",
+                "offset {offset}"
+            );
+            assert_eq!(result.exit_code, Some(0), "offset {offset}");
+            assert_eq!(
+                result.artifact_digest_at_execution.as_deref(),
+                Some(digest.as_str()),
+                "offset {offset}"
+            );
+            assert!(!result.output_truncated, "offset {offset}");
+            assert!(!result.is_trusted_success(), "offset {offset}");
+            assert!(result.smt_output.is_none(), "offset {offset}");
+            assert!(result.lean_output.is_none(), "offset {offset}");
+        }
+
+        // Scheduling-gap assertion: the probe receives the exact original
+        // deadline, and an early-only final check is distinguishable because
+        // the controlled clock crosses expiry after classification.
+        let originals = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let probes = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let original_slot = std::rc::Rc::clone(&originals);
+        let probe_slot = std::rc::Rc::clone(&probes);
+        let mut gap_hooks = RunHooks {
+            on_original_deadline: Some(Box::new(move |deadline_at| {
+                *original_slot.borrow_mut() = Some(deadline_at);
+            })),
+            on_probe_deadline: Some(Box::new(move |deadline_at| {
+                *probe_slot.borrow_mut() = Some(deadline_at);
+            })),
+            before_probe: Some(Box::new(|| {
+                std::thread::sleep(Duration::from_millis(5));
+            })),
+            ..RunHooks::default()
+        };
+        let gap_result = runner.run_with_hooks(&plan, &mut gap_hooks);
+        assert_eq!(gap_result.status, ExecutionStatus::Unsat);
+        let original = originals.borrow().expect("original deadline recorded");
+        let probe = probes.borrow().expect("probe deadline recorded");
+        assert_eq!(
+            original, probe,
+            "the probe must receive the original deadline, not a reconstructed one"
+        );
+
+        // A post-substitution seam injects an inconsistent operand: the probe
+        // still runs, but the execution validator refuses the checking spawn.
+        let probe_marker = root.join("probe-marker");
+        let check_marker = root.join("check-marker");
+        let script = format!(
+            "case \"$1\" in --version|-version) touch '{}'; printf 'fixture 1\\n'; exit 0;; esac\ntouch '{}'\nprintf 'unsat\\n'\nexit 0",
+            probe_marker.display(),
+            check_marker.display()
+        );
+        let (plan, _digest, _) = bound_smt_fixture(&root, &script);
+        let mut seam_hooks = RunHooks {
+            after_substitution: Some(Box::new(|arguments| {
+                let replacement = arguments[0].clone();
+                arguments[0] = format!("{replacement}.other");
+            })),
+            ..RunHooks::default()
+        };
+        let seam = runner.run_with_hooks(&plan, &mut seam_hooks);
+        assert_eq!(seam.status, ExecutionStatus::Failure);
+        assert_eq!(seam.exit_code, None);
+        assert_eq!(seam.stdout, "");
+        assert_eq!(
+            seam.stderr,
+            "unsupported invocation: execution arguments do not match the admitted SMT production"
+        );
+        assert!(
+            probe_marker.exists(),
+            "the probe must have run before validation"
+        );
+        assert!(!check_marker.exists(), "the checking spawn must not run");
+
+        // Real system-clock expiry with no forced clock value: sleep past the
+        // actual deadline after cache construction so the production
+        // `Instant::now() >= deadline_at` comparison is exercised.
+        let real_runner = LocalProcessRunner::new().with_deadline(Duration::from_secs(1));
+        let mut real_hooks = RunHooks {
+            after_cache: Some(Box::new(|deadline_at| {
+                let until = deadline_at.saturating_duration_since(Instant::now())
+                    + Duration::from_millis(5);
+                std::thread::sleep(until);
+                None
+            })),
+            ..RunHooks::default()
+        };
+        let real = real_runner.run_with_hooks(&plan, &mut real_hooks);
+        assert!(
+            real_hooks.forced_final_now.is_none(),
+            "real-clock case must not inject a forced clock value"
+        );
+        assert_eq!(real.status, ExecutionStatus::Failure);
+        assert_eq!(real.stdout, "unsat\n");
+        assert_eq!(real.stderr, "deadline exceeded after 1s");
+        assert_eq!(real.exit_code, Some(0));
+        assert_eq!(
+            real.artifact_digest_at_execution.as_deref(),
+            Some(digest.as_str())
+        );
+        assert!(!real.output_truncated);
+        assert!(!real.is_trusted_success());
+        assert!(real.smt_output.is_none());
+        assert!(real.lean_output.is_none());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn finished_pipe_after_exit_check() {
+        let capture = StreamCapture::spawn(io::empty());
+        let future = Instant::now() + Duration::from_secs(5);
+        assert!(capture.wait(future), "finished stream within budget");
+        let crossed = Instant::now();
+        assert!(
+            !capture.wait(crossed),
+            "a finished stream past the deadline must report expiry"
+        );
+    }
+
+    #[cfg(all(feature = "std", unix))]
+    fn bound_lake_fixture(root: &Path, script_body: &str) -> (InvocationPlan, Vec<Vec<u8>>) {
+        let fixture = root.join("lake-tool.sh");
+        write_unix_executable(&fixture, script_body);
+        let module_path = root.join("lean").join("K.lean");
+        let lakefile_path = root.join("lakefile.lean");
+        let toolchain_path = root.join("lean-toolchain");
+        fs::create_dir_all(root.join("lean")).expect("lean dir");
+        let module_bytes = b"module K\n".to_vec();
+        let lakefile_bytes = b"lean_lib K\n".to_vec();
+        let toolchain_bytes = b"leanprover/lean4:stable\n".to_vec();
+        fs::write(&module_path, &module_bytes).expect("module");
+        fs::write(&lakefile_path, &lakefile_bytes).expect("lakefile");
+        fs::write(&toolchain_path, &toolchain_bytes).expect("toolchain");
+        let digests = vec![
+            sha256_hex(&module_bytes),
+            sha256_hex(&lakefile_bytes),
+            sha256_hex(&toolchain_bytes),
+        ];
+        let binding = crate::PlanBinding::for_module_with_driver(
+            digests,
+            Vec::new(),
+            crate::LeanDriver::LakeEnv,
+        );
+        let plan = InvocationPlan {
+            kind: CommandKind::Lean,
+            executable: fixture.to_string_lossy().into_owned(),
+            args: vec!["env".into(), "lean".into(), "lean/K.lean".into()],
+            working_directory: Some(root.to_string_lossy().into_owned()),
+            input_files: vec![
+                module_path.to_string_lossy().into_owned(),
+                lakefile_path.to_string_lossy().into_owned(),
+                toolchain_path.to_string_lossy().into_owned(),
+            ],
+            obligation_id: None,
+            binding: Some(binding),
+        };
+        (plan, vec![module_bytes, lakefile_bytes, toolchain_bytes])
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn controlled_staging_failure_cleans_owned_paths() {
+        let root = runner_fixture_root("controlled-cleanup");
+        let temp = root.join("tmp");
+        fs::create_dir_all(&temp).expect("tmp");
+        let non_owned = temp.join("keep");
+        fs::write(&non_owned, b"keep").expect("non-owned");
+        let assert_only_non_owned = |label: &str| {
+            let entries = fs::read_dir(&temp)
+                .expect("tmp readable")
+                .map(|entry| entry.expect("entry").file_name())
+                .filter(|name| name != "keep")
+                .collect::<Vec<_>>();
+            assert!(entries.is_empty(), "{label} left owned paths: {entries:?}");
+            assert_eq!(fs::read(&non_owned).expect("non-owned kept"), b"keep");
+        };
+        let runner = LocalProcessRunner::new().with_deadline(Duration::from_secs(5));
+        let fixture_script =
+            "case \"$1\" in --version|-version) printf 'fixture 1\\n'; exit 0;; esac\nexit 0";
+        let (lake_plan, lake_sources) = bound_lake_fixture(&root, fixture_script);
+
+        let mut stage_write_hooks = RunHooks {
+            fail_stage_write: true,
+            temp_directory: Some(temp.clone()),
+            ..RunHooks::default()
+        };
+        let result = runner.run_with_hooks(&lake_plan, &mut stage_write_hooks);
+        assert_eq!(result.status, ExecutionStatus::Failure);
+        assert_eq!(result.stderr, "controlled staging write failure");
+        assert_only_non_owned("stage write failure");
+        for (path, original) in lake_plan.input_files.iter().zip(&lake_sources) {
+            assert_eq!(&fs::read(path).expect("source preserved"), original);
+        }
+
+        let mut stage_root_hooks = RunHooks {
+            fail_stage_root: true,
+            temp_directory: Some(temp.clone()),
+            ..RunHooks::default()
+        };
+        let result = runner.run_with_hooks(&lake_plan, &mut stage_root_hooks);
+        assert_eq!(result.status, ExecutionStatus::Failure);
+        assert_only_non_owned("stage root failure");
+
+        let (smt_plan, _digest, _) = bound_smt_fixture(
+            &root,
+            "case \"$1\" in --version|-version) printf 'fixture 1\\n'; exit 0;; esac\nprintf 'unsat\\n'\nexit 0",
+        );
+        let mut snapshot_write_hooks = RunHooks {
+            fail_snapshot_write: true,
+            temp_directory: Some(temp.clone()),
+            ..RunHooks::default()
+        };
+        let result = runner.run_with_hooks(&smt_plan, &mut snapshot_write_hooks);
+        assert_eq!(result.status, ExecutionStatus::Failure);
+        assert_eq!(result.stderr, "controlled snapshot write failure");
+        assert_only_non_owned("snapshot write failure");
+
+        let mut probe_root_hooks = RunHooks {
+            fail_probe_root: true,
+            temp_directory: Some(temp.clone()),
+            ..RunHooks::default()
+        };
+        let result = runner.run_with_hooks(&smt_plan, &mut probe_root_hooks);
+        assert_eq!(result.status, ExecutionStatus::Failure);
+        assert_eq!(result.stderr, "controlled staging root failure");
+        assert_only_non_owned("probe root failure");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn execution_validator_requires_specific_lake_module() {
+        let check_root = PathBuf::from("/tmp/karpal-verify-specific-check");
+        let staged = check_root.join("lean").join("K.lean");
+        let shape = BoundShape::LakeEnv {
+            lean_executable: "lean".into(),
+            relative_module: "lean/K.lean".into(),
+        };
+        let arguments = vec!["env".into(), "lean".into(), "lean/K.lean".into()];
+        assert_eq!(
+            validate_execution_arguments(
+                &shape,
+                &arguments,
+                None,
+                Some(&check_root),
+                Some(&staged)
+            ),
+            Ok(())
+        );
+        let other_module = PathBuf::from("/tmp/other-check/lean/K.lean");
+        assert!(
+            validate_execution_arguments(
+                &shape,
+                &arguments,
+                None,
+                Some(&check_root),
+                Some(&other_module)
+            )
+            .is_err()
+        );
+        let mut non_exact = arguments.clone();
+        non_exact[2] = "./lean/K.lean".into();
+        assert!(
+            validate_execution_arguments(
+                &shape,
+                &non_exact,
+                None,
+                Some(&check_root),
+                Some(&staged)
+            )
+            .is_err()
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn lean_binding_without_driver_is_refused_before_probe() {
+        let root = runner_fixture_root("binding-driver");
+        let probe_marker = root.join("probe");
+        let fixture = root.join("tool.sh");
+        let script = format!("touch '{}'\nexit 0", probe_marker.display());
+        write_unix_executable(&fixture, &script);
+        let input = root.join("K.lean");
+        fs::write(&input, b"module K\n").expect("input");
+        let digest = sha256_hex(b"module K\n");
+        let binding = crate::PlanBinding::for_module(vec![digest], Vec::new());
+        let plan = InvocationPlan {
+            kind: CommandKind::Lean,
+            executable: fixture.to_string_lossy().into_owned(),
+            args: vec![input.to_string_lossy().into_owned()],
+            working_directory: Some(root.to_string_lossy().into_owned()),
+            input_files: vec![input.to_string_lossy().into_owned()],
+            obligation_id: None,
+            binding: Some(binding),
+        };
+        let result = LocalProcessRunner::new().run(&plan);
+        assert_eq!(result.status, ExecutionStatus::Failure);
+        assert_eq!(result.exit_code, None);
+        assert!(
+            result.stderr.starts_with("unsupported invocation:"),
+            "unexpected stderr: {}",
+            result.stderr
+        );
+        assert!(!probe_marker.exists());
+        let _ = fs::remove_dir_all(&root);
+    }
+    #[cfg(unix)]
+    #[test]
+    fn real_non_owned_collisions_are_preserved() {
+        let root = runner_fixture_root("real-collision");
+        let temp = root.join("tmp");
+        fs::create_dir_all(&temp).expect("tmp");
+        let collision_dir = temp.join("collision");
+        fs::create_dir_all(&collision_dir).expect("collision dir");
+        fs::write(collision_dir.join("inner"), b"owned by no run").expect("collision inner");
+        let collision_file = temp.join("collision.smt2");
+        fs::write(&collision_file, b"preexisting snapshot").expect("collision file");
+        let (plan, digest, _) = bound_smt_fixture(
+            &root,
+            "case \"$1\" in --version|-version) printf 'fixture 1\\n'; exit 0;; esac\nprintf 'unsat\\n'\nexit 0",
+        );
+        let mut hooks = RunHooks {
+            temp_directory: Some(temp.clone()),
+            forced_stem: Some("collision".into()),
+            ..RunHooks::default()
+        };
+        let result = LocalProcessRunner::new()
+            .with_deadline(Duration::from_secs(5))
+            .run_with_hooks(&plan, &mut hooks);
+        assert_eq!(
+            result.status,
+            ExecutionStatus::Unsat,
+            "stderr: {}",
+            result.stderr
+        );
+        assert_eq!(
+            result.artifact_digest_at_execution.as_deref(),
+            Some(digest.as_str())
+        );
+        assert_eq!(
+            fs::read(collision_dir.join("inner")).expect("collision inner preserved"),
+            b"owned by no run"
+        );
+        assert_eq!(
+            fs::read(&collision_file).expect("collision file preserved"),
+            b"preexisting snapshot"
+        );
+        let entries = fs::read_dir(&temp)
+            .expect("tmp readable")
+            .map(|entry| entry.expect("entry").file_name())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            entries.len(),
+            2,
+            "owned suffixed paths must be cleaned: {entries:?}"
+        );
+        assert_eq!(
+            fs::read(&plan.input_files[0]).expect("source preserved"),
+            b"original bytes\n"
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn bound_lake_env_post_substitution_refusal_cleans_owned_tree() {
+        let root = runner_fixture_root("lake-env-seam");
+        let temp = root.join("tmp");
+        fs::create_dir_all(&temp).expect("tmp");
+        let probe_marker = root.join("probe-marker");
+        let check_marker = root.join("check-marker");
+        let script = format!(
+            "case \"$1\" in --version|-version) touch '{}'; printf 'fixture 1\\n'; exit 0;; esac\ntouch '{}'\nexit 0",
+            probe_marker.display(),
+            check_marker.display()
+        );
+        let (plan, lake_sources) = bound_lake_fixture(&root, &script);
+        let mut hooks = RunHooks {
+            temp_directory: Some(temp.clone()),
+            after_substitution: Some(Box::new(|arguments| {
+                arguments[2] = format!("{}.other", arguments[2]);
+            })),
+            ..RunHooks::default()
+        };
+        let result = LocalProcessRunner::new()
+            .with_deadline(Duration::from_secs(5))
+            .run_with_hooks(&plan, &mut hooks);
+        assert_eq!(result.status, ExecutionStatus::Failure);
+        assert_eq!(result.exit_code, None);
+        assert_eq!(result.stdout, "");
+        assert_eq!(
+            result.stderr,
+            "unsupported invocation: execution arguments do not match the admitted LakeEnv production"
+        );
+        assert!(probe_marker.exists(), "probe must have run");
+        assert!(!check_marker.exists(), "checker must not have run");
+        assert_eq!(
+            fs::read_dir(&temp).expect("temp readable").count(),
+            0,
+            "owned stage/check/probe trees must be cleaned"
+        );
+        for (path, original) in plan.input_files.iter().zip(&lake_sources) {
+            assert_eq!(&fs::read(path).expect("lake source preserved"), original);
+        }
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn kani_and_direct_substitution_seams_report_exact_errors() {
+        let root = runner_fixture_root("kani-direct-seam");
+        // Kani bound plan with a fixture executable.
+        let kani_fixture = root.join("kani-tool.sh");
+        let kani_probe = root.join("kani-probe");
+        let kani_check = root.join("kani-check");
+        write_unix_executable(
+            &kani_fixture,
+            &format!(
+                "case \"$1\" in --version|-version) touch '{}'; printf 'fixture 1\\n'; exit 0;; esac\ntouch '{}'; printf 'VERIFICATION:- SUCCESSFUL\\n'; exit 0",
+                kani_probe.display(),
+                kani_check.display()
+            ),
+        );
+        let kani_input = root.join("harness.rs");
+        fs::write(&kani_input, b"fn harness() {}\n").expect("kani input");
+        let kani_digest = sha256_hex(b"fn harness() {}\n");
+        let kani_plan = InvocationPlan {
+            kind: CommandKind::Kani,
+            executable: kani_fixture.to_string_lossy().into_owned(),
+            args: vec![
+                "--harness".into(),
+                "harness_sel".into(),
+                kani_input.to_string_lossy().into_owned(),
+            ],
+            working_directory: None,
+            input_files: vec![kani_input.to_string_lossy().into_owned()],
+            obligation_id: Some(0),
+            binding: Some(crate::PlanBinding::for_statement_with_roles(
+                CommandKind::Kani,
+                0,
+                "statement".into(),
+                vec![kani_digest],
+                None,
+                Some("harness_sel".into()),
+            )),
+        };
+        let mut kani_hooks = RunHooks {
+            after_substitution: Some(Box::new(|arguments| {
+                arguments[2] = format!("{}.other", arguments[2]);
+            })),
+            ..RunHooks::default()
+        };
+        let kani_result = LocalProcessRunner::new()
+            .with_deadline(Duration::from_secs(5))
+            .run_with_hooks(&kani_plan, &mut kani_hooks);
+        assert_eq!(kani_result.status, ExecutionStatus::Failure);
+        assert_eq!(kani_result.exit_code, None);
+        assert_eq!(kani_result.stdout, "");
+        assert_eq!(
+            kani_result.stderr,
+            "unsupported invocation: execution arguments do not match the admitted Kani production"
+        );
+        assert!(kani_probe.exists());
+        assert!(!kani_check.exists());
+
+        // Direct Lean bound plan with a fixture executable.
+        let direct_fixture = root.join("direct-tool.sh");
+        let direct_probe = root.join("direct-probe");
+        let direct_check = root.join("direct-check");
+        write_unix_executable(
+            &direct_fixture,
+            &format!(
+                "case \"$1\" in --version|-version) touch '{}'; printf 'fixture 1\\n'; exit 0;; esac\ntouch '{}'; printf 'unsat\\n'; exit 0",
+                direct_probe.display(),
+                direct_check.display()
+            ),
+        );
+        let direct_input = root.join("K.lean");
+        fs::write(&direct_input, b"module K\n").expect("direct input");
+        let direct_digest = sha256_hex(b"module K\n");
+        let direct_plan = InvocationPlan {
+            kind: CommandKind::Lean,
+            executable: direct_fixture.to_string_lossy().into_owned(),
+            args: vec![direct_input.to_string_lossy().into_owned()],
+            working_directory: None,
+            input_files: vec![direct_input.to_string_lossy().into_owned()],
+            obligation_id: Some(0),
+            binding: Some(crate::PlanBinding::for_module_with_driver(
+                vec![direct_digest],
+                Vec::new(),
+                crate::LeanDriver::Direct,
+            )),
+        };
+        let mut direct_hooks = RunHooks {
+            after_substitution: Some(Box::new(|arguments| {
+                arguments[0] = format!("{}.other", arguments[0]);
+            })),
+            ..RunHooks::default()
+        };
+        let direct_result = LocalProcessRunner::new()
+            .with_deadline(Duration::from_secs(5))
+            .run_with_hooks(&direct_plan, &mut direct_hooks);
+        assert_eq!(direct_result.status, ExecutionStatus::Failure);
+        assert_eq!(direct_result.exit_code, None);
+        assert_eq!(direct_result.stdout, "");
+        assert_eq!(
+            direct_result.stderr,
+            "unsupported invocation: execution arguments do not match the admitted Lean Direct production"
+        );
+        assert!(direct_probe.exists());
+        assert!(!direct_check.exists());
+        let _ = fs::remove_dir_all(&root);
     }
 }

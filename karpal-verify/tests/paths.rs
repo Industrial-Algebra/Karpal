@@ -12,8 +12,8 @@ use std::{
 
 use karpal_verify::{
     ArtifactError, ArtifactLayout, HasIdentity, InvocationError, InvocationPlan, KaniConfig,
-    LeanConfig, Obligation, ObligationBundle, Origin, SmtConfig, Term, VerificationSession,
-    VerificationTier, dry_run_bundle_artifacts, write_bundle_artifacts,
+    LeanConfig, LeanDriver, Obligation, ObligationBundle, Origin, SmtConfig, Term,
+    VerificationSession, VerificationTier, dry_run_bundle_artifacts, write_bundle_artifacts,
 };
 
 fn temp_root(name: &str) -> PathBuf {
@@ -160,6 +160,38 @@ fn plan_builders_reject_non_utf8_paths() {
         InvocationPlan::kani(&KaniConfig::default(), &bad_file, "harness"),
         Err(InvocationError::NonUtf8Path {
             role: "working directory",
+            ..
+        })
+    ));
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn lake_env_and_invalid_config_constructors_preserve_non_utf8_path_errors() {
+    let base = temp_root("lake_non_utf8_constructor");
+    let bad_path = base.join(bad_component());
+    let bad_module = bad_path.join("K.lean");
+    let lake = LeanConfig::default()
+        .with_driver(LeanDriver::LakeEnv)
+        .with_lake_executable("/bin/true");
+    assert!(matches!(
+        InvocationPlan::lean(&lake, &bad_module),
+        Err(InvocationError::NonUtf8Path { role: "module", .. })
+    ));
+    assert!(matches!(
+        InvocationPlan::lean_in_project(&lake, &bad_module, &base),
+        Err(InvocationError::NonUtf8Path { role: "module", .. })
+    ));
+    let invalid_smt = SmtConfig::new("z3").with_arg("--unsupported");
+    assert!(matches!(
+        InvocationPlan::smt(&invalid_smt, &bad_path),
+        Err(InvocationError::NonUtf8Path { role: "script", .. })
+    ));
+    let invalid_kani = KaniConfig::new("kani").with_arg("--unsupported");
+    assert!(matches!(
+        InvocationPlan::kani(&invalid_kani, &bad_path, "harness"),
+        Err(InvocationError::NonUtf8Path {
+            role: "harness",
             ..
         })
     ));
