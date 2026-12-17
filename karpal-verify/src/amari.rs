@@ -362,17 +362,23 @@ pub fn three_tier_report(
     let obligations = bundle
         .obligations()
         .iter()
-        .map(|obligation| {
+        .enumerate()
+        .map(|(position, obligation)| {
             let statistical_verification = statistical
                 .iter()
                 .find(|verification| verification.obligation_name == obligation.name)
                 .cloned();
             let external_success = external.and_then(|report| {
-                report
+                let candidates = report
                     .obligations
                     .iter()
-                    .find(|candidate| candidate.obligation_name == obligation.name)
-                    .map(|candidate| candidate.succeeded())
+                    .filter(|candidate| candidate.obligation_id == position)
+                    .collect::<Vec<_>>();
+                match candidates.as_slice() {
+                    [] => None,
+                    [candidate] => Some(candidate.succeeded_for(position, obligation)),
+                    _ => Some(false),
+                }
             });
             let evidence_tier = if external_success == Some(true) {
                 VerificationTier::External
@@ -413,8 +419,8 @@ fn format_origin(obligation: &Obligation) -> String {
 mod tests {
     use super::*;
     use crate::{
-        CommandKind, ExecutionResult, ExecutionStatus, InvocationPlan, ObligationReport, Origin,
-        SmtOutput, Sort, Term, VerificationReport, prob_ensures, prob_requires,
+        CommandKind, ObligationReport, Origin, Sort, Term, VerificationReport, VerifierRunner,
+        prob_ensures, prob_requires,
     };
     use karpal_proof::Property;
 
@@ -526,6 +532,7 @@ mod tests {
         ));
     }
 
+    #[cfg(unix)]
     #[test]
     fn three_tier_report_combines_declared_statistical_and_external_evidence() {
         let origin = Origin::new("karpal-test", "three_tier");
@@ -563,6 +570,40 @@ mod tests {
             classification: EventVerification::Rare,
         };
 
+        use std::os::unix::fs::PermissionsExt;
+        let fixture_root =
+            std::env::temp_dir().join(format!("karpal-verify-amari-tiered-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&fixture_root);
+        std::fs::create_dir_all(&fixture_root).expect("fixture root");
+        let tool = fixture_root.join("smt-tool.sh");
+        std::fs::write(
+            &tool,
+            "#!/bin/sh\ncase \"$1\" in --version|-version) echo 'fixture 1'; exit 0;; esac\ncat \"$1\" >/dev/null\nprintf 'unsat\\n'\nexit 0\n",
+        )
+        .expect("fixture tool");
+        let mut permissions = std::fs::metadata(&tool).expect("metadata").permissions();
+        permissions.set_mode(0o755);
+        std::fs::set_permissions(&tool, permissions).expect("chmod");
+        let batch = crate::write_bundle_artifacts(
+            &bundle,
+            &crate::ArtifactLayout::new(&fixture_root),
+            "Tiered",
+            &crate::SmtConfig::new(tool.to_str().expect("utf8")),
+            &crate::LeanConfig::default(),
+        )
+        .expect("fixture artifacts");
+        let external_plan = batch
+            .plan(CommandKind::Smt, 2)
+            .expect("external row SMT plan")
+            .clone();
+        let external_result = crate::LocalProcessRunner::new().run(&external_plan);
+        assert!(
+            external_result
+                .certificate_for(2, &bundle.obligations()[2])
+                .expect("bound external row")
+                .is_some(),
+            "positive external control must be an actual checking invocation"
+        );
         let external = VerificationReport {
             bundle_name: "tiered_bundle".into(),
             root: "target/three-tier".into(),
@@ -574,42 +615,7 @@ mod tests {
                 artifact_path: None,
                 lean_theorem_ref: None,
                 lean_diagnostics: Vec::new(),
-                result: Some(ExecutionResult {
-                    plan: InvocationPlan {
-                        kind: CommandKind::Smt,
-                        executable: "z3".into(),
-                        args: vec!["-smt2".into(), "externally_proved.smt2".into()],
-                        working_directory: None,
-                        input_files: vec!["externally_proved.smt2".into()],
-                        obligation_id: Some(2),
-                        binding: Some(crate::command::PlanBinding::for_statement(
-                            CommandKind::Smt,
-                            2,
-                            bundle.obligations()[2]
-                                .digest()
-                                .expect("test obligation is valid"),
-                            vec!["externally-proved-artifact-digest".into()],
-                        )),
-                    },
-                    status: ExecutionStatus::Unsat,
-                    stdout: "unsat".into(),
-                    stderr: String::new(),
-                    exit_code: Some(0),
-                    backend_version: None,
-                    // The parsed transcript a real solver run leaves behind; a
-                    // status without one is not trusted evidence.
-                    smt_output: Some(SmtOutput {
-                        status: Some(ExecutionStatus::Unsat),
-                        statuses: vec![ExecutionStatus::Unsat],
-                        error_lines: Vec::new(),
-                        model: None,
-                        reason_unknown: None,
-                        non_response_lines: Vec::new(),
-                    }),
-                    lean_output: None,
-                    artifact_digest_at_execution: Some("externally-proved-artifact-digest".into()),
-                    output_truncated: false,
-                }),
+                result: Some(external_result),
                 certificate: None,
                 kani_result: None,
                 kani_certificate: None,
@@ -655,5 +661,6 @@ mod tests {
                 .to_markdown()
                 .contains("Three-Tier Verification Report")
         );
+        let _ = std::fs::remove_dir_all(&fixture_root);
     }
 }

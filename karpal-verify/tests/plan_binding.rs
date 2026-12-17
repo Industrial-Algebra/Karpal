@@ -9,11 +9,11 @@ mod sh;
 use std::fs;
 
 use karpal_verify::{
-    ArtifactError, ArtifactKind, ArtifactLayout, CommandKind, ExecutionResult, ExecutionStatus,
-    HasIdentity, InvocationError, InvocationPlan, LeanConfig, LeanDriver, LocalProcessRunner,
-    Obligation, ObligationBundle, ObligationReport, Origin, Parameter, SmtConfig, Sort,
-    SymbolDeclaration, Term, TrustError, VerificationTier, VerifierRunner,
-    dry_run_bundle_artifacts, execute_report, hash::sha256_hex, parse_lean_output,
+    ArtifactError, ArtifactKind, ArtifactLayout, CommandKind, ExecutionResult,
+    ExecutionResultFields, ExecutionStatus, HasIdentity, InvocationError, InvocationPlan,
+    LeanConfig, LeanDriver, LocalProcessRunner, Obligation, ObligationBundle, ObligationReport,
+    Origin, Parameter, SmtConfig, Sort, SymbolDeclaration, Term, TrustError, VerificationTier,
+    VerifierRunner, dry_run_bundle_artifacts, execute_report, hash::sha256_hex, parse_lean_output,
     parse_smt_output, write_bundle_artifacts,
 };
 
@@ -83,20 +83,58 @@ fn temp_root(label: &str) -> std::path::PathBuf {
     root
 }
 
-fn trusted_lean_result(plan: &InvocationPlan, input_digest: String) -> ExecutionResult {
-    ExecutionResult {
-        plan: plan.clone(),
-        status: ExecutionStatus::Success,
-        stdout: String::new(),
-        stderr: String::new(),
-        exit_code: Some(0),
-        backend_version: None,
-        smt_output: None,
-        lean_output: Some(parse_lean_output("", "")),
-        artifact_digest_at_execution: Some(input_digest),
-        output_truncated: false,
-    }
+#[cfg(unix)]
+fn write_tool(root: &std::path::Path, name: &str, body: &str) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    fs::create_dir_all(root).expect("fixture dir");
+    let path = root.join(name);
+    fs::write(
+        &path,
+        format!(
+            "#!/bin/sh\ncase \"$1\" in --version|-version) echo 'fixture 1'; exit 0;; esac\n{body}"
+        ),
+    )
+    .expect("fixture write");
+    let mut permissions = fs::metadata(&path).expect("metadata").permissions();
+    permissions.set_mode(0o755);
+    fs::set_permissions(&path, permissions).expect("chmod");
+    path
 }
+
+#[cfg(unix)]
+fn fixture_batch(
+    bundle: &ObligationBundle,
+    root: &std::path::Path,
+    module_name: &str,
+    smt_body: &str,
+    lean_body: &str,
+    kani_body: &str,
+) -> karpal_verify::ArtifactBatch {
+    let smt_tool = write_tool(root, "smt-tool.sh", smt_body);
+    let lean_tool = write_tool(root, "lean-tool.sh", lean_body);
+    let kani_tool = write_tool(root, "kani-tool.sh", kani_body);
+    let mut batch = write_bundle_artifacts(
+        bundle,
+        &ArtifactLayout::new(root.join("artifacts")),
+        module_name,
+        &SmtConfig::new(smt_tool.to_str().expect("utf8")),
+        &LeanConfig::new(lean_tool.to_str().expect("utf8")),
+    )
+    .expect("fixture artifacts should be written");
+    for plan in &mut batch.plans {
+        if plan.kind == CommandKind::Kani {
+            plan.executable = kani_tool.to_str().expect("utf8").into();
+        }
+    }
+    batch
+}
+
+#[cfg(unix)]
+const SMT_OK: &str = "cat \"$1\" >/dev/null\nprintf 'unsat\\n'\nexit 0\n";
+#[cfg(unix)]
+const LEAN_OK: &str = "cat \"$1\" >/dev/null\nexit 0\n";
+#[cfg(unix)]
+const KANI_OK: &str = "cat \"$3\" >/dev/null\nprintf 'VERIFICATION:- SUCCESSFUL\\n'\nexit 0\n";
 
 #[test]
 fn plans_carry_statement_and_artifact_digests() {
@@ -306,7 +344,7 @@ fn a_hand_built_plan_certifies_nothing() {
                 None,
             ),
         };
-        let result = ExecutionResult {
+        let result = ExecutionResult::from_fields(ExecutionResultFields {
             plan,
             status,
             stdout: stdout.into(),
@@ -317,15 +355,15 @@ fn a_hand_built_plan_certifies_nothing() {
             lean_output,
             artifact_digest_at_execution: None,
             output_truncated: false,
-        };
+        });
         assert!(
             result.is_trusted_success(),
             "{kind:?} transcript should be trusted"
         );
         assert_eq!(
             result.certificate_for(0, &obligation),
-            Err(TrustError::Unbound),
-            "{kind:?} unbound plan must certify nothing"
+            Err(TrustError::Unobserved),
+            "{kind:?} synthetic unbound plan is unobserved and certifies nothing"
         );
         let report = ObligationReport {
             obligation_id: 0,
@@ -348,17 +386,12 @@ fn a_hand_built_plan_certifies_nothing() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn certificate_for_matches_the_position_not_membership() {
     let bundle = two_row_bundle();
-    let batch = dry_run_bundle_artifacts(
-        &bundle,
-        &ArtifactLayout::new(temp_root("position_not_membership")),
-        "TwoRows",
-        &SmtConfig::default(),
-        &LeanConfig::default(),
-    )
-    .expect("dry run artifacts should be created");
+    let root = temp_root("position_not_membership");
+    let batch = fixture_batch(&bundle, &root, "TwoRows", SMT_OK, LEAN_OK, KANI_OK);
     let alpha = &bundle.obligations()[0];
     let beta = &bundle.obligations()[1];
 
@@ -368,12 +401,7 @@ fn certificate_for_matches_the_position_not_membership() {
         .find(|plan| plan.kind == CommandKind::Lean)
         .expect("Lean plan should exist")
         .clone();
-    let lean_digest = lean_plan
-        .binding
-        .as_ref()
-        .and_then(|binding| binding.input_digests().first().cloned())
-        .expect("Lean plan is bound");
-    let lean_result = trusted_lean_result(&lean_plan, lean_digest);
+    let lean_result = LocalProcessRunner::new().run(&lean_plan);
     assert!(matches!(
         lean_result.certificate_for(1, alpha),
         Err(TrustError::Mismatch { .. })
@@ -400,23 +428,7 @@ fn certificate_for_matches_the_position_not_membership() {
         .plan(CommandKind::Smt, 1)
         .expect("SMT plan for beta should exist")
         .clone();
-    let beta_digest = beta_plan
-        .binding
-        .as_ref()
-        .and_then(|binding| binding.input_digests().first().cloned())
-        .expect("SMT plan is bound");
-    let smt_result = ExecutionResult {
-        plan: beta_plan,
-        status: ExecutionStatus::Unsat,
-        stdout: "unsat".into(),
-        stderr: String::new(),
-        exit_code: Some(0),
-        backend_version: None,
-        smt_output: Some(parse_smt_output("unsat", "")),
-        lean_output: None,
-        artifact_digest_at_execution: Some(beta_digest),
-        output_truncated: false,
-    };
+    let smt_result = LocalProcessRunner::new().run(&beta_plan);
     assert!(matches!(
         smt_result.certificate_for(0, beta),
         Err(TrustError::Mismatch { .. })
@@ -427,40 +439,27 @@ fn certificate_for_matches_the_position_not_membership() {
             .expect("beta at position 1 should not error")
             .is_some()
     );
+    let _ = fs::remove_dir_all(&root);
 }
 
+#[cfg(unix)]
 #[test]
 fn a_bound_plan_whose_kind_was_edited_is_refused() {
     let bundle = one_obligation_bundle("law");
-    let batch = dry_run_bundle_artifacts(
-        &bundle,
-        &ArtifactLayout::new(temp_root("edited_kind")),
-        "One",
-        &SmtConfig::default(),
-        &LeanConfig::default(),
-    )
-    .expect("dry run artifacts should be created");
+    let root = temp_root("edited_kind");
+    let batch = fixture_batch(&bundle, &root, "One", SMT_OK, LEAN_OK, KANI_OK);
     let smt_plan = batch
         .plan(CommandKind::Smt, 0)
         .expect("SMT plan should exist")
         .clone();
-    let edited = InvocationPlan {
-        kind: CommandKind::Lean,
-        ..smt_plan.clone()
-    };
-    let digest = smt_plan
-        .binding
-        .as_ref()
-        .and_then(|binding| binding.input_digests().first().cloned())
-        .expect("SMT plan is bound");
-    let result = trusted_lean_result(&edited, digest);
-    match result.certificate_for(0, &bundle.obligations()[0]) {
-        Err(TrustError::Mismatch { expected, found }) => {
-            assert_eq!(expected, "Smt");
-            assert_eq!(found.as_deref(), Some("Lean"));
-        }
-        other => panic!("expected kind mismatch, got {other:?}"),
-    }
+    let mut result = LocalProcessRunner::new().run(&smt_plan);
+    result.plan.kind = CommandKind::Lean;
+    assert_eq!(
+        result.certificate_for(0, &bundle.obligations()[0]),
+        Err(TrustError::ExecutionChanged),
+        "a post-observation kind edit breaks the receipt before backend checks"
+    );
+    let _ = fs::remove_dir_all(&root);
 }
 
 #[cfg(unix)]
@@ -738,10 +737,12 @@ fn a_rewritten_artifact_is_not_executed() {
         "the fixture must not have been spawned after the artifact changed"
     );
     let obligation = &bundle.obligations()[0];
-    assert!(matches!(
+    assert!(result.is_observed());
+    assert_eq!(
         result.certificate_for(0, obligation),
-        Err(TrustError::ArtifactMismatch { .. })
-    ));
+        Err(TrustError::NotChecking),
+        "a pre-spawn artifact refusal is not a checking invocation"
+    );
 
     let _ = fs::remove_dir_all(&root);
 }
@@ -802,27 +803,18 @@ fn a_certificate_is_served_only_for_the_bound_statement() {
         }
     );
 
-    let kani_plan = batch
+    let mut kani_plan = batch
         .plan(CommandKind::Kani, 0)
         .expect("Kani plan should exist")
         .clone();
-    let kani_digest = kani_plan
-        .binding
-        .as_ref()
-        .and_then(|binding| binding.input_digests().first().cloned())
-        .expect("Kani plan is bound");
-    let kani_result = ExecutionResult {
-        plan: kani_plan,
-        status: ExecutionStatus::Success,
-        stdout: "VERIFICATION:- SUCCESSFUL".into(),
-        stderr: String::new(),
-        exit_code: Some(0),
-        backend_version: None,
-        smt_output: None,
-        lean_output: None,
-        artifact_digest_at_execution: Some(kani_digest),
-        output_truncated: false,
-    };
+    let kani_tool = write_tool(
+        &root,
+        "kani-tool.sh",
+        "cat \"$3\" >/dev/null\nprintf 'VERIFICATION:- SUCCESSFUL\\n'\nexit 0\n",
+    );
+    kani_plan.executable = kani_tool.to_str().expect("utf8").into();
+    let kani_result = LocalProcessRunner::new().run(&kani_plan);
+    assert!(kani_result.is_trusted_success());
     assert!(
         kani_result
             .certificate_for(0, &bound)
@@ -876,7 +868,7 @@ fn a_result_for_another_plan_is_failure() {
         fn run(&self, plan: &InvocationPlan) -> ExecutionResult {
             let mut wrong = plan.clone();
             wrong.args.push("--foreign".into());
-            ExecutionResult {
+            ExecutionResult::from_fields(ExecutionResultFields {
                 plan: wrong,
                 status: ExecutionStatus::Failure,
                 stdout: String::new(),
@@ -887,7 +879,7 @@ fn a_result_for_another_plan_is_failure() {
                 lean_output: None,
                 artifact_digest_at_execution: None,
                 output_truncated: false,
-            }
+            })
         }
     }
 
@@ -897,9 +889,26 @@ fn a_result_for_another_plan_is_failure() {
         .as_ref()
         .expect("SMT result should be attached");
     assert_eq!(result.status, ExecutionStatus::Failure);
-    assert_eq!(result.exit_code, None);
-    assert_eq!(result.stderr, "wrong subject: artifact");
-    assert_eq!(result.plan, requested);
+    assert_eq!(
+        result.exit_code,
+        Some(1),
+        "original foreign fields preserved"
+    );
+    assert_eq!(result.stderr, "", "original foreign fields preserved");
+    assert_ne!(result.plan, requested, "original foreign plan preserved");
+    assert_eq!(result.rejection_reason(), Some("foreign plan"));
+    assert_eq!(
+        result.certificate_for(0, &bundle.obligations()[0]),
+        Err(TrustError::Rejected {
+            reason: "foreign plan".into()
+        })
+    );
+    assert!(
+        report
+            .failed_backend_details()
+            .iter()
+            .any(|failure| { failure.backend == "smt" && failure.reason == "foreign plan" })
+    );
 }
 
 #[test]

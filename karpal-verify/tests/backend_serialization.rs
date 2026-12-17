@@ -3,11 +3,12 @@
 
 #![cfg(feature = "std")]
 
+use std::fs;
+
 use karpal_verify::{
-    ArtifactBatch, ArtifactKind, ArtifactLayout, CommandKind, ExecutionResult, ExecutionStatus,
-    InvocationPlan, LeanConfig, LeanOutput, Obligation, ObligationBundle, Origin, SmtConfig,
-    SmtOutput, Sort, SymbolDeclaration, Term, VerifierRunner, dry_run_bundle_artifacts,
-    execute_report,
+    ArtifactBatch, ArtifactKind, ArtifactLayout, CommandKind, LeanConfig, LocalProcessRunner,
+    Obligation, ObligationBundle, Origin, SmtConfig, Sort, SymbolDeclaration, Term, execute_report,
+    write_bundle_artifacts,
 };
 
 fn bundle() -> ObligationBundle {
@@ -27,86 +28,68 @@ fn bundle() -> ObligationBundle {
     )
 }
 
-struct KaniFailureStub;
-
-impl VerifierRunner for KaniFailureStub {
-    fn run(&self, plan: &InvocationPlan) -> ExecutionResult {
-        match plan.kind {
-            CommandKind::Smt => ExecutionResult {
-                plan: plan.clone(),
-                status: ExecutionStatus::Unsat,
-                stdout: "unsat".into(),
-                stderr: String::new(),
-                exit_code: Some(0),
-                backend_version: None,
-                smt_output: Some(SmtOutput {
-                    status: Some(ExecutionStatus::Unsat),
-                    statuses: vec![ExecutionStatus::Unsat],
-                    error_lines: Vec::new(),
-                    model: None,
-                    reason_unknown: None,
-                    non_response_lines: Vec::new(),
-                }),
-                lean_output: None,
-                artifact_digest_at_execution: plan
-                    .binding
-                    .as_ref()
-                    .and_then(|binding| binding.input_digests().first().cloned()),
-                output_truncated: false,
-            },
-            CommandKind::Lean => ExecutionResult {
-                plan: plan.clone(),
-                status: ExecutionStatus::Success,
-                stdout: String::new(),
-                stderr: String::new(),
-                exit_code: Some(0),
-                backend_version: None,
-                smt_output: None,
-                lean_output: Some(LeanOutput {
-                    diagnostics: Vec::new(),
-                    theorem_hits: Vec::new(),
-                    sorry_count: 0,
-                    malformed_lines: Vec::new(),
-                }),
-                artifact_digest_at_execution: plan
-                    .binding
-                    .as_ref()
-                    .and_then(|binding| binding.input_digests().first().cloned()),
-                output_truncated: false,
-            },
-            CommandKind::Kani => ExecutionResult {
-                plan: plan.clone(),
-                status: ExecutionStatus::Failure,
-                stdout: String::new(),
-                stderr: "failed".into(),
-                exit_code: Some(1),
-                backend_version: None,
-                smt_output: None,
-                lean_output: None,
-                artifact_digest_at_execution: plan
-                    .binding
-                    .as_ref()
-                    .and_then(|binding| binding.input_digests().first().cloned()),
-                output_truncated: false,
-            },
-        }
-    }
+#[cfg(unix)]
+fn write_tool(root: &std::path::Path, name: &str, body: &str) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    fs::create_dir_all(root).expect("fixture dir");
+    let path = root.join(name);
+    fs::write(
+        &path,
+        format!(
+            "#!/bin/sh\ncase \"$1\" in --version|-version) echo 'fixture 1'; exit 0;; esac\n{body}"
+        ),
+    )
+    .expect("fixture write");
+    let mut permissions = fs::metadata(&path).expect("metadata").permissions();
+    permissions.set_mode(0o755);
+    fs::set_permissions(&path, permissions).expect("chmod");
+    path
 }
 
+#[cfg(unix)]
+fn fixture_batch(
+    root: &std::path::Path,
+    bundle: &ObligationBundle,
+) -> karpal_verify::ArtifactBatch {
+    let smt_tool = write_tool(
+        root,
+        "smt-tool.sh",
+        "cat \"$1\" >/dev/null\nprintf 'unsat\\n'\nexit 0\n",
+    );
+    let lean_tool = write_tool(root, "lean-tool.sh", "cat \"$1\" >/dev/null\nexit 0\n");
+    let kani_tool = write_tool(
+        root,
+        "kani-tool.sh",
+        "cat \"$3\" >/dev/null\nprintf 'VERIFICATION:- FAILED\\n'\nexit 0\n",
+    );
+    let mut batch = write_bundle_artifacts(
+        bundle,
+        &ArtifactLayout::new(root.join("artifacts")),
+        "KarpalVerify",
+        &SmtConfig::new(smt_tool.to_str().expect("utf8")),
+        &LeanConfig::new(lean_tool.to_str().expect("utf8")),
+    )
+    .expect("artifacts should be written");
+    for plan in &mut batch.plans {
+        if plan.kind == CommandKind::Kani {
+            plan.executable = kani_tool.to_str().expect("utf8").into();
+        }
+    }
+    batch
+}
+
+#[cfg(unix)]
 #[test]
 fn failed_and_unrun_backends_serialize_differently() {
     let bundle = bundle();
-    let layout = ArtifactLayout::new("target/karpal-verify-backend-serialization");
-    let artifacts = dry_run_bundle_artifacts(
-        &bundle,
-        &layout,
-        "KarpalVerify",
-        &SmtConfig::default(),
-        &LeanConfig::default(),
-    )
-    .expect("dry run artifacts should be created");
+    let root = std::env::temp_dir().join(format!(
+        "karpal-verify-backend-serialization-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&root);
+    let artifacts = fixture_batch(&root, &bundle);
 
-    let failed = execute_report(&bundle, &artifacts, &KaniFailureStub);
+    let failed = execute_report(&bundle, &artifacts, &LocalProcessRunner::new());
 
     let mut without_kani = ArtifactBatch {
         root: artifacts.root.clone(),
@@ -122,7 +105,7 @@ fn failed_and_unrun_backends_serialize_differently() {
     without_kani
         .records
         .retain(|record| record.kind != ArtifactKind::Kani);
-    let unrun = execute_report(&bundle, &without_kani, &KaniFailureStub);
+    let unrun = execute_report(&bundle, &without_kani, &LocalProcessRunner::new());
 
     let failed_obligation_json = failed.obligations[0].to_json();
     let unrun_obligation_json = unrun.obligations[0].to_json();
@@ -159,7 +142,7 @@ fn failed_and_unrun_backends_serialize_differently() {
         .plans
         .retain(|plan| plan.kind != CommandKind::Lean);
     let unrun_lean_markdown =
-        execute_report(&bundle, &without_lean, &KaniFailureStub).to_markdown();
+        execute_report(&bundle, &without_lean, &LocalProcessRunner::new()).to_markdown();
     assert!(
         unrun_lean_markdown.contains("Lean backend: unrun"),
         "unexpected markdown: {unrun_lean_markdown}"
@@ -169,22 +152,21 @@ fn failed_and_unrun_backends_serialize_differently() {
         "unexpected markdown: {}",
         failed.to_markdown()
     );
+    let _ = fs::remove_dir_all(&root);
 }
 
+#[cfg(unix)]
 #[test]
 fn opaque_rows_serialize_kani_as_unrun_without_dropping_other_backends() {
     let origin = Origin::new("karpal-verify", "serialization");
     let bundle = ObligationBundle::new("opaque_serialization", origin.clone())
         .with(Obligation::associativity("x", origin, Sort::Int, "combine"));
-    let layout = ArtifactLayout::new("target/karpal-verify-backend-serialization-opaque");
-    let artifacts = dry_run_bundle_artifacts(
-        &bundle,
-        &layout,
-        "KarpalVerify",
-        &SmtConfig::default(),
-        &LeanConfig::default(),
-    )
-    .expect("opaque dry run artifacts should be created");
+    let root = std::env::temp_dir().join(format!(
+        "karpal-verify-backend-serialization-opaque-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&root);
+    let artifacts = fixture_batch(&root, &bundle);
     assert!(artifacts.plan(CommandKind::Smt, 0).is_some());
     assert!(artifacts.plan(CommandKind::Kani, 0).is_none());
     assert!(artifacts.record(ArtifactKind::Smt, 0).is_some());
@@ -196,7 +178,7 @@ fn opaque_rows_serialize_kani_as_unrun_without_dropping_other_backends() {
             .any(|plan| plan.kind == CommandKind::Lean)
     );
 
-    let report = execute_report(&bundle, &artifacts, &KaniFailureStub);
+    let report = execute_report(&bundle, &artifacts, &LocalProcessRunner::new());
     let row_json = report.obligations[0].to_json();
     assert!(
         row_json.contains("\"kani\":{\"status\":\"unrun\"}"),
@@ -206,6 +188,7 @@ fn opaque_rows_serialize_kani_as_unrun_without_dropping_other_backends() {
         row_json.contains("\"smt\":{\"status\":\"unsat\",\"trusted\":true"),
         "SMT trust must survive opaque Kani absence: {row_json}"
     );
+    let _ = fs::remove_dir_all(&root);
 }
 
 #[cfg(feature = "amari")]

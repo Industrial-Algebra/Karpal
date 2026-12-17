@@ -4,6 +4,7 @@
 use crate::{
     ArtifactBatch, Certificate, DryRunner, ExecutionResult, ExecutionStatus, Obligation,
     ObligationBundle, VerifierRunner,
+    runner::{ExecutionAuthority, ExecutionRejection, ExecutionResultFields},
 };
 
 #[cfg(feature = "std")]
@@ -62,9 +63,47 @@ fn is_failed_check(check: &SlotCheck) -> bool {
     )
 }
 
-/// Decide whether an execution result counts for the given row slot, in order:
-/// absent, dry run, kind, binding, position, statement, artifact, status,
-/// transcript trust.
+enum CheckingEvidence {
+    DryRun,
+    Proceed,
+    WrongSlot(String),
+    Unbound,
+}
+
+/// Shared receipt/authority/rejection gate for every execution-derived
+/// certificate and for `unrun`.
+fn checking_evidence_status(result: &ExecutionResult) -> CheckingEvidence {
+    if let Some(reason) = result.rejection_reason() {
+        return CheckingEvidence::WrongSlot(reason.to_string());
+    }
+    if result.is_observed() && !result.observation_matches() {
+        return CheckingEvidence::WrongSlot("execution changed".into());
+    }
+    match (
+        result.is_observed(),
+        result.status == ExecutionStatus::DryRun,
+    ) {
+        (true, true) => return CheckingEvidence::WrongSlot("status".into()),
+        (false, true) => return CheckingEvidence::DryRun,
+        (false, false) => return CheckingEvidence::WrongSlot("unobserved".into()),
+        (true, false) => {}
+    }
+    if result.plan.binding.is_none() {
+        return CheckingEvidence::Unbound;
+    }
+    if result.authority() != ExecutionAuthority::CheckingInvocation {
+        return CheckingEvidence::WrongSlot("not checking".into());
+    }
+    CheckingEvidence::Proceed
+}
+
+/// Decide whether an execution result counts for the given row slot, in the
+/// shared receipt/authority/rejection order:
+/// absent; private rejection reason; observed receipt mismatch
+/// (`execution changed`); observed `DryRun` (`status`); unobserved `DryRun`;
+/// unobserved non-dry (`unobserved`); missing binding (`unbound`); observed
+/// non-checking authority (`not checking`); kind; position; statement;
+/// artifact; validity; transcript/status trust.
 pub fn check_slot(
     result: Option<&ExecutionResult>,
     kind: crate::CommandKind,
@@ -74,8 +113,11 @@ pub fn check_slot(
     let Some(result) = result else {
         return SlotCheck::Absent;
     };
-    if result.status == ExecutionStatus::DryRun {
-        return SlotCheck::DryRun;
+    match checking_evidence_status(result) {
+        CheckingEvidence::DryRun => return SlotCheck::DryRun,
+        CheckingEvidence::Proceed => {}
+        CheckingEvidence::WrongSlot(reason) => return SlotCheck::WrongSlot(reason),
+        CheckingEvidence::Unbound => return SlotCheck::Unbound,
     }
     if result.plan.kind != kind {
         return SlotCheck::WrongSlot("kind".into());
@@ -101,6 +143,12 @@ pub fn check_slot(
         Err(crate::TrustError::ArtifactMismatch { .. }) => SlotCheck::WrongSlot("artifact".into()),
         Err(crate::TrustError::Invalid(error)) => SlotCheck::WrongSlot(format!("invalid: {error}")),
         Err(crate::TrustError::Unbound) => SlotCheck::Unbound,
+        Err(crate::TrustError::Rejected { reason }) => SlotCheck::WrongSlot(reason),
+        Err(crate::TrustError::Unobserved) => SlotCheck::WrongSlot("unobserved".into()),
+        Err(crate::TrustError::ExecutionChanged) => {
+            SlotCheck::WrongSlot("execution changed".into())
+        }
+        Err(crate::TrustError::NotChecking) => SlotCheck::WrongSlot("not checking".into()),
         Ok(certificate) => {
             if result.status == ExecutionStatus::Failure {
                 return SlotCheck::Failed;
@@ -159,8 +207,11 @@ fn module_check_inner(
     let Some(result) = result else {
         return SlotCheck::Absent;
     };
-    if result.status == ExecutionStatus::DryRun {
-        return SlotCheck::DryRun;
+    match checking_evidence_status(result) {
+        CheckingEvidence::DryRun => return SlotCheck::DryRun,
+        CheckingEvidence::Proceed => {}
+        CheckingEvidence::WrongSlot(reason) => return SlotCheck::WrongSlot(reason),
+        CheckingEvidence::Unbound => return SlotCheck::Unbound,
     }
     if result.plan.kind != crate::CommandKind::Lean {
         return SlotCheck::WrongSlot("position".into());
@@ -239,11 +290,13 @@ impl ObligationReport {
         self.result.as_ref().map(|result| result.status)
     }
 
-    /// True when no SMT execution ran for this obligation (including a dry run).
+    /// True when no SMT execution ran for this obligation (including an
+    /// unobserved dry run). An observed status edited to DryRun is not unrun.
     pub fn unrun(&self) -> bool {
-        self.result
-            .as_ref()
-            .is_none_or(|result| result.status == ExecutionStatus::DryRun)
+        match &self.result {
+            None => true,
+            Some(result) => matches!(checking_evidence_status(result), CheckingEvidence::DryRun),
+        }
     }
 
     pub fn smt_check(&self) -> SlotCheck {
@@ -277,9 +330,24 @@ impl ObligationReport {
         }
     }
 
-    /// A trusted success only: a certified SMT slot for this row.
+    /// Whether this row's SMT result certifies the requested position and
+    /// obligation; bare certificates and row metadata are not evidence.
+    pub fn succeeded_for(&self, position: usize, obligation: &Obligation) -> bool {
+        matches!(
+            check_slot(
+                self.result.as_ref(),
+                crate::CommandKind::Smt,
+                Some(position),
+                obligation
+            ),
+            SlotCheck::Certified(_)
+        )
+    }
+
+    /// A trusted success only: a certified SMT slot for this row, delegating
+    /// through its own obligation id and obligation.
     pub fn succeeded(&self) -> bool {
-        matches!(self.smt_check(), SlotCheck::Certified(_))
+        self.succeeded_for(self.obligation_id, &self.obligation)
     }
 
     pub fn to_json(&self) -> String {
@@ -736,16 +804,11 @@ pub fn dry_run_report(bundle: &ObligationBundle, artifacts: &ArtifactBatch) -> V
 }
 
 fn run_checked(runner: &impl VerifierRunner, plan: &crate::InvocationPlan) -> ExecutionResult {
-    let result = runner.run(plan);
-    if result.belongs_to(plan) {
-        result
-    } else {
-        ExecutionResult::foreign_plan_result(plan)
-    }
+    runner.run(plan).for_requested_plan(plan)
 }
 
 fn wrong_subject_result(plan: &crate::InvocationPlan, reason: &str) -> ExecutionResult {
-    ExecutionResult {
+    ExecutionResult::from_fields(ExecutionResultFields {
         plan: plan.clone(),
         status: ExecutionStatus::Failure,
         stdout: String::new(),
@@ -756,7 +819,8 @@ fn wrong_subject_result(plan: &crate::InvocationPlan, reason: &str) -> Execution
         lean_output: None,
         artifact_digest_at_execution: None,
         output_truncated: false,
-    }
+    })
+    .with_rejection(ExecutionRejection::WrongSubject(reason.to_string()))
 }
 
 fn wrong_kind_plan(
@@ -814,6 +878,11 @@ fn certificate_from_check(check: SlotCheck, artifact_path: Option<String>) -> Op
     }
 }
 
+fn is_subject_reason(reason: &str) -> bool {
+    matches!(reason, "kind" | "position" | "statement" | "artifact")
+        || reason.starts_with("invalid:")
+}
+
 fn evaluate_slot(
     result: ExecutionResult,
     expected_kind: crate::CommandKind,
@@ -821,8 +890,12 @@ fn evaluate_slot(
     obligation: &Obligation,
 ) -> ExecutionResult {
     match check_slot(Some(&result), expected_kind, Some(position), obligation) {
-        SlotCheck::WrongSlot(reason) => wrong_subject_result(&result.plan, &reason),
-        SlotCheck::Unbound => wrong_subject_result(&result.plan, "unbound"),
+        SlotCheck::WrongSlot(reason) if is_subject_reason(&reason) => {
+            result.with_rejection(ExecutionRejection::WrongSubject(reason))
+        }
+        SlotCheck::Unbound => {
+            result.with_rejection(ExecutionRejection::WrongSubject("unbound".into()))
+        }
         _ => result,
     }
 }
@@ -1090,8 +1163,50 @@ mod tests {
         assert_eq!(report.lean_module.as_ref().unwrap().theorem_refs.len(), 3);
     }
 
+    #[cfg(unix)]
+    struct FixtureDir(std::path::PathBuf);
+
+    #[cfg(unix)]
+    impl std::ops::Deref for FixtureDir {
+        type Target = std::path::Path;
+
+        fn deref(&self) -> &std::path::Path {
+            &self.0
+        }
+    }
+
+    #[cfg(unix)]
+    impl AsRef<std::path::Path> for FixtureDir {
+        fn as_ref(&self) -> &std::path::Path {
+            &self.0
+        }
+    }
+
+    #[cfg(unix)]
+    impl Drop for FixtureDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[cfg(unix)]
+    fn fixture_dir(label: &str) -> FixtureDir {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        let root = std::env::temp_dir().join(format!(
+            "karpal-verify-report-{label}-{}-{id}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("report fixture root");
+        FixtureDir(root)
+    }
+
+    #[cfg(unix)]
     #[test]
     fn successful_execution_yields_certificates() {
+        use std::os::unix::fs::PermissionsExt;
         let sig = AlgebraicSignature::semigroup(Sort::Int, "combine");
         let bundle = ObligationBundle::semigroup_in(
             "sum_semigroup",
@@ -1099,58 +1214,49 @@ mod tests {
             &sig,
         )
         .expect("roles should resolve");
-        let layout = ArtifactLayout::new("target/karpal-verify-report-test-2");
-        let artifacts = dry_run_bundle_artifacts(
+        let fixture = fixture_dir("certificates");
+        let layout = ArtifactLayout::new(&fixture);
+        let write_tool = |name: &str, body: &str| {
+            let path = layout.root.join(name);
+            std::fs::write(&path, format!("#!/bin/sh\n{body}"))
+                .expect("fixture script should write");
+            let mut permissions = std::fs::metadata(&path).expect("metadata").permissions();
+            permissions.set_mode(0o755);
+            std::fs::set_permissions(&path, permissions).expect("chmod");
+            path
+        };
+        let smt_tool = write_tool(
+            "smt-tool.sh",
+            "case \"$1\" in --version|-version) echo 'tool 1.0'; exit 0;; esac\ncat \"$1\" >/dev/null\nprintf 'unsat\\n'\nexit 0\n",
+        );
+        let lean_stdout =
+            r#"{"severity":"warning","message":"unsolved goals in theorem associativity"}"#;
+        let lean_tool = write_tool(
+            "lean-tool.sh",
+            &format!(
+                "case \"$1\" in --version|-version) echo 'tool 1.0'; exit 0;; esac\ncat \"$1\" >/dev/null\nprintf '%s\\n' '{}'\nexit 0\n",
+                lean_stdout
+            ),
+        );
+        let kani_tool = write_tool(
+            "kani-tool.sh",
+            "case \"$1\" in --version|-version) echo 'tool 1.0'; exit 0;; esac\ncat \"$3\" >/dev/null\nprintf 'VERIFICATION:- SUCCESSFUL\\n'\nexit 0\n",
+        );
+        let mut artifacts = crate::artifact::write_bundle_artifacts(
             &bundle,
             &layout,
             "KarpalVerify",
-            &SmtConfig::default(),
-            &LeanConfig::default(),
+            &SmtConfig::new(smt_tool.to_str().expect("utf8")),
+            &LeanConfig::new(lean_tool.to_str().expect("utf8")),
         )
-        .expect("dry run artifacts should be created");
-
-        struct SuccessRunner;
-        impl VerifierRunner for SuccessRunner {
-            fn run(&self, plan: &crate::InvocationPlan) -> ExecutionResult {
-                let lean_stdout =
-                    r#"{"severity":"warning","message":"unsolved goals in theorem associativity"}"#;
-                let stdout = match plan.kind {
-                    crate::CommandKind::Smt => "unsat".into(),
-                    crate::CommandKind::Kani => "VERIFICATION:- SUCCESSFUL".into(),
-                    crate::CommandKind::Lean => lean_stdout.into(),
-                };
-                ExecutionResult {
-                    plan: plan.clone(),
-                    status: match plan.kind {
-                        crate::CommandKind::Smt => ExecutionStatus::Unsat,
-                        crate::CommandKind::Lean | crate::CommandKind::Kani => {
-                            ExecutionStatus::Success
-                        }
-                    },
-                    lean_output: (plan.kind == crate::CommandKind::Lean)
-                        .then(|| crate::parse_lean_output(lean_stdout, "")),
-                    stdout,
-                    stderr: String::new(),
-                    exit_code: Some(0),
-                    backend_version: Some("tool 1.0".into()),
-                    smt_output: Some(crate::SmtOutput {
-                        status: Some(ExecutionStatus::Unsat),
-                        statuses: vec![ExecutionStatus::Unsat],
-                        error_lines: Vec::new(),
-                        model: None,
-                        reason_unknown: None,
-                        non_response_lines: Vec::new(),
-                    }),
-                    artifact_digest_at_execution: plan
-                        .binding
-                        .as_ref()
-                        .and_then(|binding| binding.input_digests().first().cloned()),
-                    output_truncated: false,
-                }
+        .expect("artifacts should be written");
+        for plan in &mut artifacts.plans {
+            if plan.kind == crate::CommandKind::Kani {
+                plan.executable = kani_tool.to_str().expect("utf8").to_string();
             }
         }
 
-        let report = execute_report(&bundle, &artifacts, &SuccessRunner);
+        let report = execute_report(&bundle, &artifacts, &crate::LocalProcessRunner::new());
         assert_eq!(report.success_count(), 1);
         assert!(report.obligations[0].certificate.is_some());
         assert_eq!(
@@ -1262,7 +1368,7 @@ mod tests {
                     crate::CommandKind::Lean => lean_stdout.into(),
                     _ => String::new(),
                 };
-                ExecutionResult {
+                ExecutionResult::from_fields(ExecutionResultFields {
                     plan: plan.clone(),
                     status: match plan.kind {
                         crate::CommandKind::Smt => ExecutionStatus::Unsat,
@@ -1288,7 +1394,7 @@ mod tests {
                         .as_ref()
                         .and_then(|binding| binding.input_digests().first().cloned()),
                     output_truncated: false,
-                }
+                })
             }
         }
 
@@ -1350,7 +1456,7 @@ mod tests {
                     crate::CommandKind::Lean => lean_stdout.clone(),
                     _ => String::new(),
                 };
-                ExecutionResult {
+                ExecutionResult::from_fields(ExecutionResultFields {
                     plan: plan.clone(),
                     status: match plan.kind {
                         crate::CommandKind::Smt => ExecutionStatus::Unsat,
@@ -1376,7 +1482,7 @@ mod tests {
                         .as_ref()
                         .and_then(|binding| binding.input_digests().first().cloned()),
                     output_truncated: false,
-                }
+                })
             }
         }
 
@@ -1397,5 +1503,64 @@ mod tests {
                 .map(|module| module.theorem_failures.clone()),
             Some(vec!["«KarpalVerify».«left_distributivity»".to_string()])
         );
+    }
+
+    #[test]
+    fn checking_evidence_status_orders_rejection_receipt_and_dry_shortcuts() {
+        let plan = crate::InvocationPlan {
+            kind: crate::CommandKind::Smt,
+            executable: "tool".into(),
+            args: Vec::new(),
+            working_directory: None,
+            input_files: Vec::new(),
+            obligation_id: Some(0),
+            binding: None,
+        };
+        let fields = ExecutionResultFields {
+            plan,
+            status: ExecutionStatus::DryRun,
+            stdout: String::new(),
+            stderr: String::new(),
+            exit_code: None,
+            backend_version: None,
+            smt_output: None,
+            lean_output: None,
+            artifact_digest_at_execution: None,
+            output_truncated: false,
+        };
+        let dry = ExecutionResult::from_fields(fields.clone());
+        assert!(matches!(
+            checking_evidence_status(&dry),
+            CheckingEvidence::DryRun
+        ));
+        let rejected = dry.clone().with_rejection(ExecutionRejection::ForeignPlan);
+        assert!(matches!(
+            checking_evidence_status(&rejected),
+            CheckingEvidence::WrongSlot(reason) if reason == "foreign plan"
+        ));
+        let mut unobserved_failure = dry;
+        unobserved_failure.status = ExecutionStatus::Failure;
+        assert!(matches!(
+            checking_evidence_status(&unobserved_failure),
+            CheckingEvidence::WrongSlot(reason) if reason == "unobserved"
+        ));
+        // SAFETY: these fields are the fixture's exact observed DryRun status
+        // and the authority is explicitly `ObservedOnly`.
+        let observed_dry = unsafe {
+            ExecutionResult::from_observed_fields(
+                fields,
+                crate::runner::ExecutionAuthority::ObservedOnly,
+            )
+        };
+        assert!(matches!(
+            checking_evidence_status(&observed_dry),
+            CheckingEvidence::WrongSlot(reason) if reason == "status"
+        ));
+        let mut changed = observed_dry;
+        changed.status = ExecutionStatus::Failure;
+        assert!(matches!(
+            checking_evidence_status(&changed),
+            CheckingEvidence::WrongSlot(reason) if reason == "execution changed"
+        ));
     }
 }

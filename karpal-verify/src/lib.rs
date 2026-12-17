@@ -109,9 +109,9 @@ pub use report::{
 };
 #[cfg(feature = "std")]
 pub use runner::{
-    DryRunner, ExecutionResult, ExecutionStatus, LeanDiagnostic, LeanOutput, LocalProcessRunner,
-    OUTPUT_CAP, SmtOutput, SmtVerdict, VerificationPolicy, VerifierRunner, parse_lean_output,
-    parse_smt_output, parse_smt_status,
+    DryRunner, ExecutionAuthority, ExecutionResult, ExecutionResultFields, ExecutionStatus,
+    LeanDiagnostic, LeanOutput, LocalProcessRunner, OUTPUT_CAP, SmtOutput, SmtVerdict,
+    VerificationPolicy, VerifierRunner, parse_lean_output, parse_smt_output, parse_smt_status,
 };
 #[cfg(feature = "std")]
 pub use session::{
