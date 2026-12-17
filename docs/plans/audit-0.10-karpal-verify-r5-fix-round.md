@@ -60,11 +60,11 @@ This plan assigns work; it is not an implementer contract. Author `docs/plans/au
 - **Oracle**: R5 R `probe.log` monoid conflict; P `main.log:98` callback trace must include both `first` and `second` while the law still errors.
 - **Mutation inventory**: each role pair/arity, direct versus bundle route, early return per child position and application versus arithmetic.
 
-### Wave B — receipt foundation
+### Wave B — checking-invocation authority and receipt foundation (U26 → U24)
 
 #### U24 — Sealed execution receipt and requested-subject promotion
 
-- **Depends on**: Wave A may proceed independently; merge U24 before U25/U26.
+- **Depends on**: U26. Contract review established that checking authority must be real before it is sealed; merge U26 first, then U24 before U25.
 - **Findings**: R5 #1–2.
 - **Primary surface**: `karpal-verify/src/runner.rs`, `karpal-verify/src/amari.rs`, execution/trust tests, amari evidence-tier tests.
 - **Required outcome**:
@@ -75,7 +75,7 @@ This plan assigns work; it is not an implementer contract. Author `docs/plans/au
 - **Mutation inventory**: every public replacement route (plan, binding, observed digest, transcript/status), same-name/different-digest, same-digest/different-position, reordered rows and unbound controls. Add compile-fail coverage for newly inaccessible mutation paths.
 - **Contract-review focus**: the receipt is new trust architecture. The contract must state exactly which constructors can mint it, how report fixtures are represented, and how U25 consumes it without reintroducing caller-supplied independent assertions.
 
-### Wave C — consumers and runner (after U24)
+### Wave C — consumers (after U26 and U24)
 
 #### U25 — Total report consumption, counts and rendering
 
@@ -94,7 +94,7 @@ This plan assigns work; it is not an implementer contract. Author `docs/plans/au
 
 #### U26 — Owned invocation/project, path and deadline totality
 
-- **Depends on**: U24; merge before U27 (shared `runner.rs`).
+- **Depends on**: Wave A; merge before U24 and U27 (shared `runner.rs`). Ordering correction from independent contract review: U26 establishes the invocation invariant and does not consume U24 receipt types.
 - **Findings**: R5 #7–9, #30–33, #35, #38.
 - **Primary surface**: `karpal-verify/src/runner.rs`, `karpal-verify/src/command.rs`, artifact/session layout code and runner tests.
 - **Required outcome**:
@@ -110,7 +110,7 @@ This plan assigns work; it is not an implementer contract. Author `docs/plans/au
 
 #### U27 — Strict, bounded Lean/SMT transcript parsing
 
-- **Depends on**: U26.
+- **Depends on**: U24 and U26 (shared `runner.rs`).
 - **Findings**: R5 #10–13.
 - **Primary surface**: `karpal-verify/src/json.rs`, `karpal-verify/src/runner.rs`, transcript/JSON tests.
 - **Required outcome**:
