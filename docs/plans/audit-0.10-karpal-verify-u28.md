@@ -98,6 +98,7 @@ Create `karpal-verify/tests/lean_soundness.rs` with public-API tests:
 12. `real_and_named_sorts_are_refused_reachably` — Real arithmetic without literals and Named declarations (including declaration-only cases) return `UnsupportedExport`; `eq(x:Real, int(0))` keeps the validator's existing `SortMismatch`, not a renderer error.
 13. `u18_name_and_explicit_prelude_controls_remain_strong` — binder shadowing, duplicate mangling and reserved-name controls remain. Migrate the existing positive automatic opaque-alias controls (`tests/lean_emission.rs` and the `src/lean.rs` unit test) to `export_with_prelude` with the SAME explicit `sym_a_b` / `sym_combine_op` aliases, preserving every declaration-before-abbrev, target and application assertion. Separately assert automatic exports contain direct quoted references and zero aliases. The U18 parser may strip EXACTLY ONE new outer equality pair before its existing distinct-side assertions; keep `(1 : Int)` and the defined-only explicit-prelude no-abbrev control.
 14. `deep_rendering_is_subprocess_isolated` — a named parent test runs a deep renderer case in a child process and asserts successful child completion; a recursive-mutant abort is reported by the parent, not allowed to kill the whole suite. Existing 2,048-addition/65,535-negation cases are green-before/green-after controls.
+15. `control_character_manifest_round_trip_and_cr_origin_refusal` — in `tests/json_validity.rs`, preserve the existing control-containing obligation name and every manifest/report JSON round-trip assertion. Supply a SAFE origin for the successful artifact fixture so it tests JSON escaping rather than multiline comments. Add a separate fixture with CR in `origin.item_path` and assert the new `UnsupportedExport { backend: "lean", .. }` refusal. Do not weaken the control-character name or manifest assertions.
 
 Update exact source expectations in `src/lean.rs`, `tests/lean_emission.rs`, `tests/export_ordering.rs`, `tests/export_golden.rs` and `tests/golden/*.lean` for intentional identity/grouping/Int changes. Do not weaken assertions or delete U18 controls. The R5 explicit-duplicate probe must be adapted to EXPECT `DuplicateDeclaration`, not unwrap and panic before later cases.
 
@@ -109,6 +110,7 @@ In scope:
 - `karpal-verify/src/export.rs` — ONLY if needed to route one list-facade through the shared preflight; no API redesign.
 - `karpal-verify/tests/lean_soundness.rs` — new, including the subprocess harness.
 - `karpal-verify/tests/{lean_emission,export_ordering,export_golden}.rs` — exact expectation updates, the permitted U18 equality-pair parser adjustment, and the explicit-prelude migration of positive automatic-alias controls authorized in test 13.
+- `karpal-verify/tests/json_validity.rs` — ONLY the safe-origin fixture migration and separate CR-origin typed-refusal regression in test 15; preserve every control-character JSON assertion.
 - `karpal-verify/tests/golden/*.lean` — exact renderer regeneration.
 
 Out of scope: artifact/runner/report code, SMT/Kani files, `obligation.rs`, `tests/common/mod.rs`, CHANGELOG and API map. Report any other failure rather than editing it.
