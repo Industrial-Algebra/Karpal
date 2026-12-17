@@ -111,6 +111,7 @@ In scope:
 - `karpal-verify/tests/lean_soundness.rs` — new, including the subprocess harness.
 - `karpal-verify/tests/{lean_emission,export_ordering,export_golden}.rs` — exact expectation updates, the permitted U18 equality-pair parser adjustment, and the explicit-prelude migration of positive automatic-alias controls authorized in test 13.
 - `karpal-verify/tests/json_validity.rs` — ONLY the safe-origin fixture migration and separate CR-origin typed-refusal regression in test 15; preserve every control-character JSON assertion.
+- `karpal-verify/tests/plan_binding.rs` — ONLY rename the true/false bundle Lean module labels `"True"`/`"False"` to `"TrueGoal"`/`"FalseGoal"` so this existing extra-file-argument test respects the built-in module-name refusal without changing any other assertion.
 - `karpal-verify/tests/golden/*.lean` — exact renderer regeneration.
 
 Out of scope: artifact/runner/report code, SMT/Kani files, `obligation.rs`, `tests/common/mod.rs`, CHANGELOG and API map. Report any other failure rather than editing it.
