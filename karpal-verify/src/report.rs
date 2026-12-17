@@ -1169,7 +1169,7 @@ mod tests {
         );
         assert_eq!(
             report.obligations[0].lean_theorem_ref.as_deref(),
-            Some("KarpalVerify.associativity")
+            Some("«KarpalVerify».«associativity»")
         );
         assert_eq!(
             report.obligations[0].lean_diagnostics,
@@ -1195,7 +1195,7 @@ mod tests {
                 .lean_module
                 .as_ref()
                 .map(|module| module.theorem_failures.clone()),
-            Some(vec!["KarpalVerify.associativity".to_string()])
+            Some(vec!["«KarpalVerify».«associativity»".to_string()])
         );
     }
 
@@ -1307,7 +1307,7 @@ mod tests {
                 .lean_module
                 .as_ref()
                 .map(|module| module.theorem_failures.clone()),
-            Some(vec!["KarpalVerify.left_distributivity".to_string()])
+            Some(vec!["«KarpalVerify».«left_distributivity»".to_string()])
         );
     }
 
@@ -1395,7 +1395,7 @@ mod tests {
                 .lean_module
                 .as_ref()
                 .map(|module| module.theorem_failures.clone()),
-            Some(vec!["KarpalVerify.left_distributivity".to_string()])
+            Some(vec!["«KarpalVerify».«left_distributivity»".to_string()])
         );
     }
 }

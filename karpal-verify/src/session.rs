@@ -592,7 +592,7 @@ mod tests {
                 .lean_module
                 .as_ref()
                 .map(|module| module.theorem_failures.clone()),
-            Some(vec!["KarpalVerify.associativity".into()])
+            Some(vec!["«KarpalVerify».«associativity»".into()])
         );
 
         let _ = fs::remove_dir_all(&temp);

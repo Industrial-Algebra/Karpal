@@ -53,14 +53,14 @@ fn a_binder_cannot_shadow_a_generated_definition() {
     let def_names = private_def_names(&source);
     assert_eq!(def_names.len(), 1, "expected one definition:\n{source}");
     let def_name = &def_names[0];
-    assert_ne!(def_name, "demo__k");
+    assert_ne!(def_name, "«demo__k»");
 
     let theorem_line = source
         .lines()
-        .find(|line| line.trim_start().starts_with("theorem demo "))
+        .find(|line| line.trim_start().starts_with("theorem «demo» "))
         .unwrap_or_else(|| panic!("missing theorem line:\n{source}"));
     assert!(
-        theorem_line.contains("(demo__k : Int)"),
+        theorem_line.contains("(«demo__k» : Int)"),
         "binder must stay in the theorem header:\n{source}"
     );
     let conclusion = theorem_line
@@ -69,16 +69,23 @@ fn a_binder_cannot_shadow_a_generated_definition() {
         .unwrap_or_else(|| panic!("missing theorem conclusion:\n{source}"))
         .strip_suffix(" := by")
         .unwrap_or_else(|| panic!("missing proof header:\n{source}"));
+    // The renderer now gives the root equality exactly one outer pair;
+    // strip that one pair before the existing distinct-side assertions.
+    let conclusion = if conclusion.starts_with('(') && conclusion.ends_with(')') {
+        &conclusion[1..conclusion.len() - 1]
+    } else {
+        conclusion
+    };
     let (lhs, rhs) = conclusion
         .split_once(" = ")
         .unwrap_or_else(|| panic!("conclusion must be an equation:\n{source}"));
     assert_eq!(lhs, def_name, "{source}");
-    assert_eq!(rhs, "demo__k", "{source}");
+    assert_eq!(rhs, "«demo__k»", "{source}");
     assert_ne!(
         lhs, rhs,
         "the two sides of the theorem must be distinct identifiers:\n{source}"
     );
-    let binder = "demo__k";
+    let binder = "«demo__k»";
     assert!(
         !def_names.iter().any(|name| name == binder),
         "generated definition `{binder}` shadows binder:\n{source}"
@@ -86,7 +93,7 @@ fn a_binder_cannot_shadow_a_generated_definition() {
     let def_position = source
         .find(&format!("private def {def_name}"))
         .expect("definition line");
-    let theorem_position = source.find("theorem demo").expect("theorem line");
+    let theorem_position = source.find("theorem «demo»").expect("theorem line");
     assert!(def_position < theorem_position, "{source}");
 }
 
@@ -117,8 +124,9 @@ fn generated_definition_names_are_injective() {
     assert_ne!(def_names[0], def_names[1], "{source}");
     for name in &def_names {
         let suffix = name
-            .strip_prefix("demo__d")
-            .unwrap_or_else(|| panic!("definition `{name}` lacks demo__d<N>:\n{source}"));
+            .strip_prefix("«demo__d")
+            .and_then(|rest| rest.strip_suffix("»"))
+            .unwrap_or_else(|| panic!("definition `{name}` lacks «demo__d<N>»:\n{source}"));
         assert!(
             suffix.chars().all(|ch| ch.is_ascii_digit()) && !suffix.is_empty(),
             "definition `{name}` lacks a numeric index:\n{source}"
@@ -148,9 +156,9 @@ fn generated_names_skip_every_reserved_name() {
         export_lean_module("M", std::slice::from_ref(&obligation)).expect("valid Lean export");
     let def_names = private_def_names(&source);
     assert_eq!(def_names.len(), 1, "{source}");
-    assert_ne!(def_names[0], "demo__d0", "{source}");
-    assert_ne!(def_names[0], "demo__d1", "{source}");
-    assert_eq!(def_names[0], "demo__d2", "{source}");
+    assert_ne!(def_names[0], "«demo__d0»", "{source}");
+    assert_ne!(def_names[0], "«demo__d1»", "{source}");
+    assert_eq!(def_names[0], "«demo__d2»", "{source}");
 }
 
 #[test]
@@ -174,7 +182,10 @@ fn aliases_reference_only_emitted_definitions() {
     let opaque = goal("opaque_case", Term::eq(sym("a-b"), Term::int(1)))
         .with_symbol(SymbolDeclaration::constant("a-b", Sort::Int));
     assert_eq!(opaque.validate(), Ok(()));
-    let source = export_lean_module("M", std::slice::from_ref(&opaque)).expect("valid Lean export");
+    let prelude = LeanPrelude::new().with_alias("sym_a_b", "a-b");
+    let source = export_with_prelude("M", std::slice::from_ref(&opaque), prelude)
+        .expect("valid Lean export")
+        .source;
     let lines: Vec<&str> = source.lines().collect();
     let opaque_line = lines
         .iter()
@@ -182,7 +193,7 @@ fn aliases_reference_only_emitted_definitions() {
         .unwrap_or_else(|| panic!("missing opaque declaration:\n{source}"));
     let abbrev_line = lines
         .iter()
-        .position(|line| line.trim() == "abbrev sym_a_b := «a-b»")
+        .position(|line| line.trim() == "abbrev «sym_a_b» := «a-b»")
         .unwrap_or_else(|| panic!("missing opaque alias:\n{source}"));
     assert!(
         opaque_line < abbrev_line,
@@ -203,6 +214,10 @@ fn aliases_reference_only_emitted_definitions() {
             "alias `{line}` names an undeclared or later symbol:\n{source}"
         );
     }
+    assert!(
+        source.contains("(«sym_a_b» = (1 : Int))"),
+        "application must use the explicit alias:\n{source}"
+    );
 
     // An explicit prelude may alias a defined symbol too; the alias must
     // still not be emitted, because the definition is emitted under its
@@ -221,7 +236,7 @@ fn aliases_reference_only_emitted_definitions() {
         "no alias may be emitted for a generated definition under an explicit prelude:\n{source}"
     );
     assert!(
-        source.contains("private def explicit__d0 : Int := 1 -- explicit__d0 = a-b"),
+        source.contains("private def «explicit__d0» : Int := (1 : Int) -- «explicit__d0» = a-b"),
         "{source}"
     );
 }

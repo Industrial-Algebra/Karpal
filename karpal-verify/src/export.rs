@@ -107,9 +107,9 @@ mod tests {
         let bundle = ObligationBundle::group_in("sum", Origin::new("karpal-algebra", "i32"), &sig)
             .expect("roles should resolve");
         let module = export_lean_bundle("KarpalVerify", &bundle).expect("bundle exports");
-        assert!(module.contains("theorem associativity"));
-        assert!(module.contains("theorem left_inverse"));
-        assert!(module.contains("theorem right_inverse"));
+        assert!(module.contains("theorem «associativity»"));
+        assert!(module.contains("theorem «left_inverse»"));
+        assert!(module.contains("theorem «right_inverse»"));
 
         let structured = export_lean_bundle_structured("KarpalVerify", &bundle)
             .expect("valid bundle should export");
@@ -118,7 +118,7 @@ mod tests {
             structured
                 .theorem_for_obligation("left_inverse")
                 .map(|t| t.witness_ref("KarpalVerify")),
-            Some("KarpalVerify.left_inverse".into())
+            Some("«KarpalVerify».«left_inverse»".into())
         );
     }
 
@@ -135,6 +135,6 @@ mod tests {
         )
         .expect("valid bundle should export");
 
-        assert!(module.starts_with("import Mathlib\n\nnamespace KarpalVerify"));
+        assert!(module.starts_with("import Mathlib\n\nnamespace «KarpalVerify»"));
     }
 }

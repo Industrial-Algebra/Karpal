@@ -9,9 +9,9 @@ use karpal_proof::Property;
 use karpal_verify::{
     ArtifactLayout, CommandKind, ExecutionResult, ExecutionStatus, InvocationPlan, LeanConfig,
     LeanManifest, LeanManifestPrelude, LeanManifestProject, LeanManifestTheorem, Obligation,
-    ObligationBundle, ObligationReport, Origin, SmtConfig, SmtOutput, Sort, Term,
+    ObligationBundle, ObligationError, ObligationReport, Origin, SmtConfig, SmtOutput, Sort, Term,
     VerificationReport, VerificationSession, VerificationTier, VerifierRunner,
-    dry_run_bundle_artifacts, json, parse_lean_output,
+    dry_run_bundle_artifacts, export_lean_module, json, parse_lean_output,
 };
 
 struct TrickyProperty;
@@ -91,12 +91,12 @@ impl VerifierRunner for DiagnosticRunner {
 }
 
 #[test]
-fn report_artifact_manifest_and_sidecar_json_parse_with_control_characters() {
+fn control_character_manifest_round_trip_and_cr_origin_refusal() {
     let name = "tab\treturn\rnull\0quote\"backslash\\".to_string();
 
     let obligation = Obligation::for_property::<TrickyProperty>(
         name.clone(),
-        Origin::new("karpal-verify", name.clone()),
+        Origin::new("karpal-verify", "manifest"),
         VerificationTier::External,
         Term::bool(true),
     );
@@ -148,6 +148,21 @@ fn report_artifact_manifest_and_sidecar_json_parse_with_control_characters() {
     )
     .expect("artifact-batch manifest json should parse");
     assert_eq!(batch_manifest_json["theorems"][0]["obligation_name"], name);
+
+    let cr_origin_obligation = Obligation::for_property::<TrickyProperty>(
+        "ordinary_cr_origin",
+        Origin::new("karpal-verify", "item\rpath"),
+        VerificationTier::External,
+        Term::bool(true),
+    );
+    assert_eq!(cr_origin_obligation.validate(), Ok(()));
+    assert!(matches!(
+        export_lean_module("KarpalVerify", std::slice::from_ref(&cr_origin_obligation)),
+        Err(ObligationError::UnsupportedExport {
+            backend: "lean",
+            ..
+        })
+    ));
 
     let lean_manifest = LeanManifest {
         schema_version: "1".into(),
