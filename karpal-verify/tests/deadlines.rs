@@ -70,7 +70,12 @@ fn a_hanging_process_is_killed_at_the_deadline() {
 fn the_version_probe_runs_in_the_plan_directory() {
     let dir = temp_dir("probe-cwd");
     let tool = dir.join("tool");
-    fs::write(&tool, "#!/bin/sh\nprintf 'v1\\n'\n").expect("tool should be written");
+    fs::write(
+        &tool,
+        "#!/bin/sh\nif [ -e probe-sentinel ]; then printf 'v1\\n'; else exit 1; fi\n",
+    )
+    .expect("tool should be written");
+    fs::write(dir.join("probe-sentinel"), b"present").expect("sentinel should be written");
     let mut permissions = fs::metadata(&tool)
         .expect("tool metadata should be readable")
         .permissions();
@@ -79,7 +84,7 @@ fn the_version_probe_runs_in_the_plan_directory() {
 
     let plan = InvocationPlan {
         kind: CommandKind::Smt,
-        executable: "./tool".into(),
+        executable: tool.to_str().expect("temp path is UTF-8").to_string(),
         args: Vec::new(),
         working_directory: Some(dir.to_str().expect("temp path is UTF-8").to_string()),
         input_files: Vec::new(),
@@ -157,7 +162,7 @@ fn the_version_probe_waits_out_a_busy_executable() {
 
     let plan = InvocationPlan {
         kind: CommandKind::Smt,
-        executable: "./tool".into(),
+        executable: tool.to_str().expect("temp path is UTF-8").to_string(),
         args: Vec::new(),
         working_directory: Some(dir.to_str().expect("temp path is UTF-8").to_string()),
         input_files: Vec::new(),
@@ -207,7 +212,11 @@ fn write_tool(dir: &std::path::Path, body: &str) {
 fn tool_plan(dir: &std::path::Path) -> InvocationPlan {
     InvocationPlan {
         kind: CommandKind::Smt,
-        executable: "./tool".into(),
+        executable: dir
+            .join("tool")
+            .to_str()
+            .expect("tool path is UTF-8")
+            .to_string(),
         args: Vec::new(),
         working_directory: Some(dir.to_str().expect("temp path is UTF-8").to_string()),
         input_files: Vec::new(),

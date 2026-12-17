@@ -33,6 +33,8 @@ pub enum ArtifactError {
     Invalid(ObligationError),
     /// A Lean module name is not exactly one path component.
     InvalidModuleName(String),
+    /// The artifact layout is lexically inconsistent or escapes its root.
+    InvalidLayout { reason: String },
     /// Filesystem failure while writing artifacts.
     Io(String),
 }
@@ -54,6 +56,9 @@ impl core::fmt::Display for ArtifactError {
                     f,
                     "invalid Lean module name `{name}`: expected one path component"
                 )
+            }
+            Self::InvalidLayout { reason } => {
+                write!(f, "invalid artifact layout: {reason}")
             }
             Self::Io(message) => write!(f, "artifact I/O error: {message}"),
         }
@@ -192,7 +197,9 @@ impl ArtifactLayout {
         }
     }
 
-    /// Validate that every layout directory is representable as UTF-8.
+    /// Validate that every layout directory is representable as UTF-8 and
+    /// lexically contained under the root without parent traversal or reserved
+    /// project-file collisions.
     pub fn validate(&self) -> Result<(), ArtifactError> {
         if self.root.to_str().is_none() {
             return Err(ArtifactError::NonUtf8Root);
@@ -206,8 +213,190 @@ impl ArtifactLayout {
                 return Err(ArtifactError::NonUtf8Dir { field });
             }
         }
+        if self.root.as_os_str().is_empty() {
+            return Err(ArtifactError::InvalidLayout {
+                reason: "root is empty".into(),
+            });
+        }
+        validate_raw_layout_components(&self.root, "root")?;
+        let root = normalize_layout_path(&self.root, "root")?;
+        for (field, path) in [
+            ("smt_dir", &self.smt_dir),
+            ("lean_dir", &self.lean_dir),
+            ("kani_dir", &self.kani_dir),
+        ] {
+            if path.as_os_str().is_empty() {
+                return Err(ArtifactError::InvalidLayout {
+                    reason: format!("{field} is empty"),
+                });
+            }
+            validate_raw_layout_components(path, field)?;
+            let normalized = normalize_layout_path(path, field)?;
+            let relative =
+                normalized
+                    .strip_prefix(&root)
+                    .map_err(|_| ArtifactError::InvalidLayout {
+                        reason: format!("{field} is not contained under the artifact root"),
+                    })?;
+            validate_relative_layout_dir(relative, field)?;
+        }
         Ok(())
     }
+}
+
+#[cfg(feature = "std")]
+fn validate_raw_layout_components(path: &Path, field: &str) -> Result<(), ArtifactError> {
+    if crate::command::path_has_raw_component(path, ".") {
+        return Err(ArtifactError::InvalidLayout {
+            reason: format!("{field} contains a . component"),
+        });
+    }
+    if crate::command::path_has_raw_component(path, "..") {
+        return Err(ArtifactError::InvalidLayout {
+            reason: format!("{field} contains a .. component"),
+        });
+    }
+    Ok(())
+}
+
+#[cfg(feature = "std")]
+fn normalize_layout_path(path: &Path, field: &str) -> Result<PathBuf, ArtifactError> {
+    let mut normalized = PathBuf::new();
+    for component in path.components() {
+        match component {
+            std::path::Component::CurDir => {
+                return Err(ArtifactError::InvalidLayout {
+                    reason: format!("{field} contains a . component"),
+                });
+            }
+            std::path::Component::ParentDir => {
+                return Err(ArtifactError::InvalidLayout {
+                    reason: format!("{field} contains a .. component"),
+                });
+            }
+            std::path::Component::RootDir
+            | std::path::Component::Prefix(_)
+            | std::path::Component::Normal(_) => normalized.push(component.as_os_str()),
+        }
+    }
+    Ok(normalized)
+}
+
+#[cfg(feature = "std")]
+fn validate_relative_layout_dir(relative: &Path, field: &str) -> Result<(), ArtifactError> {
+    let mut first = true;
+    for component in relative.components() {
+        let std::path::Component::Normal(name) = component else {
+            return Err(ArtifactError::InvalidLayout {
+                reason: format!("{field} contains a non-normal relative component"),
+            });
+        };
+        let name = name.to_str().ok_or_else(|| ArtifactError::InvalidLayout {
+            reason: format!("{field} contains a non-UTF-8 component"),
+        })?;
+        if name == "lakefile.lean" || name == "lean-toolchain" {
+            return Err(ArtifactError::InvalidLayout {
+                reason: format!("{field} uses a reserved project path component"),
+            });
+        }
+        if name.chars().any(char::is_control) {
+            return Err(ArtifactError::InvalidLayout {
+                reason: format!("{field} contains control characters"),
+            });
+        }
+        if first && name.starts_with('-') {
+            return Err(ArtifactError::InvalidLayout {
+                reason: format!("{field} is option-shaped"),
+            });
+        }
+        first = false;
+    }
+    Ok(())
+}
+
+#[cfg(feature = "std")]
+fn validate_layout_module(layout: &ArtifactLayout, module_name: &str) -> Result<(), ArtifactError> {
+    let root = normalize_layout_path(&layout.root, "root")?;
+    let lean_dir = normalize_layout_path(&layout.lean_dir, "lean_dir")?;
+    let relative_dir = lean_dir
+        .strip_prefix(&root)
+        .map_err(|_| ArtifactError::InvalidLayout {
+            reason: "lean_dir is not contained under the artifact root".into(),
+        })?;
+    let relative_module = relative_dir.join(format!("{module_name}.lean"));
+    crate::command::validate_relative_lean_module(&relative_module).map_err(|error| {
+        ArtifactError::InvalidLayout {
+            reason: error.to_string(),
+        }
+    })
+}
+
+#[cfg(feature = "std")]
+fn preflight_generated_paths(
+    bundle: &ObligationBundle,
+    layout: &ArtifactLayout,
+    lean_module_name: &str,
+) -> Result<(), ArtifactError> {
+    let root = normalize_layout_path(&layout.root, "root")?;
+    let smt_dir = normalize_layout_path(&layout.smt_dir, "smt_dir")?;
+    let lean_dir = normalize_layout_path(&layout.lean_dir, "lean_dir")?;
+    let kani_dir = normalize_layout_path(&layout.kani_dir, "kani_dir")?;
+    let configured_dirs = [
+        ("root", root.as_path()),
+        ("smt_dir", smt_dir.as_path()),
+        ("lean_dir", lean_dir.as_path()),
+        ("kani_dir", kani_dir.as_path()),
+    ];
+    let mut generated = Vec::new();
+    generated.push((
+        "Lean module",
+        lean_dir.join(format!("{lean_module_name}.lean")),
+    ));
+    generated.push((
+        "Lean manifest",
+        lean_dir.join(format!("{lean_module_name}.manifest.json")),
+    ));
+    generated.push(("lakefile", root.join("lakefile.lean")));
+    generated.push(("lean-toolchain", root.join("lean-toolchain")));
+    for (id, (name, _script)) in export_smt_bundle(bundle)
+        .map_err(ArtifactError::Invalid)?
+        .into_iter()
+        .enumerate()
+    {
+        let sanitized = sanitize_file_name(&name);
+        generated.push((
+            "SMT script",
+            smt_dir.join(format!("{id:04}-{sanitized}.smt2")),
+        ));
+    }
+    for (id, obligation) in bundle.obligations().iter().enumerate() {
+        let harness = match crate::kani::build_kani_harness(obligation) {
+            Ok(harness) => harness,
+            Err(ObligationError::UnsupportedExport {
+                backend: "kani", ..
+            }) => continue,
+            Err(error) => return Err(ArtifactError::Invalid(error)),
+        };
+        let sanitized = sanitize_file_name(&harness.harness_name);
+        generated.push((
+            "Kani harness",
+            kani_dir.join(format!("{id:04}-{sanitized}.rs")),
+        ));
+    }
+    for (label, path) in generated {
+        for (field, directory) in configured_dirs {
+            if path == directory || directory.starts_with(&path) {
+                return Err(ArtifactError::InvalidLayout {
+                    reason: format!(
+                        "generated {label} path {} conflicts with configured {field} directory {}",
+                        path.display(),
+                        directory.display()
+                    ),
+                });
+            }
+        }
+    }
+    Ok(())
 }
 
 impl LeanManifestReportFiles {
@@ -364,6 +553,36 @@ pub fn write_bundle_artifacts(
     bundle.validate().map_err(ArtifactError::Invalid)?;
     layout.validate()?;
     validate_lean_module_name(lean_module_name)?;
+    validate_layout_module(layout, lean_module_name)?;
+    preflight_generated_paths(bundle, layout, lean_module_name)?;
+    let lean_export =
+        export_lean_bundle_structured(lean_module_name, bundle).map_err(ArtifactError::Invalid)?;
+    let lean_project = lean_export.project();
+    let lean_manifest = LeanManifest::from_export(&lean_export, &lean_project);
+    let lean_path = layout.lean_dir.join(format!("{lean_module_name}.lean"));
+    let lean_plan = InvocationPlan::lean_in_project(lean, &lean_path, &layout.root)?;
+    let theorem_digests = bundle
+        .obligations()
+        .iter()
+        .map(obligation_digest)
+        .collect::<Vec<_>>();
+    let module_digest = sha256_hex(lean_export.source.as_bytes());
+    let input_digests = match lean.driver {
+        LeanDriver::Direct => vec![module_digest],
+        LeanDriver::LakeEnv => vec![
+            module_digest,
+            sha256_hex(lean_project.render_lakefile().as_bytes()),
+            sha256_hex(lean_project.render_toolchain().as_bytes()),
+        ],
+        LeanDriver::LakeBuild => {
+            return Err(ArtifactError::Invocation(
+                InvocationError::UnsupportedDriver {
+                    driver: "LakeBuild",
+                    reason: "the runner cannot bind a project build to one module; use LakeEnv or Direct",
+                },
+            ));
+        }
+    };
     fs::create_dir_all(&layout.smt_dir)?;
     fs::create_dir_all(&layout.lean_dir)?;
     fs::create_dir_all(&layout.kani_dir)?;
@@ -386,11 +605,13 @@ pub fn write_bundle_artifacts(
                 reason: format!("exported SMT script {id} has no obligation in the bundle"),
             })
         })?;
-        let binding = PlanBinding::for_statement(
+        let binding = PlanBinding::for_statement_with_roles(
             CommandKind::Smt,
             id,
             obligation_digest(obligation),
             vec![sha256_hex(script.as_bytes())],
+            None,
+            None,
         );
         plans.push(
             InvocationPlan::smt(smt, &path)?
@@ -416,11 +637,13 @@ pub fn write_bundle_artifacts(
         let sanitized = sanitize_file_name(&harness.harness_name);
         let path = layout.kani_dir.join(format!("{id:04}-{sanitized}.rs"));
         fs::write(&path, &harness.source)?;
-        let binding = PlanBinding::for_statement(
+        let binding = PlanBinding::for_statement_with_roles(
             CommandKind::Kani,
             id,
             obligation_digest(obligation),
             vec![sha256_hex(harness.source.as_bytes())],
+            None,
+            Some(harness.harness_name.clone()),
         );
         plans.push(
             InvocationPlan::kani(&kani, &path, &harness.harness_name)?
@@ -435,12 +658,6 @@ pub fn write_bundle_artifacts(
         });
     }
 
-    let lean_export =
-        export_lean_bundle_structured(lean_module_name, bundle).map_err(ArtifactError::Invalid)?;
-    let lean_project = lean_export.project();
-    let lean_manifest = LeanManifest::from_export(&lean_export, &lean_project);
-    let lean_path = layout.lean_dir.join(format!("{lean_module_name}.lean"));
-    let lean_plan = InvocationPlan::lean(lean, &lean_path)?;
     fs::write(&lean_path, &lean_export.source)?;
     records.push(ArtifactRecord {
         id: None,
@@ -488,43 +705,11 @@ pub fn write_bundle_artifacts(
         kind: ArtifactKind::Lean,
     });
 
-    let module_digest = sha256_hex(lean_export.source.as_bytes());
-    let input_digests = match lean.driver {
-        LeanDriver::Direct => vec![module_digest],
-        LeanDriver::LakeEnv => {
-            let lakefile_bytes = fs::read(&lakefile_path).map_err(|error| {
-                ArtifactError::Io(format!(
-                    "cannot read project input {}: {error}",
-                    lakefile_path.display()
-                ))
-            })?;
-            let toolchain_bytes = fs::read(&toolchain_path).map_err(|error| {
-                ArtifactError::Io(format!(
-                    "cannot read project input {}: {error}",
-                    toolchain_path.display()
-                ))
-            })?;
-            vec![
-                module_digest,
-                sha256_hex(&lakefile_bytes),
-                sha256_hex(&toolchain_bytes),
-            ]
-        }
-        LeanDriver::LakeBuild => {
-            return Err(ArtifactError::Invocation(
-                InvocationError::UnsupportedDriver {
-                    driver: "LakeBuild",
-                    reason: "the runner cannot bind a project build to one module; use LakeEnv or Direct",
-                },
-            ));
-        }
-    };
-    let theorem_digests = bundle
-        .obligations()
-        .iter()
-        .map(obligation_digest)
-        .collect::<Vec<_>>();
-    plans.push(lean_plan.bound(PlanBinding::for_module(input_digests, theorem_digests)));
+    plans.push(lean_plan.bound(PlanBinding::for_module_with_driver(
+        input_digests,
+        theorem_digests,
+        lean.driver,
+    )));
 
     Ok(ArtifactBatch {
         root: path_to_string(&layout.root)?,
@@ -547,6 +732,8 @@ pub fn dry_run_bundle_artifacts(
     bundle.validate().map_err(ArtifactError::Invalid)?;
     layout.validate()?;
     validate_lean_module_name(lean_module_name)?;
+    validate_layout_module(layout, lean_module_name)?;
+    preflight_generated_paths(bundle, layout, lean_module_name)?;
     let mut records = Vec::new();
     let mut plans = Vec::new();
     let kani = KaniConfig::default();
@@ -564,11 +751,13 @@ pub fn dry_run_bundle_artifacts(
                 reason: format!("exported SMT script {id} has no obligation in the bundle"),
             })
         })?;
-        let binding = PlanBinding::for_statement(
+        let binding = PlanBinding::for_statement_with_roles(
             CommandKind::Smt,
             id,
             obligation_digest(obligation),
             vec![sha256_hex(script.as_bytes())],
+            None,
+            None,
         );
         plans.push(
             InvocationPlan::smt(smt, &path)?
@@ -593,11 +782,13 @@ pub fn dry_run_bundle_artifacts(
         };
         let sanitized = sanitize_file_name(&harness.harness_name);
         let path = layout.kani_dir.join(format!("{id:04}-{sanitized}.rs"));
-        let binding = PlanBinding::for_statement(
+        let binding = PlanBinding::for_statement_with_roles(
             CommandKind::Kani,
             id,
             obligation_digest(obligation),
             vec![sha256_hex(harness.source.as_bytes())],
+            None,
+            Some(harness.harness_name.clone()),
         );
         plans.push(
             InvocationPlan::kani(&kani, &path, &harness.harness_name)?
@@ -617,7 +808,7 @@ pub fn dry_run_bundle_artifacts(
     let lean_project = lean_export.project();
     let lean_manifest = LeanManifest::from_export(&lean_export, &lean_project);
     let lean_path = layout.lean_dir.join(format!("{lean_module_name}.lean"));
-    let lean_plan = InvocationPlan::lean(lean, &lean_path)?;
+    let lean_plan = InvocationPlan::lean_in_project(lean, &lean_path, &layout.root)?;
     let theorem_digests = bundle
         .obligations()
         .iter()
@@ -640,7 +831,11 @@ pub fn dry_run_bundle_artifacts(
             ));
         }
     };
-    plans.push(lean_plan.bound(PlanBinding::for_module(input_digests, theorem_digests)));
+    plans.push(lean_plan.bound(PlanBinding::for_module_with_driver(
+        input_digests,
+        theorem_digests,
+        lean.driver,
+    )));
     records.push(ArtifactRecord {
         id: None,
         name: lean_module_name.into(),
@@ -837,5 +1032,18 @@ mod tests {
         assert!(temp.join("lean-toolchain").exists());
 
         let _ = fs::remove_dir_all(&temp);
+    }
+
+    #[cfg(all(feature = "std", unix))]
+    #[test]
+    fn record_path_non_utf8_is_a_typed_artifact_error() {
+        use std::ffi::OsString;
+        use std::os::unix::ffi::OsStringExt;
+
+        let bad = PathBuf::from(OsString::from_vec(b"record-\xff".to_vec()));
+        match path_to_string(&bad) {
+            Err(ArtifactError::NonUtf8Path { path }) => assert_eq!(path, bad),
+            other => panic!("expected typed NonUtf8Path, got {other:?}"),
+        }
     }
 }

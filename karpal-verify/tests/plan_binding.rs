@@ -167,7 +167,7 @@ fn the_binding_records_the_written_bytes_and_the_position() {
         };
         let root = temp_root(&format!("records_{label}"));
         let layout = ArtifactLayout::new(&root);
-        let lean_config = LeanConfig::default().with_driver(driver.clone());
+        let lean_config = LeanConfig::default().with_driver(driver);
         let batch = write_bundle_artifacts(
             &bundle,
             &layout,
@@ -472,13 +472,10 @@ fn an_extra_argument_naming_the_input_is_refused() {
     let script = format!("touch '{}'\nprintf 'unsat\\n'\nexit 0\n", marker.display());
     let tool = sh::sh_tool(&script);
     let tool = tool.to_str().expect("fixture path is UTF-8");
-    // The constructor receives three configured arguments, so it pushes the
-    // checked script at index 3; injecting the same path at that index keeps
-    // the checked input last and makes index 3 the offending argument.
-    let smt = SmtConfig::new(tool)
-        .with_arg("--a")
-        .with_arg("--b")
-        .with_arg("--c");
+    // The admitted -smt2 production puts the checked input at index 1;
+    // injecting the same path there keeps the checked input last and makes
+    // index 1 the offending argument.
+    let smt = SmtConfig::new(tool).with_arg("-smt2");
     let bundle = one_obligation_bundle("x");
     let layout = ArtifactLayout::new(&root);
     let batch = write_bundle_artifacts(&bundle, &layout, "One", &smt, &LeanConfig::default())
@@ -487,17 +484,17 @@ fn an_extra_argument_naming_the_input_is_refused() {
         .plan(CommandKind::Smt, 0)
         .expect("SMT plan should exist")
         .clone();
-    assert_eq!(plan.args.len(), 4);
+    assert_eq!(plan.args.len(), 2);
     plan.args
         .insert(plan.args.len() - 1, plan.input_files[0].clone());
-    assert_eq!(plan.args.len(), 5);
+    assert_eq!(plan.args.len(), 3);
 
     let result = LocalProcessRunner::new().run(&plan);
     assert_eq!(result.status, ExecutionStatus::Failure);
     assert_eq!(result.exit_code, None);
     assert_eq!(
         result.stderr,
-        "ambiguous input: argument 3 also names the checked input"
+        "ambiguous input: argument 1 also names the checked input"
     );
     assert!(!marker.exists(), "the fixture must never have been spawned");
     sh::cleanup();
@@ -513,10 +510,7 @@ fn a_different_script_passed_as_an_extra_argument_is_refused() {
     let script = format!("touch '{}'\nprintf 'unsat\\n'\nexit 0\n", marker.display());
     let tool = sh::sh_tool(&script);
     let tool = tool.to_str().expect("fixture path is UTF-8");
-    let smt = SmtConfig::new(tool)
-        .with_arg("--a")
-        .with_arg("--b")
-        .with_arg("--c");
+    let smt = SmtConfig::new(tool).with_arg("-smt2");
     let true_batch = write_bundle_artifacts(
         &truth_bundle("true_goal", true),
         &ArtifactLayout::new(root.join("true")),
@@ -549,19 +543,19 @@ fn a_different_script_passed_as_an_extra_argument_is_refused() {
     );
     let copy = root.join("true_copy.smt2");
     fs::copy(&true_script, &copy).expect("true script copy should succeed");
-    assert_eq!(plan.args.len(), 4);
+    assert_eq!(plan.args.len(), 2);
     plan.args.insert(
         plan.args.len() - 1,
         copy.to_str().expect("copy path is UTF-8").into(),
     );
-    assert_eq!(plan.args.len(), 5);
+    assert_eq!(plan.args.len(), 3);
 
     let result = LocalProcessRunner::new().run(&plan);
     assert_eq!(result.status, ExecutionStatus::Failure);
     assert_eq!(result.exit_code, None);
     assert_eq!(
         result.stderr,
-        format!("unexpected file argument 3: {}", copy.display())
+        format!("unexpected file argument 1: {}", copy.display())
     );
     assert!(!marker.exists(), "the fixture must never have been spawned");
     sh::cleanup();
@@ -577,7 +571,7 @@ fn a_displaced_input_is_refused() {
     let script = format!("touch '{}'\nprintf 'unsat\\n'\nexit 0\n", marker.display());
     let tool = sh::sh_tool(&script);
     let tool = tool.to_str().expect("fixture path is UTF-8");
-    let smt = SmtConfig::new(tool).with_arg("--smt2");
+    let smt = SmtConfig::new(tool).with_arg("-smt2");
     let bundle = one_obligation_bundle("x");
     let layout = ArtifactLayout::new(&root);
     let batch = write_bundle_artifacts(&bundle, &layout, "One", &smt, &LeanConfig::default())
