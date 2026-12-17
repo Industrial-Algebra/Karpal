@@ -4,8 +4,7 @@
 use crate::{
     CommandKind, InvocationError, InvocationPlan, KaniConfig, LeanConfig, LeanDriver, LeanExport,
     LeanProject, ObligationBundle, ObligationError, SmtConfig, command::PlanBinding,
-    export_kani_bundle, export_lean_bundle_structured, export_smt_bundle, hash::sha256_hex,
-    trust::obligation_digest,
+    export_lean_bundle_structured, export_smt_bundle, hash::sha256_hex, trust::obligation_digest,
 };
 
 #[cfg(not(feature = "std"))]
@@ -406,20 +405,17 @@ pub fn write_bundle_artifacts(
         });
     }
 
-    for (id, harness) in export_kani_bundle(bundle)
-        .map_err(ArtifactError::Invalid)?
-        .into_iter()
-        .enumerate()
-    {
+    for (id, obligation) in bundle.obligations().iter().enumerate() {
+        let harness = match crate::kani::build_kani_harness(obligation) {
+            Ok(harness) => harness,
+            Err(ObligationError::UnsupportedExport {
+                backend: "kani", ..
+            }) => continue,
+            Err(error) => return Err(ArtifactError::Invalid(error)),
+        };
         let sanitized = sanitize_file_name(&harness.harness_name);
         let path = layout.kani_dir.join(format!("{id:04}-{sanitized}.rs"));
         fs::write(&path, &harness.source)?;
-        let obligation = bundle.obligations().get(id).ok_or_else(|| {
-            ArtifactError::Invalid(ObligationError::UnsupportedExport {
-                backend: "artifact",
-                reason: format!("exported Kani harness {id} has no obligation in the bundle"),
-            })
-        })?;
         let binding = PlanBinding::for_statement(
             CommandKind::Kani,
             id,
@@ -587,19 +583,16 @@ pub fn dry_run_bundle_artifacts(
         });
     }
 
-    for (id, harness) in export_kani_bundle(bundle)
-        .map_err(ArtifactError::Invalid)?
-        .into_iter()
-        .enumerate()
-    {
+    for (id, obligation) in bundle.obligations().iter().enumerate() {
+        let harness = match crate::kani::build_kani_harness(obligation) {
+            Ok(harness) => harness,
+            Err(ObligationError::UnsupportedExport {
+                backend: "kani", ..
+            }) => continue,
+            Err(error) => return Err(ArtifactError::Invalid(error)),
+        };
         let sanitized = sanitize_file_name(&harness.harness_name);
         let path = layout.kani_dir.join(format!("{id:04}-{sanitized}.rs"));
-        let obligation = bundle.obligations().get(id).ok_or_else(|| {
-            ArtifactError::Invalid(ObligationError::UnsupportedExport {
-                backend: "artifact",
-                reason: format!("exported Kani harness {id} has no obligation in the bundle"),
-            })
-        })?;
         let binding = PlanBinding::for_statement(
             CommandKind::Kani,
             id,
@@ -749,19 +742,14 @@ mod tests {
         )
         .expect("dry run artifacts should be created");
 
-        assert_eq!(batch.records.len(), 10);
-        assert_eq!(batch.plans.len(), 7);
-        assert!(
-            batch
-                .records
-                .iter()
-                .any(|r| r.path.ends_with("kani/0000-associativity.rs"))
-        );
+        assert_eq!(batch.records.len(), 7);
+        assert_eq!(batch.plans.len(), 4);
+        assert!(batch.records.iter().all(|r| !r.path.contains("/kani/")));
         assert!(
             batch
                 .plans
                 .iter()
-                .any(|plan| plan.kind == crate::CommandKind::Kani)
+                .all(|plan| plan.kind != crate::CommandKind::Kani)
         );
         assert!(
             batch

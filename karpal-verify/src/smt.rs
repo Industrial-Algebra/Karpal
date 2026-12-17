@@ -3,13 +3,14 @@
 
 #[cfg(not(feature = "std"))]
 use alloc::{
+    collections::BTreeMap,
     format,
     string::{String, ToString},
     vec,
     vec::Vec,
 };
 #[cfg(feature = "std")]
-use std::{format, string::String, vec, vec::Vec};
+use std::{collections::BTreeMap, format, string::String, vec, vec::Vec};
 
 use crate::{
     Obligation, ObligationBundle, ObligationError,
@@ -51,6 +52,7 @@ pub fn export_obligation(obligation: &Obligation) -> Result<String, ObligationEr
 pub(crate) fn render_validated_obligation(
     obligation: &Obligation,
 ) -> Result<String, ObligationError> {
+    check_identifier_collisions(obligation)?;
     let mut lines = Vec::new();
     lines.push(format!("; obligation: {}", obligation.name));
     lines.push(format!("; property: {}", obligation.property));
@@ -140,18 +142,78 @@ pub(crate) fn render_validated_obligation(
     Ok(lines.join("\n"))
 }
 
-fn render_identifier(name: &str) -> String {
-    let plain = name
-        .chars()
+fn is_plain_identifier(name: &str) -> bool {
+    name.chars()
         .next()
         .is_some_and(|first| first.is_ascii_alphabetic() || first == '_')
         && name
             .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_');
-    if plain {
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+}
+
+fn symbol_payload(name: &str) -> String {
+    if is_plain_identifier(name) {
         name.to_string()
     } else {
-        format!("|{}|", name.replace('|', "_"))
+        name.replace('|', "_")
+    }
+}
+
+fn smt_unsupported(reason: impl Into<String>) -> ObligationError {
+    ObligationError::UnsupportedExport {
+        backend: "smt",
+        reason: reason.into(),
+    }
+}
+
+fn insert_distinct_payload(
+    seen: &mut BTreeMap<String, String>,
+    source_name: &str,
+) -> Result<(), ObligationError> {
+    let payload = symbol_payload(source_name);
+    if let Some(previous) = seen.get(&payload) {
+        if previous != source_name {
+            return Err(smt_unsupported(format!(
+                "identifier payload `{payload}` is shared by `{previous}` and `{source_name}`"
+            )));
+        }
+    } else {
+        seen.insert(payload, source_name.to_string());
+    }
+    Ok(())
+}
+
+fn check_identifier_collisions(obligation: &Obligation) -> Result<(), ObligationError> {
+    let mut globals = BTreeMap::new();
+    for declaration in &obligation.declarations {
+        insert_distinct_payload(&mut globals, declaration.name())?;
+    }
+    for symbol in obligation.symbols() {
+        if symbol.body.is_none() {
+            continue;
+        }
+        let mut parameters = BTreeMap::new();
+        for parameter in &symbol.parameters {
+            insert_distinct_payload(&mut parameters, &parameter.name)?;
+            let payload = symbol_payload(&parameter.name);
+            if let Some(global) = globals.get(&payload)
+                && global != &parameter.name
+            {
+                return Err(smt_unsupported(format!(
+                    "parameter `{}` of `{}` shares identifier payload `{payload}` with global `{global}`",
+                    parameter.name, symbol.name
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn render_identifier(name: &str) -> String {
+    if is_plain_identifier(name) {
+        name.to_string()
+    } else {
+        format!("|{}|", symbol_payload(name))
     }
 }
 

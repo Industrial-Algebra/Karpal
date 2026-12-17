@@ -138,6 +138,22 @@ fn verification_report_json_files_match_expected_shape() {
     )
     .expect("lean diagnostics json should be readable");
 
+    assert_eq!(
+        report_json
+            .matches("\"kani\":{\"status\":\"unrun\"}")
+            .count(),
+        3,
+        "opaque Kani rows must serialize as unrun"
+    );
+    assert!(
+        !report_json.contains("/kani/"),
+        "opaque rows must not carry Kani artifact paths"
+    );
+    assert_eq!(
+        report_markdown.matches("| unrun |").count(),
+        3,
+        "opaque Kani cells must render as unrun"
+    );
     assert_eq!(report_json, golden(GoldenFixture::VerificationReportJson));
     assert_eq!(
         report_markdown,

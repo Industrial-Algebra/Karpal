@@ -9,16 +9,27 @@ mod sh;
 use std::{path::Path, sync::Mutex};
 
 use karpal_verify::{
-    ArtifactLayout, CommandKind, DryRunner, ExecutionResult, ExecutionStatus, LeanConfig,
-    LocalProcessRunner, Obligation, ObligationBundle, ObligationReport, Origin, SmtConfig,
-    SmtOutput, SmtVerdict, Sort, VerificationReport, VerifierRunner, dry_run_bundle_artifacts,
-    parse_lean_output, write_bundle_artifacts,
+    ArtifactKind, ArtifactLayout, CommandKind, DryRunner, ExecutionResult, ExecutionStatus,
+    LeanConfig, LocalProcessRunner, Obligation, ObligationBundle, ObligationReport, Origin,
+    SmtConfig, SmtOutput, SmtVerdict, Sort, SymbolDeclaration, Term, VerificationReport,
+    VerificationTier, VerifierRunner, dry_run_bundle_artifacts, parse_lean_output,
+    write_bundle_artifacts,
 };
 
 static SPAWN_LOCK: Mutex<()> = Mutex::new(());
 
 fn test_obligation() -> Obligation {
-    Obligation::associativity("law", Origin::new("crate", "item"), Sort::Int, "op")
+    Obligation::for_property::<karpal_proof::IsAssociative>(
+        "law",
+        Origin::new("crate", "item"),
+        VerificationTier::External,
+        Term::eq(Term::app("k", []), Term::int(1)),
+    )
+    .with_symbol(SymbolDeclaration::constant_defined(
+        "k",
+        Sort::Int,
+        Term::int(1),
+    ))
 }
 
 fn run_script(kind: CommandKind, script: &str) -> ExecutionResult {
@@ -220,6 +231,38 @@ fn lean_clean_output_is_trusted_success() {
     let result = run_script(CommandKind::Lean, "exit 0\n");
     assert_eq!(result.status, ExecutionStatus::Success);
     assert!(result.is_trusted_success());
+}
+
+#[test]
+fn opaque_rows_keep_smt_and_lean_plans_without_kani() {
+    let obligation =
+        Obligation::associativity("law", Origin::new("crate", "item"), Sort::Int, "op");
+    let bundle =
+        ObligationBundle::new("opaque_policy", Origin::new("crate", "item")).with(obligation);
+    let root = std::env::temp_dir().join(format!(
+        "karpal-verify-runner-policy-opaque-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    let batch = write_bundle_artifacts(
+        &bundle,
+        &ArtifactLayout::new(&root),
+        "OpaquePolicy",
+        &SmtConfig::default(),
+        &LeanConfig::default(),
+    )
+    .expect("opaque artifacts should be written");
+    let smt = batch.plan(CommandKind::Smt, 0).expect("SMT plan exists");
+    assert_eq!(smt.binding.as_ref().expect("SMT bound").position(), Some(0));
+    assert!(batch.plan(CommandKind::Kani, 0).is_none());
+    assert!(batch.record(ArtifactKind::Kani, 0).is_none());
+    assert!(
+        batch
+            .plans
+            .iter()
+            .any(|plan| plan.kind == CommandKind::Lean)
+    );
+    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]

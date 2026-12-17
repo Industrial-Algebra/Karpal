@@ -16,9 +16,10 @@ use karpal_verify::{
     ArtifactError, ArtifactKind, ArtifactLayout, Certificate, CommandKind, DryRunner,
     ExecutionResult, ExecutionStatus, HasIdentity, InvocationPlan, LeanConfig, LeanOutput,
     LocalProcessRunner, Obligation, ObligationBundle, ObligationError, Origin, ProofBridge,
-    ProofEvidence, SmtCertificate, SmtConfig, Sort, Term, TrustError, VerificationTier,
-    VerifierRunner, dry_run_bundle_artifacts, dry_run_report, execute_report, export_lean_bundle,
-    hash::sha256_hex, parse_lean_output, parse_smt_output, write_bundle_artifacts,
+    ProofEvidence, SmtCertificate, SmtConfig, Sort, SymbolDeclaration, Term, TrustError,
+    VerificationTier, VerifierRunner, dry_run_bundle_artifacts, dry_run_report, execute_report,
+    export_lean_bundle, hash::sha256_hex, parse_lean_output, parse_smt_output,
+    write_bundle_artifacts,
 };
 
 fn origin() -> Origin {
@@ -305,7 +306,81 @@ fn a_module_plan_carries_its_module_digest_and_theorem_digests() {
         assert_eq!(binding.position(), Some(index));
         assert_eq!(binding.statement_digests(), std::slice::from_ref(digest));
         assert_eq!(binding.input_digests().len(), 1);
+        assert!(
+            batch.plan(CommandKind::Kani, index).is_none(),
+            "opaque rows leave no Kani plan at original index {index}"
+        );
+        assert!(
+            batch.record(ArtifactKind::Kani, index).is_none(),
+            "opaque rows leave no Kani record at original index {index}"
+        );
     }
+}
+
+#[test]
+fn defined_module_plan_binds_all_backends_with_stable_positions_and_trust() {
+    let defined = |name: &str, symbol: &str, value: i64| {
+        Obligation::for_property::<HasIdentity>(
+            name,
+            origin(),
+            VerificationTier::External,
+            Term::eq(Term::app(symbol, []), Term::int(value)),
+        )
+        .with_symbol(SymbolDeclaration::constant_defined(
+            symbol,
+            Sort::Int,
+            Term::int(value),
+        ))
+    };
+    let bundle = ObligationBundle::new("defined_two", origin())
+        .with(defined("zeta", "k_zeta", 3))
+        .with(defined("alpha", "k_alpha", 4));
+    assert_eq!(bundle.validate(), Ok(()));
+    let root = temp_dir("defined_module_plan");
+    let batch = write_bundle_artifacts(
+        &bundle,
+        &ArtifactLayout::new(&root),
+        "TwoObligation",
+        &SmtConfig::default(),
+        &LeanConfig::default(),
+    )
+    .expect("defined artifacts should be written");
+    let expected = bundle
+        .obligations()
+        .iter()
+        .map(|obligation| obligation.digest().expect("valid digest"))
+        .collect::<Vec<_>>();
+
+    for (index, expected_digest) in expected.iter().enumerate() {
+        for kind in [CommandKind::Smt, CommandKind::Kani] {
+            let plan = batch
+                .plan(kind, index)
+                .unwrap_or_else(|| panic!("{kind:?} plan for row {index}"));
+            let binding = plan.binding.as_ref().expect("statement plan is bound");
+            assert_eq!(binding.backend(), kind);
+            assert_eq!(binding.position(), Some(index));
+            assert_eq!(
+                binding.statement_digests(),
+                std::slice::from_ref(expected_digest)
+            );
+            let bytes = fs::read(&plan.input_files[0]).expect("written artifact readable");
+            assert_eq!(binding.input_digests(), [sha256_hex(&bytes)].as_slice());
+        }
+    }
+    let lean_plan = batch
+        .plans
+        .iter()
+        .find(|plan| plan.kind == CommandKind::Lean)
+        .expect("Lean module plan exists");
+    let lean_binding = lean_plan.binding.as_ref().expect("Lean plan is bound");
+    assert_eq!(lean_binding.statement_digests(), expected.as_slice());
+
+    let report = execute_report(&bundle, &batch, &TrustedStub);
+    assert!(
+        report.is_success(),
+        "defined mixed rows preserve trust: {report:?}"
+    );
+    assert_eq!(report.success_count(), 2);
 }
 
 #[test]

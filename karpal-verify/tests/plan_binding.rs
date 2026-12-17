@@ -9,41 +9,59 @@ mod sh;
 use std::fs;
 
 use karpal_verify::{
-    ArtifactError, ArtifactLayout, CommandKind, ExecutionResult, ExecutionStatus, HasIdentity,
-    InvocationError, InvocationPlan, LeanConfig, LeanDriver, LocalProcessRunner, Obligation,
-    ObligationBundle, ObligationReport, Origin, SmtConfig, Sort, Term, TrustError,
-    VerificationTier, VerifierRunner, dry_run_bundle_artifacts, execute_report, hash::sha256_hex,
-    parse_lean_output, parse_smt_output, write_bundle_artifacts,
+    ArtifactError, ArtifactKind, ArtifactLayout, CommandKind, ExecutionResult, ExecutionStatus,
+    HasIdentity, InvocationError, InvocationPlan, LeanConfig, LeanDriver, LocalProcessRunner,
+    Obligation, ObligationBundle, ObligationReport, Origin, Parameter, SmtConfig, Sort,
+    SymbolDeclaration, Term, TrustError, VerificationTier, VerifierRunner,
+    dry_run_bundle_artifacts, execute_report, hash::sha256_hex, parse_lean_output,
+    parse_smt_output, write_bundle_artifacts,
 };
 
 fn digest(obligation: &Obligation) -> String {
     sha256_hex(obligation.canonical().as_bytes())
 }
 
-fn one_obligation_bundle(name: &str) -> ObligationBundle {
-    ObligationBundle::new(name, Origin::new("karpal-verify", name)).with(Obligation::associativity(
+fn defined_associativity(name: &str, origin: Origin) -> Obligation {
+    let combine = |left: Term, right: Term| Term::app("combine", [left, right]);
+    Obligation::for_property::<karpal_proof::IsAssociative>(
         name,
-        Origin::new("karpal-verify", name),
-        Sort::Int,
+        origin,
+        VerificationTier::External,
+        Term::eq(
+            combine(combine(Term::var("x"), Term::var("y")), Term::var("z")),
+            combine(Term::var("x"), combine(Term::var("y"), Term::var("z"))),
+        ),
+    )
+    .with_symbol(SymbolDeclaration::function_defined(
         "combine",
+        vec![
+            Parameter {
+                name: "a".into(),
+                sort: Sort::Int,
+            },
+            Parameter {
+                name: "b".into(),
+                sort: Sort::Int,
+            },
+        ],
+        Sort::Int,
+        Term::add(Term::var("a"), Term::var("b")),
     ))
+    .with_variable("x", Sort::Int)
+    .with_variable("y", Sort::Int)
+    .with_variable("z", Sort::Int)
+}
+
+fn one_obligation_bundle(name: &str) -> ObligationBundle {
+    let origin = Origin::new("karpal-verify", name);
+    ObligationBundle::new(name, origin.clone()).with(defined_associativity(name, origin))
 }
 
 fn two_row_bundle() -> ObligationBundle {
     let origin = || Origin::new("karpal-verify", "plan_binding");
     ObligationBundle::new("two_rows", origin())
-        .with(Obligation::associativity(
-            "alpha",
-            origin(),
-            Sort::Int,
-            "combine",
-        ))
-        .with(Obligation::associativity(
-            "beta",
-            origin(),
-            Sort::Int,
-            "combine",
-        ))
+        .with(defined_associativity("alpha", origin()))
+        .with(defined_associativity("beta", origin()))
 }
 
 fn truth_bundle(name: &str, value: bool) -> ObligationBundle {
@@ -82,13 +100,11 @@ fn trusted_lean_result(plan: &InvocationPlan, input_digest: String) -> Execution
 
 #[test]
 fn plans_carry_statement_and_artifact_digests() {
-    let bundle = ObligationBundle::monoid(
-        "sum_monoid",
-        Origin::new("karpal-core", "Monoid for Sum<i32>"),
-        Sort::Int,
-        "combine",
-        "e",
-    );
+    let origin = || Origin::new("karpal-core", "Monoid for Sum<i32>");
+    let bundle = ObligationBundle::new("sum_monoid", origin())
+        .with(defined_associativity("associativity", origin()))
+        .with(defined_associativity("left_identity", origin()))
+        .with(defined_associativity("right_identity", origin()));
     let root = temp_root("digests");
     let layout = ArtifactLayout::new(&root);
     let batch = write_bundle_artifacts(
@@ -890,4 +906,88 @@ fn a_result_for_another_plan_is_failure() {
     assert_eq!(result.exit_code, None);
     assert_eq!(result.stderr, "wrong subject: artifact");
     assert_eq!(result.plan, requested);
+}
+
+#[test]
+fn opaque_rows_keep_statement_bindings_without_kani() {
+    let origin = || Origin::new("karpal-core", "Monoid for Sum<i32>");
+    let bundle = ObligationBundle::new("opaque_monoid", origin())
+        .with(Obligation::associativity(
+            "associativity",
+            origin(),
+            Sort::Int,
+            "combine",
+        ))
+        .with(Obligation::associativity(
+            "left_identity",
+            origin(),
+            Sort::Int,
+            "combine",
+        ))
+        .with(Obligation::associativity(
+            "right_identity",
+            origin(),
+            Sort::Int,
+            "combine",
+        ));
+    assert_eq!(bundle.validate(), Ok(()));
+    let root = temp_root("opaque-positions");
+    let layout = ArtifactLayout::new(&root);
+    let written = write_bundle_artifacts(
+        &bundle,
+        &layout,
+        "OpaqueMonoid",
+        &SmtConfig::default(),
+        &LeanConfig::default(),
+    )
+    .expect("opaque bundle writes SMT and Lean");
+    assert!(
+        written
+            .plans
+            .iter()
+            .all(|plan| plan.kind != CommandKind::Kani)
+    );
+    assert!(
+        written
+            .records
+            .iter()
+            .all(|record| record.kind != ArtifactKind::Kani)
+    );
+    for index in 0..bundle.obligations().len() {
+        let plan = written
+            .plan(CommandKind::Smt, index)
+            .expect("SMT plan preserves original index");
+        let binding = plan.binding.as_ref().expect("SMT plan bound");
+        assert_eq!(binding.position(), Some(index));
+        assert_eq!(
+            binding.statement_digests(),
+            [digest(&bundle.obligations()[index])].as_slice()
+        );
+        let bytes = fs::read(&plan.input_files[0]).expect("SMT bytes readable");
+        assert_eq!(binding.input_digests(), [sha256_hex(&bytes)].as_slice());
+    }
+    let lean_plan = written
+        .plans
+        .iter()
+        .find(|plan| plan.kind == CommandKind::Lean)
+        .expect("Lean plan remains");
+    let expected = bundle.obligations().iter().map(digest).collect::<Vec<_>>();
+    assert_eq!(
+        lean_plan
+            .binding
+            .as_ref()
+            .expect("Lean plan bound")
+            .statement_digests(),
+        expected.as_slice()
+    );
+    let dry = dry_run_bundle_artifacts(
+        &bundle,
+        &ArtifactLayout::new(&root),
+        "OpaqueMonoid",
+        &SmtConfig::default(),
+        &LeanConfig::default(),
+    )
+    .expect("opaque dry-run plans remain aligned");
+    assert_eq!(dry.plans, written.plans);
+    let _ = fs::remove_dir_all(&root);
 }

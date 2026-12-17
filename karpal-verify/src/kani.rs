@@ -40,9 +40,11 @@ pub fn export_kani_harness(obligation: &Obligation) -> Result<KaniHarness, Oblig
     build_kani_harness(obligation)
 }
 
-fn build_kani_harness(obligation: &Obligation) -> Result<KaniHarness, ObligationError> {
+pub(crate) fn build_kani_harness(obligation: &Obligation) -> Result<KaniHarness, ObligationError> {
     ensure_supported_sorts(obligation)?;
-    let harness_name = sanitize_ident(&obligation.name);
+    ensure_defined_symbols(obligation)?;
+    let mut used = BTreeSet::new();
+    let harness_name = allocate_ident(&guarded_ident(sanitize_ident(&obligation.name)), &mut used);
     let source = render_kani_harness(&harness_name, obligation)?;
     Ok(KaniHarness {
         obligation_name: obligation.name.clone(),
@@ -100,6 +102,18 @@ fn ensure_supported_sorts(obligation: &Obligation) -> Result<(), ObligationError
     Ok(())
 }
 
+fn ensure_defined_symbols(obligation: &Obligation) -> Result<(), ObligationError> {
+    for symbol in obligation.symbols() {
+        if symbol.body.is_none() {
+            return Err(unsupported_export(format!(
+                "symbol `{}` is opaque; a Kani harness requires a definition",
+                symbol.name
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// Export every obligation in a bundle as a separate Kani proof harness.
 pub fn export_kani_bundle(bundle: &ObligationBundle) -> Result<Vec<KaniHarness>, ObligationError> {
     bundle.validate()?;
@@ -121,9 +135,13 @@ impl KaniNames {
         used.insert(harness_name.to_string());
         for symbol in obligation.symbols() {
             let base = if symbol.parameters.is_empty() {
-                sanitize_ident(&symbol.name)
+                guarded_ident(sanitize_ident(&symbol.name))
             } else {
-                format!("{}__{}", harness_name, sanitize_ident(&symbol.name))
+                guarded_ident(format!(
+                    "{}__{}",
+                    harness_name,
+                    sanitize_ident(&symbol.name)
+                ))
             };
             let chosen = allocate_ident(&base, &mut used);
             definitions.insert(symbol.name.clone(), chosen);
@@ -135,7 +153,7 @@ impl KaniNames {
         self.definitions
             .get(name)
             .cloned()
-            .unwrap_or_else(|| sanitize_ident(name))
+            .unwrap_or_else(|| guarded_ident(sanitize_ident(name)))
     }
 
     fn reserved_value_names(&self, harness_name: &str) -> BTreeSet<String> {
@@ -164,7 +182,7 @@ fn render_parameters(
     let mut rendered = Vec::new();
     for parameter in &symbol.parameters {
         let ty = kani_type(&parameter.sort)?;
-        let ident = allocate_ident(&sanitize_ident(&parameter.name), &mut used);
+        let ident = allocate_ident(&guarded_ident(sanitize_ident(&parameter.name)), &mut used);
         env.insert(parameter.name.clone(), ident.clone());
         rendered.push(format!("{ident}: {ty}"));
     }
@@ -207,24 +225,11 @@ fn render_kani_harness(
             render_kani_term(body, &names, &env)?
         ));
     }
-    for symbol in obligation.symbols() {
-        if symbol.body.is_some() {
-            continue;
-        }
-        let name = names.resolve(&symbol.name);
-        let (params, _env) = render_parameters(symbol, &reserved_values)?;
-        let result_type = kani_type(&symbol.result)?;
-        source.push_str(&format!(
-            "fn {name}({params}) -> {result_type} {{\n    panic!(\"Karpal: symbol `{}` has no definition; a Kani harness needs one\")\n}}\n\n",
-            escape_rust_string(&symbol.name)
-        ));
-    }
-
     let mut variable_names = BTreeMap::new();
     let mut used_variables = reserved_values;
     for declaration in &obligation.declarations {
         if let Declaration::Variable { name, .. } = declaration {
-            let ident = allocate_ident(&sanitize_ident(name), &mut used_variables);
+            let ident = allocate_ident(&guarded_ident(sanitize_ident(name)), &mut used_variables);
             variable_names.insert(name.clone(), ident);
         }
     }
@@ -240,6 +245,12 @@ fn render_kani_harness(
     }
     source.push_str("    // Kani backend skeleton generated from Karpal obligation IR.\n");
     source.push_str(&format!("    // property: {}\n", obligation.property));
+    for assumption in &obligation.assumptions {
+        source.push_str(&format!(
+            "    kani::assume({});\n",
+            render_kani_term(assumption, &names, &variable_names)?
+        ));
+    }
     source.push_str(&format!(
         "    kani::assert({}, \"{}\");\n",
         render_kani_term(&obligation.conclusion, &names, &variable_names)?,
@@ -345,9 +356,11 @@ fn render_kani_term(
                     (op, args) => return Err(arity_error(*op, args.len())),
                 },
                 Term::Eq(left, right) => {
+                    stack.push(KaniAction::Static("))"));
                     stack.push(KaniAction::Term(right));
-                    stack.push(KaniAction::Static(" == "));
+                    stack.push(KaniAction::Static(") == ("));
                     stack.push(KaniAction::Term(left));
+                    stack.push(KaniAction::Static("(("));
                 }
                 Term::And(terms) => {
                     if terms.is_empty() {
@@ -383,11 +396,11 @@ fn render_kani_term(
                     stack.push(KaniAction::Static("!("));
                 }
                 Term::Implies(lhs, rhs) => {
-                    stack.push(KaniAction::Static(")"));
+                    stack.push(KaniAction::Static("))"));
                     stack.push(KaniAction::Term(rhs));
-                    stack.push(KaniAction::Static(") || ("));
+                    stack.push(KaniAction::Static(")) || ("));
                     stack.push(KaniAction::Term(lhs));
-                    stack.push(KaniAction::Static("!("));
+                    stack.push(KaniAction::Static("((!("));
                 }
             },
         }
@@ -413,38 +426,146 @@ fn sanitize_ident(input: &str) -> String {
     out
 }
 
+fn needs_identifier_guard(base: &str) -> bool {
+    matches!(base, "_" | "None" | "Some" | "Ok" | "Err")
+        || matches!(
+            base,
+            "as" | "break"
+                | "const"
+                | "continue"
+                | "crate"
+                | "else"
+                | "enum"
+                | "extern"
+                | "false"
+                | "fn"
+                | "for"
+                | "if"
+                | "impl"
+                | "in"
+                | "let"
+                | "loop"
+                | "match"
+                | "mod"
+                | "move"
+                | "mut"
+                | "pub"
+                | "ref"
+                | "return"
+                | "self"
+                | "Self"
+                | "static"
+                | "struct"
+                | "super"
+                | "trait"
+                | "true"
+                | "type"
+                | "unsafe"
+                | "use"
+                | "where"
+                | "while"
+                | "async"
+                | "await"
+                | "dyn"
+                | "abstract"
+                | "become"
+                | "box"
+                | "do"
+                | "final"
+                | "macro"
+                | "override"
+                | "priv"
+                | "typeof"
+                | "unsized"
+                | "virtual"
+                | "yield"
+                | "try"
+                | "gen"
+        )
+}
+
+fn guarded_ident(base: String) -> String {
+    if needs_identifier_guard(&base) {
+        format!("karpal_{base}")
+    } else {
+        base
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{AlgebraicSignature, Obligation, ObligationBundle, Origin, Sort};
+    use crate::{
+        Obligation, ObligationBundle, Origin, Parameter, Sort, SymbolDeclaration, VerificationTier,
+    };
+    use karpal_proof::IsAssociative;
+
+    fn int_param(name: &str) -> Parameter {
+        Parameter {
+            name: name.to_string(),
+            sort: Sort::Int,
+        }
+    }
+
+    fn defined_associativity(name: &str) -> Obligation {
+        let combine = |left: Term, right: Term| Term::app("combine", [left, right]);
+        Obligation::for_property::<IsAssociative>(
+            name,
+            Origin::new("karpal-core", "Sum<i32>"),
+            VerificationTier::External,
+            Term::eq(
+                combine(combine(Term::var("x"), Term::var("y")), Term::var("z")),
+                combine(Term::var("x"), combine(Term::var("y"), Term::var("z"))),
+            ),
+        )
+        .with_symbol(SymbolDeclaration::function_defined(
+            "combine",
+            vec![int_param("a"), int_param("b")],
+            Sort::Int,
+            Term::add(Term::var("a"), Term::var("b")),
+        ))
+        .with_variable("x", Sort::Int)
+        .with_variable("y", Sort::Int)
+        .with_variable("z", Sort::Int)
+    }
 
     #[test]
     fn kani_backend_renders_harness_for_associativity_obligation() {
-        let obligation = Obligation::associativity(
-            "sum_assoc",
-            Origin::new("karpal-core", "Sum<i32>"),
-            Sort::Int,
-            "combine",
-        );
+        let obligation = defined_associativity("sum_assoc");
+        assert_eq!(obligation.validate(), Ok(()));
 
-        let harness = export_kani_harness(&obligation).expect("valid obligation should export");
+        let harness = export_kani_harness(&obligation).expect("defined obligation should export");
 
         assert!(harness.source.contains("#[kani::proof]"));
         assert!(harness.source.contains("fn sum_assoc"));
         assert!(harness.source.contains("kani::any"));
         assert!(harness.source.contains("kani::assert"));
+        assert!(harness.source.contains("checked_add"));
         assert_eq!(harness.obligation_name, "sum_assoc");
         assert_eq!(harness.harness_name, "sum_assoc");
     }
 
     #[test]
     fn kani_backend_exports_one_harness_per_bundle_obligation() {
-        let signature = AlgebraicSignature::monoid(Sort::Int, "combine", "empty");
         let bundle =
-            ObligationBundle::monoid_in("sum", Origin::new("karpal-core", "Sum<i32>"), &signature)
-                .expect("roles should resolve");
+            ObligationBundle::new("defined_bundle", Origin::new("karpal-core", "Sum<i32>"))
+                .with(defined_associativity("associativity"))
+                .with(
+                    Obligation::for_property::<IsAssociative>(
+                        "defined_constant",
+                        Origin::new("karpal-core", "Sum<i32>"),
+                        VerificationTier::External,
+                        Term::eq(Term::app("k", []), Term::int(7)),
+                    )
+                    .with_symbol(SymbolDeclaration::constant_defined(
+                        "k",
+                        Sort::Int,
+                        Term::int(7),
+                    )),
+                );
+        assert_eq!(bundle.validate(), Ok(()));
 
-        let harnesses = export_kani_bundle(&bundle).expect("bundle exports");
+        let harnesses = export_kani_bundle(&bundle).expect("defined bundle exports");
 
         assert_eq!(harnesses.len(), bundle.obligations().len());
         assert_eq!(harnesses[0].obligation_name, bundle.obligations()[0].name);
@@ -452,16 +573,53 @@ mod tests {
 
     #[test]
     fn kani_backend_sanitizes_invalid_harness_names() {
-        let obligation = Obligation::associativity(
-            "12 sum-assoc",
-            Origin::new("karpal-core", "Sum<i32>"),
-            Sort::Int,
-            "combine",
-        );
+        let obligation = defined_associativity("12 sum-assoc");
 
         let harness = export_kani_harness(&obligation).expect("valid obligation should export");
 
         assert_eq!(harness.harness_name, "_12_sum_assoc");
         assert!(harness.source.contains("fn _12_sum_assoc"));
+    }
+
+    #[test]
+    fn kani_backend_refuses_opaque_symbols_typedly() {
+        let opaque_operation = Obligation::associativity(
+            "opaque_assoc",
+            Origin::new("karpal-core", "Sum<i32>"),
+            Sort::Int,
+            "combine",
+        );
+        match export_kani_harness(&opaque_operation) {
+            Err(ObligationError::UnsupportedExport { backend, reason }) => {
+                assert_eq!(backend, "kani");
+                assert!(!reason.is_empty());
+            }
+            other => panic!("expected typed opaque refusal, got {other:?}"),
+        }
+
+        let opaque_brace = Obligation::for_property::<IsAssociative>(
+            "opaque_brace",
+            Origin::new("karpal-core", "Sum<i32>"),
+            VerificationTier::External,
+            Term::eq(Term::app("a{", []), Term::int(0)),
+        )
+        .with_symbol(SymbolDeclaration::constant("a{", Sort::Int));
+        assert!(matches!(
+            export_kani_harness(&opaque_brace),
+            Err(ObligationError::UnsupportedExport {
+                backend: "kani",
+                ..
+            })
+        ));
+
+        let bundle = ObligationBundle::new("opaque", Origin::new("karpal-core", "Sum<i32>"))
+            .with(opaque_operation);
+        assert!(matches!(
+            export_kani_bundle(&bundle),
+            Err(ObligationError::UnsupportedExport {
+                backend: "kani",
+                ..
+            })
+        ));
     }
 }

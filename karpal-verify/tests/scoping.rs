@@ -83,7 +83,7 @@ fn exporters_agree_with_the_checker_on_function_position() {
     let smt = export_smt_obligation(&obligation).expect("valid obligation should export");
     let lean_bundle = ObligationBundle::new("scoping", origin()).with(obligation.clone());
     let lean = export_lean_bundle("KarpalVerify", &lean_bundle).expect("scoping bundle exports");
-    let kani = export_kani_harness(&obligation).expect("valid obligation should export");
+    let kani = export_kani_harness(&obligation);
     assert!(smt.contains("k"), "SMT export should name the symbol k");
     assert!(
         smt.contains("(define-fun f"),
@@ -114,10 +114,54 @@ fn exporters_agree_with_the_checker_on_function_position() {
         }),
         "Lean must not emit a module-level def for f (bare or quoted):\n{lean}"
     );
-    assert!(
-        kani.source.contains('k'),
-        "Kani export should name the symbol k"
+    match kani {
+        Err(ObligationError::UnsupportedExport { backend, reason }) => {
+            assert_eq!(backend, "kani");
+            assert!(!reason.is_empty());
+        }
+        other => panic!("opaque k must be refused by Kani typed, got {other:?}"),
+    }
+}
+
+#[test]
+fn exporters_agree_for_defined_symbols_in_function_position() {
+    let obligation = base(Term::eq(Term::app("f", [Term::int(0)]), Term::app("k", [])))
+        .with_symbol(SymbolDeclaration::constant_defined(
+            "k",
+            Sort::Int,
+            Term::int(1),
+        ))
+        .with_symbol(SymbolDeclaration::function_defined(
+            "f",
+            vec![Parameter {
+                name: "x".into(),
+                sort: Sort::Int,
+            }],
+            Sort::Int,
+            Term::app("k", []),
+        ));
+    assert_eq!(obligation.validate(), Ok(()));
+
+    let smt = export_smt_obligation(&obligation).expect("defined-scoping SMT exports");
+    let lean_bundle = ObligationBundle::new("defined_scoping", origin()).with(obligation.clone());
+    let lean =
+        export_lean_bundle("KarpalVerify", &lean_bundle).expect("defined-scoping Lean exports");
+    let kani = export_kani_harness(&obligation).expect("defined-scoping Kani exports");
+    let kani_bundle = ObligationBundle::new("defined_scoping", origin()).with(obligation);
+    assert_eq!(kani_bundle.validate(), Ok(()));
+    assert_eq!(
+        karpal_verify::export_kani_bundle(&kani_bundle)
+            .expect("defined bundle exports Kani")
+            .len(),
+        1
     );
+
+    assert!(smt.contains("(define-const k Int 1)"));
+    assert!(smt.contains("(define-fun f"));
+    assert!(lean.contains("theorem «scoping_case»"));
+    assert!(lean.contains("private def «scoping_case__d0»"));
+    assert!(kani.source.contains("fn scoping_case__f(x: i64) -> i64"));
+    assert!(kani.source.contains("fn k() -> i64"));
 }
 
 #[test]
