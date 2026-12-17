@@ -658,7 +658,7 @@ fn signature_lookup_is_fallible() {
         }
     );
 
-    let monoid_sig = AlgebraicSignature::monoid(Sort::Int, "+", "0");
+    let monoid_sig = AlgebraicSignature::monoid(Sort::Int, "+", "zero");
     let group_error = ObligationBundle::group_in("g", origin(), &monoid_sig)
         .expect_err("missing inverse role should fail");
     assert_eq!(

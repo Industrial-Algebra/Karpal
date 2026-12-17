@@ -1246,6 +1246,11 @@ impl Obligation {
         }
     }
 
+    fn into_validated(self) -> Result<Self, ObligationError> {
+        self.validate()?;
+        Ok(self)
+    }
+
     /// Build an associativity obligation: `(a ∘ b) ∘ c = a ∘ (b ∘ c)`.
     pub fn associativity(
         name: impl Into<String>,
@@ -1288,12 +1293,7 @@ impl Obligation {
         role: &str,
     ) -> Result<Self, ObligationError> {
         let op = signature.try_binary(role)?;
-        Ok(Self::associativity(
-            name,
-            origin,
-            signature.carrier.clone(),
-            op,
-        ))
+        Self::associativity(name, origin, signature.carrier.clone(), op).into_validated()
     }
 
     /// Build a commutativity obligation: `a ∘ b = b ∘ a`.
@@ -1330,12 +1330,7 @@ impl Obligation {
         role: &str,
     ) -> Result<Self, ObligationError> {
         let op = signature.try_binary(role)?;
-        Ok(Self::commutativity(
-            name,
-            origin,
-            signature.carrier.clone(),
-            op,
-        ))
+        Self::commutativity(name, origin, signature.carrier.clone(), op).into_validated()
     }
 
     /// Build an additive commutativity obligation: `a + b = b + a`.
@@ -1371,12 +1366,7 @@ impl Obligation {
         signature: &AlgebraicSignature,
     ) -> Result<Self, ObligationError> {
         let add = signature.try_binary("add")?;
-        Ok(Self::additive_commutativity(
-            name,
-            origin,
-            signature.carrier.clone(),
-            add,
-        ))
+        Self::additive_commutativity(name, origin, signature.carrier.clone(), add).into_validated()
     }
 
     /// Build the two-sided identity law only: `e ∘ a = a ∧ a ∘ e = a`.
@@ -1413,13 +1403,8 @@ impl Obligation {
     ) -> Result<Self, ObligationError> {
         let op = signature.try_binary("combine")?;
         let identity = signature.try_constant("identity")?;
-        Ok(Self::monoid_identity(
-            name,
-            origin,
-            signature.carrier.clone(),
-            op,
-            identity,
-        ))
+        Self::monoid_identity(name, origin, signature.carrier.clone(), op, identity)
+            .into_validated()
     }
 
     /// Build the left identity law: `e ∘ a = a`.
@@ -1452,13 +1437,7 @@ impl Obligation {
     ) -> Result<Self, ObligationError> {
         let op = signature.try_binary(op_role)?;
         let identity = signature.try_constant(identity_role)?;
-        Ok(Self::left_identity(
-            name,
-            origin,
-            signature.carrier.clone(),
-            op,
-            identity,
-        ))
+        Self::left_identity(name, origin, signature.carrier.clone(), op, identity).into_validated()
     }
 
     /// Build the right identity law: `a ∘ e = a`.
@@ -1491,13 +1470,7 @@ impl Obligation {
     ) -> Result<Self, ObligationError> {
         let op = signature.try_binary(op_role)?;
         let identity = signature.try_constant(identity_role)?;
-        Ok(Self::right_identity(
-            name,
-            origin,
-            signature.carrier.clone(),
-            op,
-            identity,
-        ))
+        Self::right_identity(name, origin, signature.carrier.clone(), op, identity).into_validated()
     }
 
     /// Build the left inverse law: `inverse(a) ∘ a = e`.
@@ -1540,14 +1513,15 @@ impl Obligation {
         let op = signature.try_binary("combine")?;
         let inverse = signature.try_unary("inverse")?;
         let identity = signature.try_constant("identity")?;
-        Ok(Self::left_inverse(
+        Self::left_inverse(
             name,
             origin,
             signature.carrier.clone(),
             op,
             inverse,
             identity,
-        ))
+        )
+        .into_validated()
     }
 
     /// Build the right inverse law: `a ∘ inverse(a) = e`.
@@ -1590,14 +1564,15 @@ impl Obligation {
         let op = signature.try_binary("combine")?;
         let inverse = signature.try_unary("inverse")?;
         let identity = signature.try_constant("identity")?;
-        Ok(Self::right_inverse(
+        Self::right_inverse(
             name,
             origin,
             signature.carrier.clone(),
             op,
             inverse,
             identity,
-        ))
+        )
+        .into_validated()
     }
 
     /// Build left distributivity: `a * (b + c) = a * b + a * c`.
@@ -1651,13 +1626,8 @@ impl Obligation {
     ) -> Result<Self, ObligationError> {
         let add = signature.try_binary("add")?;
         let mul = signature.try_binary("mul")?;
-        Ok(Self::left_distributivity(
-            name,
-            origin,
-            signature.carrier.clone(),
-            add,
-            mul,
-        ))
+        Self::left_distributivity(name, origin, signature.carrier.clone(), add, mul)
+            .into_validated()
     }
 
     /// Build right distributivity: `(a + b) * c = a * c + b * c`.
@@ -1711,13 +1681,8 @@ impl Obligation {
     ) -> Result<Self, ObligationError> {
         let add = signature.try_binary("add")?;
         let mul = signature.try_binary("mul")?;
-        Ok(Self::right_distributivity(
-            name,
-            origin,
-            signature.carrier.clone(),
-            add,
-            mul,
-        ))
+        Self::right_distributivity(name, origin, signature.carrier.clone(), add, mul)
+            .into_validated()
     }
 
     /// Build left annihilation: `0 * a = 0`.
@@ -1748,13 +1713,7 @@ impl Obligation {
     ) -> Result<Self, ObligationError> {
         let mul = signature.try_binary("mul")?;
         let zero = signature.try_constant("zero")?;
-        Ok(Self::left_annihilator(
-            name,
-            origin,
-            signature.carrier.clone(),
-            mul,
-            zero,
-        ))
+        Self::left_annihilator(name, origin, signature.carrier.clone(), mul, zero).into_validated()
     }
 
     /// Build right annihilation: `a * 0 = 0`.
@@ -1785,13 +1744,7 @@ impl Obligation {
     ) -> Result<Self, ObligationError> {
         let mul = signature.try_binary("mul")?;
         let zero = signature.try_constant("zero")?;
-        Ok(Self::right_annihilator(
-            name,
-            origin,
-            signature.carrier.clone(),
-            mul,
-            zero,
-        ))
+        Self::right_annihilator(name, origin, signature.carrier.clone(), mul, zero).into_validated()
     }
 
     /// Build idempotency: `a ∘ a = a`.
@@ -1818,12 +1771,7 @@ impl Obligation {
         role: &str,
     ) -> Result<Self, ObligationError> {
         let op = signature.try_binary(role)?;
-        Ok(Self::idempotency(
-            name,
-            origin,
-            signature.carrier.clone(),
-            op,
-        ))
+        Self::idempotency(name, origin, signature.carrier.clone(), op).into_validated()
     }
 
     /// Build absorption: `meet(a, join(a, b)) = a ∧ join(a, meet(a, b)) = a`.
@@ -1890,13 +1838,7 @@ impl Obligation {
     ) -> Result<Self, ObligationError> {
         let meet = signature.try_binary("meet")?;
         let join = signature.try_binary("join")?;
-        Ok(Self::absorption(
-            name,
-            origin,
-            signature.carrier.clone(),
-            meet,
-            join,
-        ))
+        Self::absorption(name, origin, signature.carrier.clone(), meet, join).into_validated()
     }
 
     /// Human-readable summary used in debugging and certificate generation.
