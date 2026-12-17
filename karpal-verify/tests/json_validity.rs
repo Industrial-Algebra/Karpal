@@ -7,11 +7,11 @@ use std::fs;
 
 use karpal_proof::Property;
 use karpal_verify::{
-    ArtifactLayout, CommandKind, ExecutionResult, ExecutionStatus, InvocationPlan, LeanConfig,
-    LeanManifest, LeanManifestPrelude, LeanManifestProject, LeanManifestTheorem, Obligation,
-    ObligationBundle, ObligationError, ObligationReport, Origin, SmtConfig, SmtOutput, Sort, Term,
-    VerificationReport, VerificationSession, VerificationTier, VerifierRunner,
-    dry_run_bundle_artifacts, export_lean_module, json, parse_lean_output,
+    ArtifactKind, ArtifactLayout, CommandKind, ExecutionResult, ExecutionStatus, InvocationPlan,
+    LeanConfig, LeanManifest, LeanManifestPrelude, LeanManifestProject, LeanManifestTheorem,
+    Obligation, ObligationBundle, ObligationError, ObligationReport, Origin, SmtConfig, SmtOutput,
+    Sort, SymbolDeclaration, Term, VerificationReport, VerificationSession, VerificationTier,
+    VerifierRunner, dry_run_bundle_artifacts, export_lean_module, json, parse_lean_output,
 };
 
 struct TrickyProperty;
@@ -240,6 +240,80 @@ fn control_character_manifest_round_trip_and_cr_origin_refusal() {
     let _: serde_json::Value =
         serde_json::from_str(&manifest_text).expect("written lean manifest json should parse");
 
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn opaque_absence_is_explicit_and_defined_sessions_keep_kani_json_valid() {
+    let name = "defined-json".to_string();
+    let root =
+        std::env::temp_dir().join(format!("karpal_verify_json_defined_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+
+    let opaque = ObligationBundle::semigroup(
+        "opaque_json",
+        Origin::new("karpal-core", "Semigroup for Sum<i32>"),
+        Sort::Int,
+        "combine",
+    );
+    let opaque_batch = dry_run_bundle_artifacts(
+        &opaque,
+        &ArtifactLayout::new(root.join("opaque")),
+        "KarpalVerify",
+        &SmtConfig::default(),
+        &LeanConfig::default(),
+    )
+    .expect("opaque dry run artifacts should be created");
+    assert!(opaque_batch.plan(CommandKind::Smt, 0).is_some());
+    assert!(opaque_batch.plan(CommandKind::Kani, 0).is_none());
+    assert!(opaque_batch.record(ArtifactKind::Kani, 0).is_none());
+    assert!(
+        opaque_batch
+            .plans
+            .iter()
+            .any(|plan| plan.kind == CommandKind::Lean)
+    );
+
+    let defined = ObligationBundle::new("defined_json", Origin::new("karpal-core", "Defined"))
+        .with(
+            Obligation::for_property::<TrickyProperty>(
+                "defined_row",
+                Origin::new("karpal-core", "Defined"),
+                VerificationTier::External,
+                Term::eq(Term::app("k", []), Term::int(1)),
+            )
+            .with_symbol(SymbolDeclaration::constant_defined(
+                "k",
+                Sort::Int,
+                Term::int(1),
+            )),
+        );
+    let output = VerificationSession::new(
+        defined,
+        ArtifactLayout::new(root.join("defined")),
+        "KarpalVerify",
+    )
+    .with_report_stem("summary")
+    .verify_with_ci_outputs(&DiagnosticRunner {
+        message: name.clone(),
+    })
+    .expect("defined session should write JSON");
+    assert!(output.report.is_success());
+    let report_json: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(&output.report_files.json_path).expect("defined report json readable"),
+    )
+    .expect("defined report json parses");
+    assert_eq!(report_json["obligations"][0]["kani"]["status"], "success");
+    let manifest_text = fs::read_to_string(
+        output
+            .report_files
+            .lean_manifest_path
+            .as_deref()
+            .expect("lean manifest path is present"),
+    )
+    .expect("defined manifest readable");
+    let _: serde_json::Value =
+        serde_json::from_str(&manifest_text).expect("defined manifest json parses");
     let _ = fs::remove_dir_all(&root);
 }
 

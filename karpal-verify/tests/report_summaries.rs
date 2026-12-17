@@ -6,24 +6,52 @@
 use std::fs;
 
 use karpal_verify::{
-    ArtifactLayout, CommandKind, ExecutionResult, ExecutionStatus, InvocationPlan, LeanConfig,
-    LocalProcessRunner, Obligation, ObligationBundle, Origin, SmtConfig, Sort, VerifierRunner,
-    dry_run_bundle_artifacts, dry_run_report, execute_report, parse_smt_output,
+    ArtifactKind, ArtifactLayout, CommandKind, ExecutionResult, ExecutionStatus, InvocationPlan,
+    LeanConfig, LocalProcessRunner, Obligation, ObligationBundle, Origin, Parameter, SmtConfig,
+    Sort, SymbolDeclaration, Term, VerificationTier, VerifierRunner, dry_run_bundle_artifacts,
+    dry_run_report, execute_report, parse_smt_output,
 };
 
 fn origin() -> Origin {
     Origin::new("karpal-verify", "report_summaries")
 }
 
+fn defined_associativity(name: &str, origin: Origin) -> Obligation {
+    let combine = |left: Term, right: Term| Term::app("combine", [left, right]);
+    Obligation::for_property::<karpal_proof::IsAssociative>(
+        name,
+        origin,
+        VerificationTier::External,
+        Term::eq(
+            combine(combine(Term::var("x"), Term::var("y")), Term::var("z")),
+            combine(Term::var("x"), combine(Term::var("y"), Term::var("z"))),
+        ),
+    )
+    .with_symbol(SymbolDeclaration::function_defined(
+        "combine",
+        vec![
+            Parameter {
+                name: "a".into(),
+                sort: Sort::Int,
+            },
+            Parameter {
+                name: "b".into(),
+                sort: Sort::Int,
+            },
+        ],
+        Sort::Int,
+        Term::add(Term::var("a"), Term::var("b")),
+    ))
+    .with_variable("x", Sort::Int)
+    .with_variable("y", Sort::Int)
+    .with_variable("z", Sort::Int)
+}
+
 fn bundle_with(names: &[&str]) -> ObligationBundle {
-    let mut bundle = ObligationBundle::new("demo", origin());
+    let origin = origin();
+    let mut bundle = ObligationBundle::new("demo", origin.clone());
     for name in names {
-        bundle = bundle.with(Obligation::associativity(
-            *name,
-            origin(),
-            Sort::Int,
-            "combine",
-        ));
+        bundle = bundle.with(defined_associativity(name, origin.clone()));
     }
     bundle
 }
@@ -111,6 +139,46 @@ fn a_dry_run_runs_nothing_and_fails_nothing() {
         report.to_markdown().contains("unrun=1"),
         "unexpected markdown: {}",
         report.to_markdown()
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn opaque_rows_keep_dry_run_serialization_without_kani() {
+    let bundle = ObligationBundle::new("opaque_demo", origin()).with(Obligation::associativity(
+        "law",
+        origin(),
+        Sort::Int,
+        "combine",
+    ));
+    let dir = root("opaque-dry");
+    let artifacts = dry_run_bundle_artifacts(
+        &bundle,
+        &ArtifactLayout::new(&dir),
+        "Demo",
+        &SmtConfig::default(),
+        &LeanConfig::default(),
+    )
+    .expect("opaque dry run artifacts should build");
+    assert!(artifacts.plan(CommandKind::Smt, 0).is_some());
+    assert!(artifacts.plan(CommandKind::Kani, 0).is_none());
+    assert!(artifacts.record(ArtifactKind::Kani, 0).is_none());
+    assert!(
+        artifacts
+            .plans
+            .iter()
+            .any(|plan| plan.kind == CommandKind::Lean)
+    );
+    let report = dry_run_report(&bundle, &artifacts);
+    assert_eq!(report.unrun_count(), 1);
+    let row_json = report.obligations[0].to_json();
+    assert!(
+        row_json.contains("\"kani\":{\"status\":\"unrun\"}"),
+        "unexpected opaque row json: {row_json}"
+    );
+    assert!(
+        row_json.contains("\"smt\":{\"status\":\"dryrun\""),
+        "SMT dry-run serialization remains: {row_json}"
     );
     let _ = fs::remove_dir_all(&dir);
 }

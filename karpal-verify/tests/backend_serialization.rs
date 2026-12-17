@@ -6,20 +6,25 @@
 use karpal_verify::{
     ArtifactBatch, ArtifactKind, ArtifactLayout, CommandKind, ExecutionResult, ExecutionStatus,
     InvocationPlan, LeanConfig, LeanOutput, Obligation, ObligationBundle, Origin, SmtConfig,
-    SmtOutput, Sort, VerifierRunner, dry_run_bundle_artifacts, execute_report,
+    SmtOutput, Sort, SymbolDeclaration, Term, VerifierRunner, dry_run_bundle_artifacts,
+    execute_report,
 };
 
 fn bundle() -> ObligationBundle {
-    ObligationBundle::new(
-        "serialization",
-        Origin::new("karpal-verify", "serialization"),
+    let origin = Origin::new("karpal-verify", "serialization");
+    ObligationBundle::new("serialization", origin.clone()).with(
+        Obligation::for_property::<karpal_proof::IsAssociative>(
+            "x",
+            origin,
+            karpal_verify::VerificationTier::External,
+            Term::eq(Term::app("k", []), Term::int(1)),
+        )
+        .with_symbol(SymbolDeclaration::constant_defined(
+            "k",
+            Sort::Int,
+            Term::int(1),
+        )),
     )
-    .with(Obligation::associativity(
-        "x",
-        Origin::new("karpal-verify", "serialization"),
-        Sort::Int,
-        "combine",
-    ))
 }
 
 struct KaniFailureStub;
@@ -163,6 +168,43 @@ fn failed_and_unrun_backends_serialize_differently() {
         failed.to_markdown().contains("Lean backend: success"),
         "unexpected markdown: {}",
         failed.to_markdown()
+    );
+}
+
+#[test]
+fn opaque_rows_serialize_kani_as_unrun_without_dropping_other_backends() {
+    let origin = Origin::new("karpal-verify", "serialization");
+    let bundle = ObligationBundle::new("opaque_serialization", origin.clone())
+        .with(Obligation::associativity("x", origin, Sort::Int, "combine"));
+    let layout = ArtifactLayout::new("target/karpal-verify-backend-serialization-opaque");
+    let artifacts = dry_run_bundle_artifacts(
+        &bundle,
+        &layout,
+        "KarpalVerify",
+        &SmtConfig::default(),
+        &LeanConfig::default(),
+    )
+    .expect("opaque dry run artifacts should be created");
+    assert!(artifacts.plan(CommandKind::Smt, 0).is_some());
+    assert!(artifacts.plan(CommandKind::Kani, 0).is_none());
+    assert!(artifacts.record(ArtifactKind::Smt, 0).is_some());
+    assert!(artifacts.record(ArtifactKind::Kani, 0).is_none());
+    assert!(
+        artifacts
+            .plans
+            .iter()
+            .any(|plan| plan.kind == CommandKind::Lean)
+    );
+
+    let report = execute_report(&bundle, &artifacts, &KaniFailureStub);
+    let row_json = report.obligations[0].to_json();
+    assert!(
+        row_json.contains("\"kani\":{\"status\":\"unrun\"}"),
+        "unexpected opaque row json: {row_json}"
+    );
+    assert!(
+        row_json.contains("\"smt\":{\"status\":\"unsat\",\"trusted\":true"),
+        "SMT trust must survive opaque Kani absence: {row_json}"
     );
 }
 

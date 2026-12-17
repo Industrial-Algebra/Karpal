@@ -317,7 +317,8 @@ fn format_obligation_name(symbol: &str, suffix: &str) -> String {
 mod tests {
     use super::*;
     use crate::{
-        Origin, VerificationTier, export_kani_bundle, export_lean_bundle, export_smt_bundle,
+        ObligationError, Origin, VerificationTier, export_kani_bundle, export_lean_bundle,
+        export_smt_bundle,
     };
 
     #[test]
@@ -372,12 +373,17 @@ mod tests {
 
         let smt = export_smt_bundle(&bundle).expect("gpu test bundle exports");
         let lean = export_lean_bundle("GpuVerify", &bundle).expect("gpu test bundle exports");
-        let kani = export_kani_bundle(&bundle).expect("gpu test bundle exports");
+        let kani = export_kani_bundle(&bundle);
 
         assert_eq!(smt.len(), 4);
         assert!(lean.contains("deterministic_kernel"));
-        assert_eq!(kani.len(), 4);
-        assert!(kani[0].source.contains("kani::assert"));
+        match kani {
+            Err(ObligationError::UnsupportedExport { backend, reason }) => {
+                assert_eq!(backend, "kani");
+                assert!(!reason.is_empty());
+            }
+            other => panic!("opaque GPU symbols must refuse Kani typed, got {other:?}"),
+        }
     }
 
     // ── Numerical correctness (v0.6.0) ───────────────────────────
@@ -423,19 +429,20 @@ mod tests {
 
         let smt = export_smt_bundle(&bundle).expect("gpu test bundle exports");
         let lean = export_lean_bundle("GpuVerify", &bundle).expect("gpu test bundle exports");
-        let kani = export_kani_bundle(&bundle).expect("gpu test bundle exports");
+        let kani = export_kani_bundle(&bundle);
 
         assert_eq!(smt.len(), 3);
         assert!(
             lean.contains("numerically_correct_under_exact_match"),
             "Lean export should contain the numerical correctness predicate"
         );
-        assert_eq!(kani.len(), 3);
-        assert!(
-            kani.iter()
-                .any(|h| h.source.contains("numerically_correct_under_exact_match")),
-            "Kani export should contain the numerical correctness predicate"
-        );
+        match kani {
+            Err(ObligationError::UnsupportedExport { backend, reason }) => {
+                assert_eq!(backend, "kani");
+                assert!(!reason.is_empty());
+            }
+            other => panic!("opaque GPU predicate must refuse Kani typed, got {other:?}"),
+        }
     }
 
     #[test]

@@ -129,6 +129,45 @@ fn unsupported_shapes_are_refused_typedly() {
 }
 
 #[test]
+fn opaque_symbols_are_refused_typedly_without_panics_or_format_source() {
+    let cases = [
+        goal("opaque_k", Term::eq(Term::app("k", []), Term::int(1)))
+            .with_symbol(SymbolDeclaration::constant("k", Sort::Int)),
+        goal(
+            "opaque_f",
+            Term::eq(Term::app("f", [Term::int(0)]), Term::int(0)),
+        )
+        .with_symbol(SymbolDeclaration::function(
+            "f",
+            vec![int_param("x")],
+            Sort::Int,
+        )),
+        goal("opaque_brace", Term::eq(Term::app("a{", []), Term::int(0)))
+            .with_symbol(SymbolDeclaration::constant("a{", Sort::Int)),
+    ];
+    for obligation in cases {
+        match export_kani_harness(&obligation) {
+            Err(ObligationError::UnsupportedExport { backend, reason }) => {
+                assert_eq!(backend, "kani");
+                assert!(!reason.is_empty());
+            }
+            other => panic!(
+                "opaque obligation `{}` must refuse typed, got {other:?}",
+                obligation.name
+            ),
+        }
+        let bundle = ObligationBundle::new("opaque", origin()).with(obligation);
+        assert!(matches!(
+            export_kani_bundle(&bundle),
+            Err(ObligationError::UnsupportedExport {
+                backend: "kani",
+                ..
+            })
+        ));
+    }
+}
+
+#[test]
 fn the_w4_example_still_compiles() {
     // The existing law_semantics::the_generated_kani_expression_compiles owns
     // this assertion; keep the same shape compiling through the shim too.

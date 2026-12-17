@@ -9,10 +9,11 @@ mod sh;
 #[cfg(unix)]
 use karpal_verify::LocalProcessRunner;
 use karpal_verify::{
-    ArtifactLayout, CommandKind, ExecutionResult, ExecutionStatus, InvocationPlan, LeanConfig,
-    LeanDiagnostic, LeanOutput, OUTPUT_CAP, Obligation, ObligationBundle, Origin, SmtConfig,
-    SmtOutput, SmtVerdict, Sort, VerifierRunner, dry_run_bundle_artifacts, execute_report,
-    parse_lean_output, parse_smt_output, write_bundle_artifacts,
+    ArtifactKind, ArtifactLayout, CommandKind, ExecutionResult, ExecutionStatus, InvocationPlan,
+    LeanConfig, LeanDiagnostic, LeanOutput, OUTPUT_CAP, Obligation, ObligationBundle, Origin,
+    SmtConfig, SmtOutput, SmtVerdict, Sort, SymbolDeclaration, Term, VerificationTier,
+    VerifierRunner, dry_run_bundle_artifacts, execute_report, parse_lean_output, parse_smt_output,
+    write_bundle_artifacts,
 };
 
 #[cfg(unix)]
@@ -266,7 +267,17 @@ fn run_bound_script(_kind: CommandKind, script: &str, obligation: &Obligation) -
 }
 
 fn test_obligation() -> Obligation {
-    Obligation::associativity("law", Origin::new("crate", "item"), Sort::Int, "op")
+    Obligation::for_property::<karpal_proof::IsAssociative>(
+        "law",
+        Origin::new("crate", "item"),
+        VerificationTier::External,
+        Term::eq(Term::app("k", []), Term::int(1)),
+    )
+    .with_symbol(SymbolDeclaration::constant_defined(
+        "k",
+        Sort::Int,
+        Term::int(1),
+    ))
 }
 
 fn stored_smt_result(
@@ -1179,4 +1190,63 @@ fn a_truncated_transcript_is_never_trusted() {
     assert!(result.output_truncated);
     assert!(!result.is_trusted_success());
     assert!(matches!(result.certificate_for(0, &obligation), Ok(None)));
+}
+
+#[cfg(unix)]
+#[test]
+fn opaque_rows_keep_smt_and_lean_bindings_and_truncation_stays_untrusted() {
+    let _data = sh::acquire();
+    let opaque =
+        Obligation::associativity("opaque_law", Origin::new("crate", "item"), Sort::Int, "op");
+    let bundle =
+        ObligationBundle::new("opaque_bound", Origin::new("crate", "item")).with(opaque.clone());
+    let root = std::env::temp_dir().join(format!(
+        "karpal-verify-transcript-opaque-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    let tool = sh::sh_tool("printf 'unsat\n'\nexit 0\n");
+    let batch = write_bundle_artifacts(
+        &bundle,
+        &ArtifactLayout::new(&root),
+        "Bound",
+        &SmtConfig::default(),
+        &LeanConfig::new(tool.to_str().expect("fixture path UTF-8")),
+    )
+    .expect("opaque artifacts should be written");
+    assert!(batch.plan(CommandKind::Kani, 0).is_none());
+    assert!(batch.record(ArtifactKind::Kani, 0).is_none());
+    let smt_plan = batch
+        .plan(CommandKind::Smt, 0)
+        .expect("SMT plan exists")
+        .clone();
+    assert_eq!(
+        smt_plan.binding.as_ref().expect("SMT bound").position(),
+        Some(0)
+    );
+    let lean_plan = batch
+        .plans
+        .iter()
+        .find(|plan| plan.kind == CommandKind::Lean)
+        .expect("Lean plan exists");
+    assert_eq!(
+        lean_plan
+            .binding
+            .as_ref()
+            .expect("Lean bound")
+            .statement_digests(),
+        [opaque.digest().expect("valid digest")].as_slice()
+    );
+    let result = truncated_result(
+        CommandKind::Smt,
+        smt_plan,
+        ExecutionStatus::Unsat,
+        "unsat\n".into(),
+        true,
+    );
+    assert!(result.output_truncated);
+    assert!(!result.is_trusted_success());
+    assert!(matches!(result.certificate_for(0, &opaque), Ok(None)));
+    sh::cleanup();
+    let _ = std::fs::remove_dir_all(&root);
 }

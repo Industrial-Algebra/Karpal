@@ -5,18 +5,49 @@
 
 use std::{fs, path::Path};
 
-use karpal_proof::Property;
+use karpal_proof::{IsAssociative, Property};
 use karpal_verify::{
     ArtifactKind, ArtifactLayout, CommandKind, DryRunner, ExecutionResult, ExecutionStatus,
-    InvocationPlan, LeanConfig, LeanOutput, Obligation, ObligationBundle, Origin, SmtConfig,
-    SmtOutput, Term, VerificationTier, VerifierRunner, dry_run_bundle_artifacts, execute_report,
-    write_bundle_artifacts,
+    InvocationPlan, LeanConfig, LeanOutput, Obligation, ObligationBundle, Origin, Parameter,
+    SmtConfig, SmtOutput, Sort, SymbolDeclaration, Term, VerificationTier, VerifierRunner,
+    dry_run_bundle_artifacts, execute_report, write_bundle_artifacts,
 };
 
 struct SameProperty;
 
 impl Property for SameProperty {
     const NAME: &'static str = "same property";
+}
+
+fn defined_associativity(name: &str, origin: Origin) -> Obligation {
+    let combine = |left: Term, right: Term| Term::app("combine", [left, right]);
+    Obligation::for_property::<IsAssociative>(
+        name,
+        origin,
+        VerificationTier::External,
+        Term::eq(
+            combine(combine(Term::var("x"), Term::var("y")), Term::var("z")),
+            combine(Term::var("x"), combine(Term::var("y"), Term::var("z"))),
+        ),
+    )
+    .with_symbol(SymbolDeclaration::function_defined(
+        "combine",
+        vec![
+            Parameter {
+                name: "a".into(),
+                sort: Sort::Int,
+            },
+            Parameter {
+                name: "b".into(),
+                sort: Sort::Int,
+            },
+        ],
+        Sort::Int,
+        Term::add(Term::var("a"), Term::var("b")),
+    ))
+    .with_variable("x", Sort::Int)
+    .with_variable("y", Sort::Int)
+    .with_variable("z", Sort::Int)
 }
 
 fn bundle_with_same_named_obligations() -> ObligationBundle {
@@ -271,16 +302,70 @@ fn plans_carry_their_obligation_id() {
         }
     }
     assert!(checked_smt_kani > 0);
+    assert!(
+        batch
+            .plans
+            .iter()
+            .all(|plan| plan.kind != CommandKind::Kani),
+        "opaque monoid rows must leave no Kani plans"
+    );
+    assert!(
+        batch
+            .records
+            .iter()
+            .all(|record| record.kind != ArtifactKind::Kani),
+        "opaque monoid rows must leave no Kani records"
+    );
+}
+
+#[test]
+fn defined_rows_carry_their_obligation_id_across_all_backends() {
+    let origin = || Origin::new("karpal-core", "Semigroup for i32");
+    let bundle = ObligationBundle::new("defined_semigroup", origin())
+        .with(defined_associativity("alpha", origin()))
+        .with(defined_associativity("beta", origin()));
+    assert_eq!(bundle.validate(), Ok(()));
+    let layout = ArtifactLayout::new(Path::new("target/karpal-verify-plan-id-defined-test"));
+    let batch = dry_run_bundle_artifacts(
+        &bundle,
+        &layout,
+        "KarpalVerify",
+        &SmtConfig::default(),
+        &LeanConfig::default(),
+    )
+    .expect("defined dry run artifacts should be created");
+
+    let mut kani_ids = Vec::new();
+    let mut checked_smt_kani = 0usize;
+    for plan in &batch.plans {
+        match plan.kind {
+            CommandKind::Smt | CommandKind::Kani => {
+                let record = batch
+                    .records
+                    .iter()
+                    .find(|record| plan.input_files.iter().any(|file| file == &record.path))
+                    .expect("every plan should have a matching record");
+                assert!(plan.obligation_id.is_some());
+                assert_eq!(plan.obligation_id, record.id);
+                if plan.kind == CommandKind::Kani {
+                    kani_ids.push(plan.obligation_id.expect("Kani plan id"));
+                    let binding = plan.binding.as_ref().expect("Kani plan is bound");
+                    assert_eq!(binding.position(), plan.obligation_id);
+                }
+                checked_smt_kani += 1;
+            }
+            CommandKind::Lean => assert_eq!(plan.obligation_id, None),
+        }
+    }
+    assert_eq!(checked_smt_kani, 4, "two SMT and two Kani plans");
+    assert_eq!(kani_ids, vec![0, 1]);
 }
 
 #[test]
 fn aggregate_success_requires_every_executed_backend() {
-    let bundle = ObligationBundle::semigroup(
-        "sum_semigroup",
-        Origin::new("karpal-core", "Semigroup for Sum<i32>"),
-        karpal_verify::Sort::Int,
-        "combine",
-    );
+    let origin = Origin::new("karpal-core", "Semigroup for Sum<i32>");
+    let bundle = ObligationBundle::new("sum_semigroup", origin.clone())
+        .with(defined_associativity("associativity", origin));
     let layout = ArtifactLayout::new(Path::new("target/karpal-verify-aggregate-test"));
     let artifacts = dry_run_bundle_artifacts(
         &bundle,
@@ -313,12 +398,9 @@ fn aggregate_success_requires_every_executed_backend() {
 
 #[test]
 fn an_obligation_failure_fails_the_aggregate() {
-    let bundle = ObligationBundle::semigroup(
-        "sum_semigroup",
-        Origin::new("karpal-core", "Semigroup for Sum<i32>"),
-        karpal_verify::Sort::Int,
-        "combine",
-    );
+    let origin = Origin::new("karpal-core", "Semigroup for Sum<i32>");
+    let bundle = ObligationBundle::new("sum_semigroup", origin.clone())
+        .with(defined_associativity("associativity", origin));
     let layout = ArtifactLayout::new(Path::new("target/karpal-verify-one-sat-test"));
     let artifacts = dry_run_bundle_artifacts(
         &bundle,
