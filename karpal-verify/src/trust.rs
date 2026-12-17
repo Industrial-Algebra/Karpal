@@ -83,6 +83,12 @@ pub enum TrustError {
         found: Option<String>,
     },
     Unbound,
+    Rejected {
+        reason: String,
+    },
+    Unobserved,
+    ExecutionChanged,
+    NotChecking,
 }
 
 impl core::fmt::Display for TrustError {
@@ -100,6 +106,14 @@ impl core::fmt::Display for TrustError {
                 found.as_deref().unwrap_or("none")
             ),
             Self::Unbound => write!(f, "plan is unbound and certifies nothing"),
+            Self::Rejected { reason } => write!(f, "execution was rejected: {reason}"),
+            Self::Unobserved => write!(f, "execution result was not observed"),
+            Self::ExecutionChanged => {
+                write!(f, "execution result changed after observation")
+            }
+            Self::NotChecking => {
+                write!(f, "execution result is not a checking invocation")
+            }
         }
     }
 }

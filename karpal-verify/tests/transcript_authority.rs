@@ -9,10 +9,11 @@ mod sh;
 #[cfg(unix)]
 use karpal_verify::LocalProcessRunner;
 use karpal_verify::{
-    ArtifactKind, ArtifactLayout, CommandKind, ExecutionResult, ExecutionStatus, InvocationPlan,
-    LeanConfig, LeanDiagnostic, LeanOutput, OUTPUT_CAP, Obligation, ObligationBundle, Origin,
-    SmtConfig, SmtOutput, SmtVerdict, Sort, SymbolDeclaration, Term, VerificationTier,
-    VerifierRunner, dry_run_bundle_artifacts, execute_report, parse_lean_output, parse_smt_output,
+    ArtifactKind, ArtifactLayout, CommandKind, ExecutionResult, ExecutionResultFields,
+    ExecutionStatus, InvocationPlan, LeanConfig, LeanDiagnostic, LeanOutput, OUTPUT_CAP,
+    Obligation, ObligationBundle, Origin, SmtConfig, SmtOutput, SmtVerdict, Sort,
+    SymbolDeclaration, Term, TrustError, VerificationTier, VerifierRunner,
+    dry_run_bundle_artifacts, execute_report, parse_lean_output, parse_smt_output,
     write_bundle_artifacts,
 };
 
@@ -78,7 +79,7 @@ fn unsupported_is_unknown_and_untrusted() {
 #[test]
 fn a_stored_status_that_the_transcript_does_not_reproduce_is_untrusted() {
     let plan = sample_plan(CommandKind::Smt);
-    let sat = ExecutionResult {
+    let sat = ExecutionResult::from_fields(ExecutionResultFields {
         plan: plan.clone(),
         status: ExecutionStatus::Unsat,
         stdout: "sat".into(),
@@ -89,14 +90,12 @@ fn a_stored_status_that_the_transcript_does_not_reproduce_is_untrusted() {
         lean_output: None,
         artifact_digest_at_execution: None,
         output_truncated: false,
-    };
+    });
     assert!(!sat.is_trusted_success());
 
-    let unsat = ExecutionResult {
-        stdout: "unsat".into(),
-        smt_output: Some(parse_smt_output("unsat", "")),
-        ..sat
-    };
+    let mut unsat = sat.clone();
+    unsat.stdout = "unsat".into();
+    unsat.smt_output = Some(parse_smt_output("unsat", ""));
     assert!(unsat.is_trusted_success());
 }
 
@@ -179,7 +178,7 @@ fn kani_needs_a_positive_completion_record() {
 
 #[test]
 fn a_stored_lean_success_with_an_error_diagnostic_is_untrusted() {
-    let result = ExecutionResult {
+    let result = ExecutionResult::from_fields(ExecutionResultFields {
         plan: sample_plan(CommandKind::Lean),
         status: ExecutionStatus::Success,
         stdout: "KarpalVerify.lean:3:1: error: bad proof\n".into(),
@@ -202,7 +201,7 @@ fn a_stored_lean_success_with_an_error_diagnostic_is_untrusted() {
         }),
         artifact_digest_at_execution: None,
         output_truncated: false,
-    };
+    });
     assert!(!result.is_trusted_success());
 }
 
@@ -285,7 +284,7 @@ fn stored_smt_result(
     status: ExecutionStatus,
     smt_output: Option<SmtOutput>,
 ) -> ExecutionResult {
-    ExecutionResult {
+    ExecutionResult::from_fields(ExecutionResultFields {
         plan: sample_plan(CommandKind::Smt),
         status,
         stdout: stdout.into(),
@@ -296,7 +295,7 @@ fn stored_smt_result(
         lean_output: None,
         artifact_digest_at_execution: None,
         output_truncated: false,
-    }
+    })
 }
 
 #[cfg(unix)]
@@ -335,7 +334,7 @@ fn fixtures_are_written_once_and_spawn_through_a_stable_interpreter() {
 fn a_status_the_policy_rejects_is_untrusted_even_with_a_clean_transcript() {
     // Each transcript below is what a trusted run of its kind looks like;
     // only the stored status is wrong. The policy check alone refuses them.
-    let smt = ExecutionResult {
+    let smt = ExecutionResult::from_fields(ExecutionResultFields {
         plan: sample_plan(CommandKind::Smt),
         status: ExecutionStatus::Unknown,
         stdout: "unsat".into(),
@@ -346,10 +345,10 @@ fn a_status_the_policy_rejects_is_untrusted_even_with_a_clean_transcript() {
         lean_output: None,
         artifact_digest_at_execution: None,
         output_truncated: false,
-    };
+    });
     assert!(!smt.is_trusted_success());
 
-    let lean = ExecutionResult {
+    let lean = ExecutionResult::from_fields(ExecutionResultFields {
         plan: sample_plan(CommandKind::Lean),
         status: ExecutionStatus::Failure,
         stdout: String::new(),
@@ -360,10 +359,10 @@ fn a_status_the_policy_rejects_is_untrusted_even_with_a_clean_transcript() {
         lean_output: Some(parse_lean_output("", "")),
         artifact_digest_at_execution: None,
         output_truncated: false,
-    };
+    });
     assert!(!lean.is_trusted_success());
 
-    let kani = ExecutionResult {
+    let kani = ExecutionResult::from_fields(ExecutionResultFields {
         plan: sample_plan(CommandKind::Kani),
         status: ExecutionStatus::Unknown,
         stdout: "VERIFICATION:- SUCCESSFUL\n".into(),
@@ -374,7 +373,7 @@ fn a_status_the_policy_rejects_is_untrusted_even_with_a_clean_transcript() {
         lean_output: None,
         artifact_digest_at_execution: None,
         output_truncated: false,
-    };
+    });
     assert!(!kani.is_trusted_success());
 }
 
@@ -479,7 +478,7 @@ fn a_stale_parse_cache_makes_the_run_untrusted() {
 
     let smt_without_cache = stored_smt_result("unsat", ExecutionStatus::Unsat, None);
     assert!(smt_without_cache.is_trusted_success());
-    let lean_without_cache = ExecutionResult {
+    let lean_without_cache = ExecutionResult::from_fields(ExecutionResultFields {
         plan: sample_plan(CommandKind::Lean),
         status: ExecutionStatus::Success,
         stdout: String::new(),
@@ -490,7 +489,7 @@ fn a_stale_parse_cache_makes_the_run_untrusted() {
         lean_output: None,
         artifact_digest_at_execution: None,
         output_truncated: false,
-    };
+    });
     assert!(lean_without_cache.is_trusted_success());
 
     let smt_equal = stored_smt_result(
@@ -587,11 +586,10 @@ fn a_json_error_diagnostic_with_spaces_is_an_error() {
         output.diagnostics
     );
     assert!(!result.is_trusted_success());
-    assert!(
-        result
-            .certificate_for(0, &obligation)
-            .expect("statement is bound")
-            .is_none()
+    assert_eq!(
+        result.certificate_for(0, &obligation),
+        Err(TrustError::NotChecking),
+        "a local failed diagnostic run has no checking authority"
     );
 }
 
@@ -691,7 +689,7 @@ fn lean_result_with_cache(
     status: ExecutionStatus,
     cache: LeanOutput,
 ) -> ExecutionResult {
-    ExecutionResult {
+    ExecutionResult::from_fields(ExecutionResultFields {
         plan: sample_plan(CommandKind::Lean),
         status,
         stdout: stdout.into(),
@@ -702,7 +700,7 @@ fn lean_result_with_cache(
         lean_output: Some(cache),
         artifact_digest_at_execution: None,
         output_truncated: false,
-    }
+    })
 }
 
 fn lean_result_from_transcript(
@@ -865,7 +863,7 @@ fn a_reason_block_holds_exactly_one_allowed_value() {
 
 #[test]
 fn a_stored_status_that_contradicts_the_transcript_is_untrusted() {
-    let smt = ExecutionResult {
+    let smt = ExecutionResult::from_fields(ExecutionResultFields {
         plan: sample_plan(CommandKind::Smt),
         status: ExecutionStatus::Unsat,
         stdout: "sat".into(),
@@ -876,7 +874,7 @@ fn a_stored_status_that_contradicts_the_transcript_is_untrusted() {
         lean_output: None,
         artifact_digest_at_execution: None,
         output_truncated: false,
-    };
+    });
     assert!(!smt.is_trusted_success());
 
     let lean = lean_result_with_cache(
@@ -887,7 +885,7 @@ fn a_stored_status_that_contradicts_the_transcript_is_untrusted() {
     );
     assert!(!lean.is_trusted_success());
 
-    let kani = ExecutionResult {
+    let kani = ExecutionResult::from_fields(ExecutionResultFields {
         plan: sample_plan(CommandKind::Kani),
         status: ExecutionStatus::Unsat,
         stdout: "sat".into(),
@@ -898,14 +896,14 @@ fn a_stored_status_that_contradicts_the_transcript_is_untrusted() {
         lean_output: None,
         artifact_digest_at_execution: None,
         output_truncated: false,
-    };
+    });
     assert!(!kani.is_trusted_success());
 }
 
 #[test]
 fn a_kani_nonzero_exit_is_untrusted() {
     for exit_code in [Some(1), None] {
-        let result = ExecutionResult {
+        let result = ExecutionResult::from_fields(ExecutionResultFields {
             plan: sample_plan(CommandKind::Kani),
             status: ExecutionStatus::Success,
             stdout: "VERIFICATION:- SUCCESSFUL\n".into(),
@@ -916,13 +914,13 @@ fn a_kani_nonzero_exit_is_untrusted() {
             lean_output: None,
             artifact_digest_at_execution: None,
             output_truncated: false,
-        };
+        });
         assert!(
             !result.is_trusted_success(),
             "Kani must refuse exit code {exit_code:?}"
         );
     }
-    let control = ExecutionResult {
+    let control = ExecutionResult::from_fields(ExecutionResultFields {
         plan: sample_plan(CommandKind::Kani),
         status: ExecutionStatus::Success,
         stdout: "VERIFICATION:- SUCCESSFUL\n".into(),
@@ -933,7 +931,7 @@ fn a_kani_nonzero_exit_is_untrusted() {
         lean_output: None,
         artifact_digest_at_execution: None,
         output_truncated: false,
-    };
+    });
     assert!(control.is_trusted_success());
 }
 
@@ -951,7 +949,7 @@ fn diagnostics_are_regenerated_from_the_transcript() {
                 .as_ref()
                 .and_then(|binding| binding.input_digests().first().cloned());
             match plan.kind {
-                CommandKind::Smt => ExecutionResult {
+                CommandKind::Smt => ExecutionResult::from_fields(ExecutionResultFields {
                     plan: plan.clone(),
                     status: ExecutionStatus::Unsat,
                     stdout: "unsat".into(),
@@ -962,8 +960,8 @@ fn diagnostics_are_regenerated_from_the_transcript() {
                     lean_output: None,
                     artifact_digest_at_execution: digest,
                     output_truncated: false,
-                },
-                CommandKind::Kani => ExecutionResult {
+                }),
+                CommandKind::Kani => ExecutionResult::from_fields(ExecutionResultFields {
                     plan: plan.clone(),
                     status: ExecutionStatus::Success,
                     stdout: "VERIFICATION:- SUCCESSFUL\n".into(),
@@ -974,8 +972,8 @@ fn diagnostics_are_regenerated_from_the_transcript() {
                     lean_output: None,
                     artifact_digest_at_execution: digest,
                     output_truncated: false,
-                },
-                CommandKind::Lean => ExecutionResult {
+                }),
+                CommandKind::Lean => ExecutionResult::from_fields(ExecutionResultFields {
                     plan: plan.clone(),
                     status: ExecutionStatus::Success,
                     stdout: self.stdout.clone(),
@@ -986,7 +984,7 @@ fn diagnostics_are_regenerated_from_the_transcript() {
                     lean_output: Some(self.cache.clone()),
                     artifact_digest_at_execution: digest,
                     output_truncated: false,
-                },
+                }),
             }
         }
     }
@@ -1092,7 +1090,7 @@ fn truncated_result(
         .binding
         .as_ref()
         .and_then(|binding| binding.input_digests().first().cloned());
-    ExecutionResult {
+    ExecutionResult::from_fields(ExecutionResultFields {
         plan,
         status,
         smt_output: (kind == CommandKind::Smt).then(|| parse_smt_output(&stdout, &stderr)),
@@ -1103,7 +1101,7 @@ fn truncated_result(
         backend_version: None,
         artifact_digest_at_execution: digest,
         output_truncated,
-    }
+    })
 }
 
 #[cfg(unix)]
@@ -1127,7 +1125,10 @@ fn a_truncated_transcript_is_never_trusted() {
     );
     assert!(result.output_truncated);
     assert!(!result.is_trusted_success());
-    assert!(matches!(result.certificate_for(0, &obligation), Ok(None)));
+    assert_eq!(
+        result.certificate_for(0, &obligation),
+        Err(TrustError::Unobserved)
+    );
 
     let mut smt_mid = vec![b' '; cap - 5];
     smt_mid.extend_from_slice(b"unsat");
@@ -1143,7 +1144,10 @@ fn a_truncated_transcript_is_never_trusted() {
     );
     assert!(result.output_truncated);
     assert!(!result.is_trusted_success());
-    assert!(matches!(result.certificate_for(0, &obligation), Ok(None)));
+    assert_eq!(
+        result.certificate_for(0, &obligation),
+        Err(TrustError::Unobserved)
+    );
 
     let mut lean_late = vec![b' '; cap];
     lean_late.extend_from_slice(b"warning: uses sorry\n");
@@ -1158,7 +1162,10 @@ fn a_truncated_transcript_is_never_trusted() {
     );
     assert!(result.output_truncated);
     assert!(!result.is_trusted_success());
-    assert!(matches!(result.certificate_for(0, &obligation), Ok(None)));
+    assert_eq!(
+        result.certificate_for(0, &obligation),
+        Err(TrustError::Unobserved)
+    );
 
     let mut kani_late = vec![b' '; cap - 25];
     kani_late.extend_from_slice(b"VERIFICATION:- SUCCESSFUL");
@@ -1174,7 +1181,10 @@ fn a_truncated_transcript_is_never_trusted() {
     );
     assert!(result.output_truncated);
     assert!(!result.is_trusted_success());
-    assert!(matches!(result.certificate_for(0, &obligation), Ok(None)));
+    assert_eq!(
+        result.certificate_for(0, &obligation),
+        Err(TrustError::Unobserved)
+    );
 
     let mut split = vec![b' '; cap - 1];
     split.extend_from_slice("α".as_bytes());
@@ -1189,7 +1199,10 @@ fn a_truncated_transcript_is_never_trusted() {
     );
     assert!(result.output_truncated);
     assert!(!result.is_trusted_success());
-    assert!(matches!(result.certificate_for(0, &obligation), Ok(None)));
+    assert_eq!(
+        result.certificate_for(0, &obligation),
+        Err(TrustError::Unobserved)
+    );
 }
 
 #[cfg(unix)]
@@ -1246,7 +1259,11 @@ fn opaque_rows_keep_smt_and_lean_bindings_and_truncation_stays_untrusted() {
     );
     assert!(result.output_truncated);
     assert!(!result.is_trusted_success());
-    assert!(matches!(result.certificate_for(0, &opaque), Ok(None)));
+    assert_eq!(
+        result.certificate_for(0, &opaque),
+        Err(TrustError::Unobserved),
+        "synthetic truncation is unobserved"
+    );
     sh::cleanup();
     let _ = std::fs::remove_dir_all(&root);
 }

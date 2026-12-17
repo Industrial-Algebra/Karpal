@@ -9,8 +9,9 @@
 //! emptiness).
 
 use karpal_verify::{
-    CommandKind, ExecutionResult, ExecutionStatus, InvocationPlan, Obligation, ObligationBundle,
-    ObligationReport, Origin, ProofBridge, ProofEvidence, Term, VerificationReport,
+    CommandKind, ExecutionResult, ExecutionResultFields, ExecutionStatus, InvocationPlan,
+    Obligation, ObligationBundle, ObligationReport, Origin, ProofBridge, ProofEvidence, Term,
+    VerificationReport,
 };
 
 /// Create an obligation bundle for the core Schubert calculus properties.
@@ -75,7 +76,7 @@ pub fn verify_schubert() -> VerificationReport {
                 artifact_path: None,
                 lean_theorem_ref: None,
                 lean_diagnostics: Vec::new(),
-                result: Some(ExecutionResult {
+                result: Some(ExecutionResult::from_fields(ExecutionResultFields {
                     plan: InvocationPlan {
                         kind: CommandKind::Smt,
                         executable: "schubert-verify".into(),
@@ -97,7 +98,7 @@ pub fn verify_schubert() -> VerificationReport {
                     lean_output: None,
                     artifact_digest_at_execution: None,
                     output_truncated: false,
-                }),
+                })),
                 certificate: Some(cert),
                 kani_result: None,
                 kani_certificate: None,

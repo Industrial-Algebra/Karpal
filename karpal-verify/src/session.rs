@@ -500,60 +500,93 @@ fn path_to_string(path: &Path) -> io::Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{AlgebraicSignature, ExecutionResult, ExecutionStatus, Origin, SmtOutput, Sort};
+    use crate::{
+        ExecutionStatus, Obligation, Origin, Sort, SymbolDeclaration, Term, VerificationTier,
+    };
     #[cfg(feature = "amari")]
     use crate::{StatisticalBound, verify_rare_event};
+    use std::{
+        ops::Deref,
+        path::PathBuf,
+        sync::atomic::{AtomicUsize, Ordering},
+    };
+
+    static TEMP_COUNTER: AtomicUsize = AtomicUsize::new(0);
+
+    struct TempDir(PathBuf);
+
+    impl Deref for TempDir {
+        type Target = Path;
+
+        fn deref(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn temp_dir(label: &str) -> TempDir {
+        let id = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let base = std::env::temp_dir();
+        let root = base.join(format!(
+            "karpal_verify_session_{label}_{}_{}",
+            std::process::id(),
+            id
+        ));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).expect("session test temp root");
+        TempDir(root)
+    }
 
     fn sample_session(root: &Path) -> VerificationSession {
-        let sig = AlgebraicSignature::monoid(Sort::Int, "combine", "e");
-        let bundle = ObligationBundle::monoid_in(
+        let bundle = ObligationBundle::monoid(
             "sum_monoid",
             Origin::new("karpal-core", "Monoid for Sum<i32>"),
-            &sig,
-        )
-        .expect("roles should resolve");
-
+            Sort::Int,
+            "combine",
+            "e",
+        );
         VerificationSession::new(bundle, ArtifactLayout::new(root), "KarpalVerify")
     }
 
-    struct SuccessRunner;
+    #[cfg(unix)]
+    fn write_tool(dir: &Path, name: &str, body: &str) -> std::path::PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        fs::create_dir_all(dir).expect("fixture tool dir");
+        let path = dir.join(name);
+        fs::write(
+            &path,
+            format!(
+                "#!/bin/sh\ncase \"$1\" in --version|-version) echo 'fixture 1'; exit 0;; esac\n{body}"
+            ),
+        )
+        .expect("fixture tool write");
+        let mut permissions = fs::metadata(&path).expect("metadata").permissions();
+        permissions.set_mode(0o755);
+        fs::set_permissions(&path, permissions).expect("chmod");
+        path
+    }
 
-    impl VerifierRunner for SuccessRunner {
-        fn run(&self, plan: &crate::InvocationPlan) -> ExecutionResult {
-            let lean_stdout =
-                r#"{"severity":"warning","message":"unsolved goals in theorem associativity"}"#;
-            let stdout = match plan.kind {
-                crate::CommandKind::Smt => "unsat".into(),
-                crate::CommandKind::Kani => "VERIFICATION:- SUCCESSFUL".into(),
-                crate::CommandKind::Lean => lean_stdout.into(),
-            };
-            ExecutionResult {
-                plan: plan.clone(),
-                status: match plan.kind {
-                    crate::CommandKind::Smt => ExecutionStatus::Unsat,
-                    crate::CommandKind::Lean | crate::CommandKind::Kani => ExecutionStatus::Success,
-                },
-                lean_output: (plan.kind == crate::CommandKind::Lean)
-                    .then(|| crate::parse_lean_output(lean_stdout, "")),
-                stdout,
-                stderr: String::new(),
-                exit_code: Some(0),
-                backend_version: Some("tool 1.0".into()),
-                smt_output: Some(SmtOutput {
-                    status: Some(ExecutionStatus::Unsat),
-                    statuses: vec![ExecutionStatus::Unsat],
-                    error_lines: Vec::new(),
-                    model: None,
-                    reason_unknown: None,
-                    non_response_lines: Vec::new(),
-                }),
-                artifact_digest_at_execution: plan
-                    .binding
-                    .as_ref()
-                    .and_then(|binding| binding.input_digests().first().cloned()),
-                output_truncated: false,
-            }
-        }
+    #[cfg(unix)]
+    fn fixture_session(root: &Path) -> VerificationSession {
+        let tools = root.join("fixture-tools");
+        let smt_tool = write_tool(
+            &tools,
+            "smt-tool.sh",
+            "cat \"$1\" >/dev/null\nprintf 'unsat\\n'\nexit 0\n",
+        );
+        let lean_tool = write_tool(
+            &tools,
+            "lean-tool.sh",
+            "cat \"$1\" >/dev/null\nprintf '%s\\n' '{\"severity\":\"warning\",\"message\":\"unsolved goals in theorem associativity\"}'\nexit 0\n",
+        );
+        sample_session(root)
+            .with_smt_config(SmtConfig::new(smt_tool.to_str().expect("utf8")))
+            .with_lean_config(LeanConfig::new(lean_tool.to_str().expect("utf8")))
     }
 
     #[test]
@@ -573,16 +606,13 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn verify_report_builds_artifacts_runs_plans_and_returns_report() {
-        let temp = std::env::temp_dir().join("karpal_verify_session_report_test");
-        if temp.exists() {
-            let _ = fs::remove_dir_all(&temp);
-        }
-
-        let session = sample_session(&temp);
+        let temp = temp_dir("report");
+        let session = fixture_session(&temp);
         let report = session
-            .verify_report(&SuccessRunner)
+            .verify_report(&LocalProcessRunner::new())
             .expect("session verification should succeed");
         assert!(report.is_success());
         assert!(temp.join("smt").exists());
@@ -594,20 +624,15 @@ mod tests {
                 .map(|module| module.theorem_failures.clone()),
             Some(vec!["«KarpalVerify».«associativity»".into()])
         );
-
-        let _ = fs::remove_dir_all(&temp);
     }
 
+    #[cfg(unix)]
     #[test]
     fn verify_with_ci_outputs_writes_reports_beside_artifacts() {
-        let temp = std::env::temp_dir().join("karpal_verify_session_ci_output_test");
-        if temp.exists() {
-            let _ = fs::remove_dir_all(&temp);
-        }
-
-        let output = sample_session(&temp)
+        let temp = temp_dir("ci-output");
+        let output = fixture_session(&temp)
             .with_report_stem("summary")
-            .verify_with_ci_outputs(&SuccessRunner)
+            .verify_with_ci_outputs(&LocalProcessRunner::new())
             .expect("ci outputs should be written");
 
         assert!(output.report.is_success());
@@ -692,18 +717,12 @@ mod tests {
         assert!(manifest.contains("\"json_path\""));
         assert!(manifest.contains("\"markdown_path\""));
         assert!(manifest.contains("\"lean_diagnostics_json_path\""));
-
-        let _ = fs::remove_dir_all(&temp);
     }
 
     #[cfg(feature = "amari")]
     #[test]
     fn verify_with_ci_outputs_writes_three_tier_sidecars_when_statistical_evidence_exists() {
-        let temp = std::env::temp_dir().join("karpal_verify_session_three_tier_test");
-        if temp.exists() {
-            let _ = fs::remove_dir_all(&temp);
-        }
-
+        let temp = temp_dir("three-tier");
         let bundle = sample_session(&temp).bundle().clone();
         let statistical = verify_rare_event(
             &bundle.obligations()[0],
@@ -749,7 +768,94 @@ mod tests {
         assert!(main_json.contains("\"three_tier_markdown_path\""));
         assert!(main_markdown.contains("Three-tier JSON"));
         assert!(main_markdown.contains("Three-tier Markdown"));
+    }
 
-        let _ = fs::remove_dir_all(&temp);
+    #[cfg(unix)]
+    #[test]
+    fn defined_kani_ci_json_and_manifest_files_keep_success() {
+        let temp = temp_dir("defined-kani-ci");
+        let tools = temp.join("fixture-tools");
+        let smt_tool = write_tool(
+            &tools,
+            "smt-tool.sh",
+            "cat \"$1\" >/dev/null\nprintf 'unsat\\n'\nexit 0\n",
+        );
+        let lean_tool = write_tool(&tools, "lean-tool.sh", "cat \"$1\" >/dev/null\nexit 0\n");
+        let kani_tool = write_tool(
+            &tools,
+            "kani-tool.sh",
+            "cat \"$3\" >/dev/null\nprintf 'VERIFICATION:- SUCCESSFUL\\n'\nexit 0\n",
+        );
+        let defined = ObligationBundle::new("defined_kani", Origin::new("karpal-core", "Defined"))
+            .with(
+                Obligation::for_property::<karpal_proof::IsAssociative>(
+                    "defined_row",
+                    Origin::new("karpal-core", "Defined"),
+                    VerificationTier::External,
+                    Term::eq(Term::app("k", []), Term::int(1)),
+                )
+                .with_symbol(SymbolDeclaration::constant_defined(
+                    "k",
+                    Sort::Int,
+                    Term::int(1),
+                )),
+            );
+        let mut artifacts = write_bundle_artifacts(
+            &defined,
+            &ArtifactLayout::new(temp.join("artifacts")),
+            "KarpalVerify",
+            &SmtConfig::new(smt_tool.to_str().expect("utf8")),
+            &LeanConfig::new(lean_tool.to_str().expect("utf8")),
+        )
+        .expect("defined artifacts should be written");
+        for plan in &mut artifacts.plans {
+            if plan.kind == crate::CommandKind::Kani {
+                plan.executable = kani_tool.to_str().expect("utf8").into();
+            }
+        }
+        let report = execute_report(&defined, &artifacts, &LocalProcessRunner::new());
+        assert!(
+            report.is_success(),
+            "defined Kani fixture should succeed: {:?}",
+            report.failed_backend_details()
+        );
+        #[cfg(feature = "amari")]
+        let files = write_report_files(
+            temp.join("ci"),
+            "summary",
+            &defined,
+            &report,
+            artifacts.lean_manifest.as_ref(),
+            &[],
+        )
+        .expect("CI files should be written");
+        #[cfg(not(feature = "amari"))]
+        let files = write_report_files(
+            temp.join("ci"),
+            "summary",
+            &defined,
+            &report,
+            artifacts.lean_manifest.as_ref(),
+        )
+        .expect("CI files should be written");
+
+        let json_text = fs::read_to_string(&files.json_path).expect("CI JSON file readable");
+        let json: serde_json::Value =
+            serde_json::from_str(&json_text).expect("CI JSON file parses");
+        assert_eq!(
+            json["obligations"][0]["kani"]["status"], "success",
+            "defined Kani success must be rendered in the CI JSON file: {json_text}"
+        );
+        assert_eq!(json["obligations"][0]["kani"]["trusted"], true);
+        let manifest_path = files
+            .lean_manifest_path
+            .as_deref()
+            .expect("manifest file path should be present");
+        let manifest_text = fs::read_to_string(manifest_path).expect("manifest file readable");
+        let manifest: serde_json::Value =
+            serde_json::from_str(&manifest_text).expect("manifest file parses");
+        assert_eq!(manifest["module_name"], "KarpalVerify");
+        assert!(manifest["report_files"]["json_path"].is_string());
+        assert!(files.json_path.ends_with("summary.json"));
     }
 }

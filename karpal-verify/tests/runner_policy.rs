@@ -6,16 +6,19 @@
 #[path = "common/sh.rs"]
 mod sh;
 
-use std::{path::Path, sync::Mutex};
+use std::path::Path;
+#[cfg(unix)]
+use std::sync::Mutex;
 
 use karpal_verify::{
-    ArtifactKind, ArtifactLayout, CommandKind, DryRunner, ExecutionResult, ExecutionStatus,
-    LeanConfig, LocalProcessRunner, Obligation, ObligationBundle, ObligationReport, Origin,
-    SmtConfig, SmtOutput, SmtVerdict, Sort, SymbolDeclaration, Term, VerificationReport,
-    VerificationTier, VerifierRunner, dry_run_bundle_artifacts, parse_lean_output,
-    write_bundle_artifacts,
+    ArtifactKind, ArtifactLayout, CommandKind, DryRunner, ExecutionResult, ExecutionResultFields,
+    ExecutionStatus, LeanConfig, LocalProcessRunner, Obligation, ObligationBundle,
+    ObligationReport, Origin, SmtConfig, SmtOutput, SmtVerdict, Sort, SymbolDeclaration, Term,
+    TrustError, VerificationReport, VerificationTier, VerifierRunner, dry_run_bundle_artifacts,
+    parse_lean_output, write_bundle_artifacts,
 };
 
+#[cfg(unix)]
 static SPAWN_LOCK: Mutex<()> = Mutex::new(());
 
 fn test_obligation() -> Obligation {
@@ -32,6 +35,7 @@ fn test_obligation() -> Obligation {
     ))
 }
 
+#[cfg(unix)]
 fn run_script(kind: CommandKind, script: &str) -> ExecutionResult {
     let _guard = SPAWN_LOCK
         .lock()
@@ -77,19 +81,20 @@ fn run_script(kind: CommandKind, script: &str) -> ExecutionResult {
     result
 }
 
+#[cfg(unix)]
 #[test]
 fn unsat_on_a_failing_process_is_failure_without_certificate() {
     let result = run_script(CommandKind::Smt, "printf 'unsat\\n'\nexit 1\n");
     assert_eq!(result.status, ExecutionStatus::Failure);
     assert_eq!(result.exit_code, Some(1));
-    assert!(
-        result
-            .certificate_for(0, &test_obligation())
-            .expect("statement is bound")
-            .is_none()
+    assert_eq!(
+        result.certificate_for(0, &test_obligation()),
+        Err(TrustError::NotChecking),
+        "a local failing process has no checking authority"
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn contradictory_statuses_are_untrusted() {
     let result = run_script(CommandKind::Smt, "printf 'sat\\nunsat\\n'\nexit 0\n");
@@ -108,6 +113,7 @@ fn contradictory_statuses_are_untrusted() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn error_response_is_untrusted() {
     let result = run_script(
@@ -129,6 +135,7 @@ fn error_response_is_untrusted() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn get_model_error_after_unsat_is_untrusted() {
     let result = run_script(
@@ -138,6 +145,7 @@ fn get_model_error_after_unsat_is_untrusted() {
     assert_eq!(result.status, ExecutionStatus::Failure);
 }
 
+#[cfg(unix)]
 #[test]
 fn missing_status_is_untrusted() {
     let result = run_script(CommandKind::Smt, "printf 'hello\\n'\nexit 0\n");
@@ -161,6 +169,7 @@ fn missing_status_is_untrusted() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn single_unsat_on_success_is_trusted() {
     let result = run_script(CommandKind::Smt, "printf 'unsat\\n'\nexit 0\n");
@@ -174,6 +183,7 @@ fn single_unsat_on_success_is_trusted() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn sat_and_unknown_are_not_successes_for_an_unsat_policy() {
     let sat = run_script(CommandKind::Smt, "printf 'sat\\n'\nexit 0\n");
@@ -194,6 +204,7 @@ fn sat_and_unknown_are_not_successes_for_an_unsat_policy() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn lean_sorry_warning_is_failure_without_certificate() {
     let result = run_script(
@@ -209,14 +220,14 @@ fn lean_sorry_warning_is_failure_without_certificate() {
             .sorry_count,
         1
     );
-    assert!(
-        result
-            .certificate_for(0, &test_obligation())
-            .expect("statement is bound")
-            .is_none()
+    assert_eq!(
+        result.certificate_for(0, &test_obligation()),
+        Err(TrustError::NotChecking),
+        "a local failing Lean process has no checking authority"
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn lean_error_is_failure() {
     let result = run_script(
@@ -226,6 +237,7 @@ fn lean_error_is_failure() {
     assert_eq!(result.status, ExecutionStatus::Failure);
 }
 
+#[cfg(unix)]
 #[test]
 fn lean_clean_output_is_trusted_success() {
     let result = run_script(CommandKind::Lean, "exit 0\n");
@@ -277,7 +289,7 @@ fn dry_run_is_never_trusted() {
 /// nor the aggregate, nor the evidence tier that `amari` derives from it may
 /// count it; a certificate already refuses the same result.
 fn hand_built_result(status: ExecutionStatus, exit_code: Option<i32>) -> ExecutionResult {
-    ExecutionResult {
+    ExecutionResult::from_fields(ExecutionResultFields {
         plan: sh::plan_on(CommandKind::Smt, Path::new("/nonexistent/solver")),
         status,
         stdout: "unsat\n".into(),
@@ -295,7 +307,7 @@ fn hand_built_result(status: ExecutionStatus, exit_code: Option<i32>) -> Executi
         lean_output: None,
         artifact_digest_at_execution: None,
         output_truncated: false,
-    }
+    })
 }
 
 fn report_of(result: Option<ExecutionResult>) -> VerificationReport {
@@ -348,6 +360,7 @@ fn a_failed_process_with_a_success_status_never_counts_as_success() {
 /// `sorry` is an admitted proof. The transcript count is the authority: a Lean
 /// result whose status says success is still untrusted while any `sorry` was
 /// printed, and trusted once none was.
+#[cfg(unix)]
 #[test]
 fn lean_sorry_count_gates_trust_even_with_a_success_status() {
     let obligation = test_obligation();
@@ -382,21 +395,18 @@ fn lean_sorry_count_gates_trust_even_with_a_success_status() {
     result.smt_output = None;
     result.lean_output = Some(parse_lean_output(&result.stdout, ""));
     assert!(!result.is_trusted_success());
-    assert!(
-        result
-            .certificate_for(0, &obligation)
-            .expect("statement is bound")
-            .is_none()
+    assert_eq!(
+        result.certificate_for(0, &obligation),
+        Err(TrustError::Unobserved),
+        "a safe transcript fixture is unobserved and never certifies"
     );
 
     result.stdout = "sample.lean:4:2: warning: declaration uses lemma\n".into();
     result.lean_output = Some(parse_lean_output(&result.stdout, ""));
     assert!(result.is_trusted_success());
-    assert!(
-        result
-            .certificate_for(0, &obligation)
-            .expect("statement is bound")
-            .is_some()
+    assert_eq!(
+        result.certificate_for(0, &obligation),
+        Err(TrustError::Unobserved)
     );
 
     result.stdout = "sample.lean:4:2: warning: declaration uses sorry: law\n".into();
@@ -404,5 +414,26 @@ fn lean_sorry_count_gates_trust_even_with_a_success_status() {
     assert!(
         !result.is_trusted_success(),
         "a missing stored parse cannot hide a sorry transcript"
+    );
+
+    // Independent real checking input certifies; a post-observation edit is
+    // ExecutionChanged and can never be certified.
+    let checked = run_script(
+        CommandKind::Lean,
+        "printf '%s\n' 'sample.lean:4:2: warning: declaration uses lemma'\nexit 0\n",
+    );
+    assert!(
+        checked
+            .certificate_for(0, &obligation)
+            .expect("statement is bound")
+            .is_some()
+    );
+    let mut edited = checked;
+    edited.stdout = "sample.lean:4:2: warning: declaration uses sorry: law\n".into();
+    edited.lean_output = Some(parse_lean_output(&edited.stdout, ""));
+    assert!(!edited.is_trusted_success());
+    assert_eq!(
+        edited.certificate_for(0, &obligation),
+        Err(TrustError::ExecutionChanged)
     );
 }

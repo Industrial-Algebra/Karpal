@@ -19,7 +19,7 @@ use std::{
     process::{Command, Stdio},
     sync::{
         Arc, Condvar, Mutex,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
@@ -148,9 +148,9 @@ impl VerificationPolicy {
     }
 }
 
-/// Result captured from a verifier invocation.
+/// The ten public inspection fields of an [`ExecutionResult`].
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ExecutionResult {
+pub struct ExecutionResultFields {
     pub plan: InvocationPlan,
     pub status: ExecutionStatus,
     pub stdout: String,
@@ -163,7 +163,350 @@ pub struct ExecutionResult {
     pub output_truncated: bool,
 }
 
+/// Whether an observed execution is an actual checking invocation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExecutionAuthority {
+    /// The result was observed but does not satisfy the checking-invocation
+    /// invariant; it can be inspected but never certifies or promotes.
+    ObservedOnly,
+    /// An actual bound checking invocation whose original plan, validated
+    /// role grammar, staged retained bytes, complete capture and genuine
+    /// checking outcome were established by the runner.
+    CheckingInvocation,
+}
+
+/// Private administrative refusal metadata; visible only through
+/// [`ExecutionResult::rejection_reason`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ExecutionRejection {
+    ForeignPlan,
+    WrongSubject(String),
+}
+
+impl ExecutionRejection {
+    fn reason(&self) -> &str {
+        match self {
+            Self::ForeignPlan => "foreign plan",
+            Self::WrongSubject(reason) => reason.as_str(),
+        }
+    }
+}
+
+/// Complete structural snapshot of all ten public inspection fields.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ObservedExecution {
+    fields: ExecutionResultFields,
+}
+
+impl ObservedExecution {
+    fn from_fields(fields: &ExecutionResultFields) -> Self {
+        Self {
+            fields: fields.clone(),
+        }
+    }
+
+    fn matches(&self, result: &ExecutionResult) -> bool {
+        let fields = &self.fields;
+        fields.plan == result.plan
+            && fields.status == result.status
+            && fields.stdout == result.stdout
+            && fields.stderr == result.stderr
+            && fields.exit_code == result.exit_code
+            && fields.backend_version == result.backend_version
+            && fields.smt_output == result.smt_output
+            && fields.lean_output == result.lean_output
+            && fields.artifact_digest_at_execution == result.artifact_digest_at_execution
+            && fields.output_truncated == result.output_truncated
+    }
+}
+
+/// Result captured from a verifier invocation.
+///
+/// The ten inspection fields stay public, but the structural observation
+/// receipt, checking authority and private rejection are private and cannot be
+/// constructed or accessed directly from outside the crate.
+///
+/// A direct struct literal is rejected:
+///
+/// ```compile_fail
+/// use karpal_verify::{CommandKind, ExecutionResult, ExecutionStatus, InvocationPlan};
+/// let plan = InvocationPlan {
+///     kind: CommandKind::Smt,
+///     executable: "tool".into(),
+///     args: Vec::new(),
+///     working_directory: None,
+///     input_files: Vec::new(),
+///     obligation_id: None,
+///     binding: None,
+/// };
+/// let _ = ExecutionResult {
+///     plan,
+///     status: ExecutionStatus::Unsat,
+///     stdout: String::new(),
+///     stderr: String::new(),
+///     exit_code: Some(0),
+///     backend_version: None,
+///     smt_output: None,
+///     lean_output: None,
+///     artifact_digest_at_execution: None,
+///     output_truncated: false,
+/// };
+/// ```
+///
+/// A struct-update expression is rejected too because the private fields
+/// cannot be supplied:
+///
+/// ```compile_fail
+/// use karpal_verify::{
+///     CommandKind, ExecutionResult, ExecutionResultFields, ExecutionStatus,
+///     InvocationPlan,
+/// };
+/// let plan = InvocationPlan {
+///     kind: CommandKind::Smt,
+///     executable: "tool".into(),
+///     args: Vec::new(),
+///     working_directory: None,
+///     input_files: Vec::new(),
+///     obligation_id: None,
+///     binding: None,
+/// };
+/// let other = ExecutionResult::from_fields(ExecutionResultFields {
+///     plan,
+///     status: ExecutionStatus::Unsat,
+///     stdout: String::new(),
+///     stderr: String::new(),
+///     exit_code: Some(0),
+///     backend_version: None,
+///     smt_output: None,
+///     lean_output: None,
+///     artifact_digest_at_execution: None,
+///     output_truncated: false,
+/// });
+/// let _ = ExecutionResult {
+///     status: ExecutionStatus::Failure,
+///     ..other
+/// };
+/// ```
+///
+/// Private receipt and rejection fields cannot be read:
+///
+/// ```compile_fail
+/// use karpal_verify::{CommandKind, ExecutionResult, ExecutionResultFields, ExecutionStatus, InvocationPlan};
+/// let plan = InvocationPlan {
+///     kind: CommandKind::Smt,
+///     executable: "tool".into(),
+///     args: Vec::new(),
+///     working_directory: None,
+///     input_files: Vec::new(),
+///     obligation_id: None,
+///     binding: None,
+/// };
+/// let result = ExecutionResult::from_fields(ExecutionResultFields {
+///     plan,
+///     status: ExecutionStatus::Unsat,
+///     stdout: String::new(),
+///     stderr: String::new(),
+///     exit_code: Some(0),
+///     backend_version: None,
+///     smt_output: None,
+///     lean_output: None,
+///     artifact_digest_at_execution: None,
+///     output_truncated: false,
+/// });
+/// let _ = result.observation;
+/// ```
+///
+/// ```compile_fail
+/// use karpal_verify::{CommandKind, ExecutionResult, ExecutionResultFields, ExecutionStatus, InvocationPlan};
+/// let plan = InvocationPlan {
+///     kind: CommandKind::Smt,
+///     executable: "tool".into(),
+///     args: Vec::new(),
+///     working_directory: None,
+///     input_files: Vec::new(),
+///     obligation_id: None,
+///     binding: None,
+/// };
+/// let result = ExecutionResult::from_fields(ExecutionResultFields {
+///     plan,
+///     status: ExecutionStatus::Unsat,
+///     stdout: String::new(),
+///     stderr: String::new(),
+///     exit_code: Some(0),
+///     backend_version: None,
+///     smt_output: None,
+///     lean_output: None,
+///     artifact_digest_at_execution: None,
+///     output_truncated: false,
+/// });
+/// let _ = result.rejection;
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExecutionResult {
+    pub plan: InvocationPlan,
+    pub status: ExecutionStatus,
+    pub stdout: String,
+    pub stderr: String,
+    pub exit_code: Option<i32>,
+    pub backend_version: Option<String>,
+    pub smt_output: Option<SmtOutput>,
+    pub lean_output: Option<LeanOutput>,
+    pub artifact_digest_at_execution: Option<String>,
+    pub output_truncated: bool,
+    observation: Option<ObservedExecution>,
+    authority: ExecutionAuthority,
+    rejection: Option<ExecutionRejection>,
+}
+
 impl ExecutionResult {
+    /// Safe constructor for parser checks, dry/negative/serialization fixtures
+    /// and caller data. The result is unobserved and `ObservedOnly`, so it can
+    /// never certify or promote.
+    pub fn from_fields(fields: ExecutionResultFields) -> Self {
+        Self {
+            plan: fields.plan,
+            status: fields.status,
+            stdout: fields.stdout,
+            stderr: fields.stderr,
+            exit_code: fields.exit_code,
+            backend_version: fields.backend_version,
+            smt_output: fields.smt_output,
+            lean_output: fields.lean_output,
+            artifact_digest_at_execution: fields.artifact_digest_at_execution,
+            output_truncated: fields.output_truncated,
+            observation: None,
+            authority: ExecutionAuthority::ObservedOnly,
+            rejection: None,
+        }
+    }
+
+    /// Construct an observed result with a complete structural receipt.
+    ///
+    /// # Safety
+    ///
+    /// All ten fields must faithfully represent the runner's actual
+    /// observation and decision, including synthetic errors and capture
+    /// transformations. `CheckingInvocation` additionally requires U26's
+    /// exact internal invariant: the original bound plan is retained, the
+    /// exact role grammar was validated, the retained bytes were staged, no
+    /// truncation or expiry occurred, and the outcome is a genuine checking
+    /// outcome. It is not a claim about arbitrary executables or future paths.
+    ///
+    /// Calling this without `unsafe` is rejected:
+    ///
+    /// ```compile_fail
+    /// use karpal_verify::{
+    ///     CommandKind, ExecutionAuthority, ExecutionResult,
+    ///     ExecutionResultFields, ExecutionStatus, InvocationPlan,
+    /// };
+    /// let plan = InvocationPlan {
+    ///     kind: CommandKind::Smt,
+    ///     executable: "tool".into(),
+    ///     args: Vec::new(),
+    ///     working_directory: None,
+    ///     input_files: Vec::new(),
+    ///     obligation_id: None,
+    ///     binding: None,
+    /// };
+    /// let fields = ExecutionResultFields {
+    ///     plan,
+    ///     status: ExecutionStatus::Unsat,
+    ///     stdout: String::new(),
+    ///     stderr: String::new(),
+    ///     exit_code: Some(0),
+    ///     backend_version: None,
+    ///     smt_output: None,
+    ///     lean_output: None,
+    ///     artifact_digest_at_execution: None,
+    ///     output_truncated: false,
+    /// };
+    /// let _ = ExecutionResult::from_observed_fields(fields, ExecutionAuthority::ObservedOnly);
+    /// ```
+    pub unsafe fn from_observed_fields(
+        fields: ExecutionResultFields,
+        authority: ExecutionAuthority,
+    ) -> Self {
+        let observation = Some(ObservedExecution::from_fields(&fields));
+        Self {
+            plan: fields.plan,
+            status: fields.status,
+            stdout: fields.stdout,
+            stderr: fields.stderr,
+            exit_code: fields.exit_code,
+            backend_version: fields.backend_version,
+            smt_output: fields.smt_output,
+            lean_output: fields.lean_output,
+            artifact_digest_at_execution: fields.artifact_digest_at_execution,
+            output_truncated: fields.output_truncated,
+            observation,
+            authority,
+            rejection: None,
+        }
+    }
+
+    fn current_fields(&self) -> ExecutionResultFields {
+        ExecutionResultFields {
+            plan: self.plan.clone(),
+            status: self.status,
+            stdout: self.stdout.clone(),
+            stderr: self.stderr.clone(),
+            exit_code: self.exit_code,
+            backend_version: self.backend_version.clone(),
+            smt_output: self.smt_output.clone(),
+            lean_output: self.lean_output.clone(),
+            artifact_digest_at_execution: self.artifact_digest_at_execution.clone(),
+            output_truncated: self.output_truncated,
+        }
+    }
+
+    /// Read-only snapshot of all ten public inspection fields.
+    pub fn fields(&self) -> ExecutionResultFields {
+        self.current_fields()
+    }
+
+    /// Whether a complete structural observation receipt is present.
+    pub fn is_observed(&self) -> bool {
+        self.observation.is_some()
+    }
+
+    /// Whether an observation receipt is present and equals the current
+    /// public fields. Unobserved results return `false`.
+    pub fn observation_matches(&self) -> bool {
+        self.observation
+            .as_ref()
+            .is_some_and(|observation| observation.matches(self))
+    }
+
+    /// The authority carried by this result.
+    pub fn authority(&self) -> ExecutionAuthority {
+        self.authority
+    }
+
+    /// The private administrative refusal reason, if one was attached.
+    pub fn rejection_reason(&self) -> Option<&str> {
+        self.rejection.as_ref().map(ExecutionRejection::reason)
+    }
+
+    pub(crate) fn with_rejection(mut self, rejection: ExecutionRejection) -> Self {
+        if self.rejection.is_none() {
+            self.rejection = Some(rejection);
+        }
+        self
+    }
+
+    fn original_plan(&self) -> &InvocationPlan {
+        self.observation
+            .as_ref()
+            .map_or(&self.plan, |observation| &observation.fields.plan)
+    }
+
+    pub(crate) fn for_requested_plan(self, plan: &InvocationPlan) -> Self {
+        if self.original_plan() != plan {
+            return self.with_rejection(ExecutionRejection::ForeignPlan);
+        }
+        self
+    }
+
     pub fn verification_policy(&self) -> VerificationPolicy {
         VerificationPolicy::for_kind(self.plan.kind)
     }
@@ -173,6 +516,9 @@ impl ExecutionResult {
     }
 
     pub fn is_trusted_success(&self) -> bool {
+        if self.is_observed() && !self.observation_matches() {
+            return false;
+        }
         if self.output_truncated {
             return false;
         }
@@ -243,9 +589,23 @@ impl ExecutionResult {
         position: usize,
         obligation: &Obligation,
     ) -> Result<Option<Certificate>, TrustError> {
+        if let Some(rejection) = &self.rejection {
+            return Err(TrustError::Rejected {
+                reason: rejection.reason().to_string(),
+            });
+        }
+        if !self.is_observed() {
+            return Err(TrustError::Unobserved);
+        }
+        if !self.observation_matches() {
+            return Err(TrustError::ExecutionChanged);
+        }
         let Some(binding) = &self.plan.binding else {
             return Err(TrustError::Unbound);
         };
+        if self.authority != ExecutionAuthority::CheckingInvocation {
+            return Err(TrustError::NotChecking);
+        }
         if binding.backend() != self.plan.kind {
             return Err(TrustError::Mismatch {
                 expected: format!("{:?}", binding.backend()),
@@ -313,21 +673,6 @@ impl ExecutionResult {
         }
         Ok(Some(cert))
     }
-
-    pub(crate) fn foreign_plan_result(plan: &InvocationPlan) -> Self {
-        Self {
-            plan: plan.clone(),
-            status: ExecutionStatus::Failure,
-            stdout: String::new(),
-            stderr: "runner returned a result for a different plan".into(),
-            exit_code: None,
-            backend_version: None,
-            smt_output: None,
-            lean_output: None,
-            artifact_digest_at_execution: None,
-            output_truncated: false,
-        }
-    }
 }
 
 /// Runner abstraction for dry-run and local-process verification.
@@ -337,14 +682,7 @@ pub trait VerifierRunner {
     fn run_all(&self, plans: &[InvocationPlan]) -> Vec<ExecutionResult> {
         plans
             .iter()
-            .map(|plan| {
-                let result = self.run(plan);
-                if result.belongs_to(plan) {
-                    result
-                } else {
-                    ExecutionResult::foreign_plan_result(plan)
-                }
-            })
+            .map(|plan| self.run(plan).for_requested_plan(plan))
             .collect()
     }
 }
@@ -354,7 +692,7 @@ pub struct DryRunner;
 
 impl VerifierRunner for DryRunner {
     fn run(&self, plan: &InvocationPlan) -> ExecutionResult {
-        ExecutionResult {
+        ExecutionResult::from_fields(ExecutionResultFields {
             plan: plan.clone(),
             status: ExecutionStatus::DryRun,
             stdout: plan.render_shell(),
@@ -365,7 +703,7 @@ impl VerifierRunner for DryRunner {
             lean_output: None,
             artifact_digest_at_execution: None,
             output_truncated: false,
-        }
+        })
     }
 }
 
@@ -449,6 +787,8 @@ struct RunHooks {
     fail_stage_write: bool,
     temp_directory: Option<PathBuf>,
     forced_stem: Option<String>,
+    stdout_capture_override: Option<Box<dyn Read + Send>>,
+    stderr_capture_override: Option<Box<dyn Read + Send>>,
 }
 
 #[cfg(feature = "std")]
@@ -1076,7 +1416,8 @@ fn argument_names_input(arg: &str, input: &str, working_directory: Option<&str>)
 #[cfg(feature = "std")]
 struct StreamCapture {
     bytes: Arc<Mutex<Vec<u8>>>,
-    discarded: Arc<AtomicUsize>,
+    discarded: Arc<AtomicBool>,
+    read_error: Arc<Mutex<Option<String>>>,
     finished: Arc<(Mutex<bool>, Condvar)>,
 }
 
@@ -1085,11 +1426,13 @@ impl StreamCapture {
     fn spawn(mut reader: impl Read + Send + 'static) -> Self {
         let capture = Self {
             bytes: Arc::new(Mutex::new(Vec::new())),
-            discarded: Arc::new(AtomicUsize::new(0)),
+            discarded: Arc::new(AtomicBool::new(false)),
+            read_error: Arc::new(Mutex::new(None)),
             finished: Arc::new((Mutex::new(false), Condvar::new())),
         };
         let bytes = Arc::clone(&capture.bytes);
         let discarded = Arc::clone(&capture.discarded);
+        let read_error = Arc::clone(&capture.read_error);
         let finished = Arc::clone(&capture.finished);
         std::thread::spawn(move || {
             let mut chunk = [0u8; 64 * 1024];
@@ -1105,11 +1448,15 @@ impl StreamCapture {
                             if room > 0 {
                                 stored.extend_from_slice(&chunk[..room]);
                             }
-                            discarded.fetch_add(read - room, Ordering::Relaxed);
+                            discarded.store(true, Ordering::Relaxed);
                         }
                     }
                     Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-                    Err(_) => break,
+                    Err(error) => {
+                        *read_error.lock().unwrap_or_else(|e| e.into_inner()) =
+                            Some(error.to_string());
+                        break;
+                    }
                 }
             }
             let (lock, cvar) = &*finished;
@@ -1146,7 +1493,18 @@ impl StreamCapture {
     }
 
     fn truncated(&self) -> bool {
-        self.discarded.load(Ordering::Relaxed) > 0
+        self.discarded.load(Ordering::Relaxed)
+    }
+
+    fn read_error(&self) -> Option<String> {
+        self.read_error
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    fn incomplete(&self) -> bool {
+        self.truncated() || self.read_error().is_some()
     }
 }
 
@@ -1156,7 +1514,7 @@ fn format_deadline(duration: Duration) -> String {
     let nanos = duration.subsec_nanos();
     if nanos == 0 {
         format!("{seconds}s")
-    } else if seconds == 0 && nanos % 1_000_000 == 0 {
+    } else if seconds == 0 && nanos.is_multiple_of(1_000_000) {
         format!("{}ms", duration.as_millis())
     } else {
         format!("{duration:?}")
@@ -1166,6 +1524,17 @@ fn format_deadline(duration: Duration) -> String {
 #[cfg(feature = "std")]
 fn deadline_text(per_process: Duration) -> String {
     format!("deadline exceeded after {}", format_deadline(per_process))
+}
+
+#[cfg(feature = "std")]
+fn seal_observed(fields: ExecutionResultFields, authority: ExecutionAuthority) -> ExecutionResult {
+    // SAFETY: every caller is inside `LocalProcessRunner` and populates every
+    // field from the run's actual observation and decision. `CheckingInvocation`
+    // is passed only after the original bound plan was retained, the role
+    // grammar and staged argument production were validated, the retained bytes
+    // were staged, capture was complete and non-expired, and the outcome was a
+    // genuine checking (non-DryRun, non-Failure) outcome.
+    unsafe { ExecutionResult::from_observed_fields(fields, authority) }
 }
 
 #[cfg(feature = "std")]
@@ -1198,18 +1567,21 @@ fn deadline_failure(
         stderr.push('\n');
     }
     stderr.push_str(&deadline_text(per_process));
-    ExecutionResult {
-        plan: plan.clone(),
-        status: ExecutionStatus::Failure,
-        stdout,
-        stderr,
-        exit_code,
-        backend_version,
-        smt_output: None,
-        lean_output: None,
-        artifact_digest_at_execution,
-        output_truncated,
-    }
+    seal_observed(
+        ExecutionResultFields {
+            plan: plan.clone(),
+            status: ExecutionStatus::Failure,
+            stdout,
+            stderr,
+            exit_code,
+            backend_version,
+            smt_output: None,
+            lean_output: None,
+            artifact_digest_at_execution,
+            output_truncated,
+        },
+        ExecutionAuthority::ObservedOnly,
+    )
 }
 
 /// Local process runner. A deadline bounds the whole execution: the version
@@ -1244,17 +1616,23 @@ impl LocalProcessRunner {
         let backend_version: Option<String>;
         let mut _check_root_guard: Option<OwnedDirGuard> = None;
         let mut file_guards: Vec<OwnedFileGuard> = Vec::new();
-        let fail = |stderr: String, digest: Option<String>| ExecutionResult {
-            plan: plan.clone(),
-            status: ExecutionStatus::Failure,
-            stdout: String::new(),
-            stderr,
-            exit_code: None,
-            backend_version: None,
-            smt_output: None,
-            lean_output: None,
-            artifact_digest_at_execution: digest,
-            output_truncated: false,
+        let mut bound_invariant_ready = false;
+        let fail = |stderr: String, digest: Option<String>| {
+            seal_observed(
+                ExecutionResultFields {
+                    plan: plan.clone(),
+                    status: ExecutionStatus::Failure,
+                    stdout: String::new(),
+                    stderr,
+                    exit_code: None,
+                    backend_version: None,
+                    smt_output: None,
+                    lean_output: None,
+                    artifact_digest_at_execution: digest,
+                    output_truncated: false,
+                },
+                ExecutionAuthority::ObservedOnly,
+            )
         };
         let Some(deadline_at) = started.checked_add(self.per_process) else {
             return fail("deadline out of range".into(), None);
@@ -1485,6 +1863,7 @@ impl LocalProcessRunner {
                     _check_root_guard = Some(root_guard);
                 }
             }
+            bound_invariant_ready = true;
             if Instant::now() >= deadline_at {
                 return deadline_failure(
                     plan,
@@ -1595,33 +1974,42 @@ impl LocalProcessRunner {
         let mut child = match command.spawn() {
             Ok(child) => child,
             Err(err) => {
-                return ExecutionResult {
-                    plan: plan.clone(),
-                    status: ExecutionStatus::Failure,
-                    stdout: String::new(),
-                    stderr: err.to_string(),
-                    exit_code: None,
-                    backend_version,
-                    smt_output: None,
-                    lean_output: None,
-                    artifact_digest_at_execution,
-                    output_truncated: false,
-                };
+                return seal_observed(
+                    ExecutionResultFields {
+                        plan: plan.clone(),
+                        status: ExecutionStatus::Failure,
+                        stdout: String::new(),
+                        stderr: err.to_string(),
+                        exit_code: None,
+                        backend_version,
+                        smt_output: None,
+                        lean_output: None,
+                        artifact_digest_at_execution,
+                        output_truncated: false,
+                    },
+                    ExecutionAuthority::ObservedOnly,
+                );
             }
         };
 
-        let stdout_capture = StreamCapture::spawn(
-            child
-                .stdout
-                .take()
-                .expect("piped stdout handle should be present"),
-        );
-        let stderr_capture = StreamCapture::spawn(
-            child
-                .stderr
-                .take()
-                .expect("piped stderr handle should be present"),
-        );
+        let stdout_capture = match hooks.stdout_capture_override.take() {
+            Some(reader) => StreamCapture::spawn(reader),
+            None => StreamCapture::spawn(
+                child
+                    .stdout
+                    .take()
+                    .expect("piped stdout handle should be present"),
+            ),
+        };
+        let stderr_capture = match hooks.stderr_capture_override.take() {
+            Some(reader) => StreamCapture::spawn(reader),
+            None => StreamCapture::spawn(
+                child
+                    .stderr
+                    .take()
+                    .expect("piped stderr handle should be present"),
+            ),
+        };
 
         let exit_status = loop {
             match child.try_wait() {
@@ -1673,18 +2061,21 @@ impl LocalProcessRunner {
                 Err(err) => {
                     let _ = child.kill();
                     let _ = child.wait();
-                    return ExecutionResult {
-                        plan: plan.clone(),
-                        status: ExecutionStatus::Failure,
-                        stdout: String::new(),
-                        stderr: err.to_string(),
-                        exit_code: None,
-                        backend_version,
-                        smt_output: None,
-                        lean_output: None,
-                        artifact_digest_at_execution,
-                        output_truncated: false,
-                    };
+                    return seal_observed(
+                        ExecutionResultFields {
+                            plan: plan.clone(),
+                            status: ExecutionStatus::Failure,
+                            stdout: String::new(),
+                            stderr: err.to_string(),
+                            exit_code: None,
+                            backend_version,
+                            smt_output: None,
+                            lean_output: None,
+                            artifact_digest_at_execution,
+                            output_truncated: false,
+                        },
+                        ExecutionAuthority::ObservedOnly,
+                    );
                 }
             }
         };
@@ -1712,11 +2103,30 @@ impl LocalProcessRunner {
         let stdout_bytes = stdout_capture.bytes();
         let stderr_bytes = stderr_capture.bytes();
         let output_truncated = stdout_capture.truncated() || stderr_capture.truncated();
+        let stdout_read_error = stdout_capture.read_error();
+        let stderr_read_error = stderr_capture.read_error();
+        let capture_incomplete = stdout_capture.incomplete() || stderr_capture.incomplete();
         let stdout = String::from_utf8_lossy(&stdout_bytes).into_owned();
         let mut stderr = String::from_utf8_lossy(&stderr_bytes).into_owned();
+        if let Some(error) = &stdout_read_error {
+            if !stderr.is_empty() && !stderr.ends_with('\n') {
+                stderr.push('\n');
+            }
+            stderr.push_str(&format!("stdout read error: {error}\n"));
+        }
+        if let Some(error) = &stderr_read_error {
+            if !stderr.is_empty() && !stderr.ends_with('\n') {
+                stderr.push('\n');
+            }
+            stderr.push_str(&format!("stderr read error: {error}\n"));
+        }
         let process_success = exit_status.success();
         let exit_code = exit_status.code();
+        let capture_untrusted = capture_incomplete || output_truncated;
         let mut status = classify_status(plan.kind, process_success, &stdout, &stderr);
+        if capture_untrusted {
+            status = ExecutionStatus::Failure;
+        }
         let mut kani_augmented = false;
         if plan.kind == CommandKind::Kani && !kani_has_completion_record(&stdout, &stderr) {
             if !stderr.is_empty() && !stderr.ends_with('\n') {
@@ -1725,6 +2135,9 @@ impl LocalProcessRunner {
             stderr.push_str("kani: no completion record");
             kani_augmented = true;
             status = classify_status(plan.kind, process_success, &stdout, &stderr);
+            if capture_untrusted {
+                status = ExecutionStatus::Failure;
+            }
         }
         if let Some(hook) = hooks.after_classification.as_mut()
             && let Some(forced) = hook(deadline_at)
@@ -1767,18 +2180,30 @@ impl LocalProcessRunner {
                 },
             );
         }
-        ExecutionResult {
-            plan: plan.clone(),
-            status,
-            stdout,
-            stderr,
-            exit_code,
-            backend_version,
-            smt_output,
-            lean_output,
-            artifact_digest_at_execution,
-            output_truncated,
-        }
+        let authority = if bound_invariant_ready
+            && !output_truncated
+            && !capture_incomplete
+            && !matches!(status, ExecutionStatus::Failure | ExecutionStatus::DryRun)
+        {
+            ExecutionAuthority::CheckingInvocation
+        } else {
+            ExecutionAuthority::ObservedOnly
+        };
+        seal_observed(
+            ExecutionResultFields {
+                plan: plan.clone(),
+                status,
+                stdout,
+                stderr,
+                exit_code,
+                backend_version,
+                smt_output,
+                lean_output,
+                artifact_digest_at_execution,
+                output_truncated,
+            },
+            authority,
+        )
     }
 }
 
@@ -2495,39 +2920,60 @@ mod tests {
         assert!(result.stdout.contains("tool input"));
     }
 
+    #[cfg(unix)]
     #[test]
     fn successful_smt_result_can_yield_certificate() {
+        use std::os::unix::fs::PermissionsExt;
         let obligation = Obligation::associativity(
             "sum_assoc",
             crate::Origin::new("karpal-core", "Semigroup for i32"),
             crate::Sort::Int,
             "combine",
         );
-        let plan = sample_plan(CommandKind::Smt).bound(crate::command::PlanBinding::for_statement(
+        let root = std::env::temp_dir().join(format!(
+            "karpal-verify-runner-unit-cert-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).expect("root");
+        let input = root.join("input.smt2");
+        fs::write(&input, b"(assert false)\n").expect("input");
+        let script = root.join("solver.sh");
+        fs::write(
+            &script,
+            b"#!/bin/sh\ncase \"$1\" in --version|-version) echo 'Z3 4.13.0'; exit 0;; esac\ncat \"$1\" >/dev/null\nprintf 'unsat\\n'\nexit 0\n",
+        )
+        .expect("script");
+        let mut permissions = fs::metadata(&script).expect("meta").permissions();
+        permissions.set_mode(0o755);
+        fs::set_permissions(&script, permissions).expect("chmod");
+        let bytes = fs::read(&input).expect("read input");
+        let digest = sha256_hex(&bytes);
+        let plan = InvocationPlan::smt(
+            &crate::SmtConfig::new(script.to_str().expect("utf8")),
+            &input,
+        )
+        .expect("plan")
+        .with_obligation_id(0)
+        .bound(crate::command::PlanBinding::for_statement(
             CommandKind::Smt,
             0,
             obligation_digest(&obligation),
-            vec!["artifact-digest-under-test".into()],
+            vec![digest],
         ));
-        let result = ExecutionResult {
-            plan,
-            status: ExecutionStatus::Unsat,
-            stdout: "unsat".into(),
-            stderr: String::new(),
-            exit_code: Some(0),
-            backend_version: Some("Z3 4.13.0".into()),
-            smt_output: Some(parse_smt_output("unsat", "")),
-            lean_output: None,
-            artifact_digest_at_execution: Some("artifact-digest-under-test".into()),
-            output_truncated: false,
-        };
+        let result = LocalProcessRunner::new().run(&plan);
         let cert = result
             .certificate_for(0, &obligation)
             .expect("bound statement should not error")
             .expect("successful result should yield certificate");
         assert_eq!(cert.backend, "smtlib2");
-        assert_eq!(cert.artifact_path.as_deref(), Some("input"));
+        assert!(
+            cert.artifact_path
+                .as_deref()
+                .is_some_and(|path| path.ends_with("input.smt2"))
+        );
         assert_eq!(cert.backend_version.as_deref(), Some("Z3 4.13.0"));
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -2660,6 +3106,119 @@ mod tests {
             binding: Some(binding),
         };
         (plan, digest, fixture.to_string_lossy().into_owned())
+    }
+
+    #[cfg(unix)]
+    struct FaultAfterSix {
+        bytes: &'static [u8],
+        pos: usize,
+        error: &'static str,
+    }
+
+    #[cfg(unix)]
+    impl FaultAfterSix {
+        fn new(bytes: &'static [u8], error: &'static str) -> Self {
+            assert_eq!(bytes.len(), 6, "fault reader yields exactly six bytes");
+            Self {
+                bytes,
+                pos: 0,
+                error,
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    impl Read for FaultAfterSix {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            if self.pos < self.bytes.len() {
+                let count = (self.bytes.len() - self.pos).min(buf.len());
+                buf[..count].copy_from_slice(&self.bytes[self.pos..self.pos + count]);
+                self.pos += count;
+                Ok(count)
+            } else {
+                Err(io::Error::other(self.error))
+            }
+        }
+    }
+
+    #[cfg(all(feature = "std", unix))]
+    #[test]
+    fn stream_capture_records_read_error_from_failing_reader() {
+        let capture = StreamCapture::spawn(FaultAfterSix::new(b"unsat\n", "captured read failure"));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        assert!(capture.wait(deadline), "capture thread should finish");
+        assert_eq!(capture.bytes(), b"unsat\n");
+        assert_eq!(
+            capture.read_error().as_deref(),
+            Some("captured read failure"),
+            "read_error() itself must carry the real Err(error) message"
+        );
+        assert!(capture.incomplete());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn failing_read_after_six_bytes_is_failure_observed_only_and_not_checking() {
+        let obligation = Obligation::associativity(
+            "law",
+            crate::Origin::new("crate", "item"),
+            crate::Sort::Int,
+            "combine",
+        );
+        let root = runner_fixture_root("stdout-read-fault");
+        let (plan, _digest, _tool) = bound_smt_fixture(&root, "printf 'unsat\\n'\nexit 0");
+        let mut hooks = RunHooks {
+            stdout_capture_override: Some(Box::new(FaultAfterSix::new(
+                b"unsat\n",
+                "stdout fixture read failure",
+            ))),
+            ..RunHooks::default()
+        };
+        let result = LocalProcessRunner::new().run_with_hooks(&plan, &mut hooks);
+        assert_eq!(result.status, ExecutionStatus::Failure);
+        assert_eq!(result.authority(), ExecutionAuthority::ObservedOnly);
+        assert!(result.stdout.contains("unsat"));
+        assert!(
+            result
+                .stderr
+                .contains("stdout read error: stdout fixture read failure"),
+            "unexpected stderr: {}",
+            result.stderr
+        );
+        assert!(!result.is_trusted_success());
+        assert_eq!(
+            result.certificate_for(0, &obligation),
+            Err(crate::TrustError::NotChecking)
+        );
+        let _ = fs::remove_dir_all(&root);
+
+        let stderr_root = runner_fixture_root("stderr-read-fault");
+        let (stderr_plan, _digest, _tool) =
+            bound_smt_fixture(&stderr_root, "printf 'unsat\\n'\nexit 0");
+        let mut stderr_hooks = RunHooks {
+            stderr_capture_override: Some(Box::new(FaultAfterSix::new(
+                b"oops!!",
+                "stderr fixture read failure",
+            ))),
+            ..RunHooks::default()
+        };
+        let stderr_result =
+            LocalProcessRunner::new().run_with_hooks(&stderr_plan, &mut stderr_hooks);
+        assert_eq!(stderr_result.status, ExecutionStatus::Failure);
+        assert_eq!(stderr_result.authority(), ExecutionAuthority::ObservedOnly);
+        assert!(
+            stderr_result
+                .stderr
+                .contains("stderr read error: stderr fixture read failure"),
+            "unexpected stderr: {}",
+            stderr_result.stderr
+        );
+        assert!(!stderr_result.stderr.contains("stdout read error"));
+        assert_eq!(
+            stderr_result.certificate_for(0, &obligation),
+            Err(crate::TrustError::NotChecking)
+        );
+        let _ = fs::remove_dir_all(&stderr_root);
     }
 
     #[cfg(unix)]
@@ -3220,5 +3779,63 @@ mod tests {
         assert!(direct_probe.exists());
         assert!(!direct_check.exists());
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn private_receipt_rejection_and_requested_plan_helpers_preserve_observation() {
+        let plan = sample_plan(CommandKind::Smt);
+        let fields = ExecutionResultFields {
+            plan: plan.clone(),
+            status: ExecutionStatus::Unsat,
+            stdout: "unsat".into(),
+            stderr: String::new(),
+            exit_code: Some(0),
+            backend_version: None,
+            smt_output: Some(parse_smt_output("unsat", "")),
+            lean_output: None,
+            artifact_digest_at_execution: None,
+            output_truncated: false,
+        };
+        let safe = ExecutionResult::from_fields(fields.clone());
+        assert!(!safe.is_observed());
+        assert!(!safe.observation_matches());
+        assert_eq!(safe.authority(), ExecutionAuthority::ObservedOnly);
+        assert_eq!(safe.rejection_reason(), None);
+
+        // SAFETY: these fields are the fixture's exact observed decision and
+        // the authority is explicitly downgraded to `ObservedOnly`.
+        let observed = unsafe {
+            ExecutionResult::from_observed_fields(fields.clone(), ExecutionAuthority::ObservedOnly)
+        };
+        assert!(observed.is_observed());
+        assert!(observed.observation_matches());
+        assert_eq!(observed.rejection_reason(), None);
+        let accepted = observed.clone().for_requested_plan(&plan);
+        assert_eq!(accepted.rejection_reason(), None);
+
+        let mut edited = observed.clone();
+        edited.stdout = "sat".into();
+        assert!(!edited.observation_matches());
+        let changed = edited.clone().for_requested_plan(&plan);
+        assert_eq!(changed.rejection_reason(), None);
+        assert!(!changed.observation_matches());
+
+        let mut wrong_plan = plan.clone();
+        wrong_plan.args.push("--foreign".into());
+        let wrong_fields = ExecutionResultFields {
+            plan: wrong_plan,
+            ..fields
+        };
+        // SAFETY: these fields are the fixture's exact observed foreign plan
+        // and the authority is explicitly `ObservedOnly`.
+        let foreign = unsafe {
+            ExecutionResult::from_observed_fields(wrong_fields, ExecutionAuthority::ObservedOnly)
+        };
+        assert_eq!(foreign.rejection_reason(), None);
+        let rejected = foreign.for_requested_plan(&plan);
+        assert_eq!(rejected.rejection_reason(), Some("foreign plan"));
+        assert!(rejected.observation_matches());
+        let first = rejected.with_rejection(ExecutionRejection::WrongSubject("statement".into()));
+        assert_eq!(first.rejection_reason(), Some("foreign plan"));
     }
 }

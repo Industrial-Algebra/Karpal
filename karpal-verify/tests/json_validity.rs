@@ -3,15 +3,20 @@
 
 #![cfg(feature = "std")]
 
-use std::fs;
+use std::{
+    fs,
+    ops::Deref,
+    path::PathBuf,
+    sync::atomic::{AtomicUsize, Ordering},
+};
 
 use karpal_proof::Property;
 use karpal_verify::{
-    ArtifactKind, ArtifactLayout, CommandKind, ExecutionResult, ExecutionStatus, InvocationPlan,
-    LeanConfig, LeanManifest, LeanManifestPrelude, LeanManifestProject, LeanManifestTheorem,
-    Obligation, ObligationBundle, ObligationError, ObligationReport, Origin, SmtConfig, SmtOutput,
-    Sort, SymbolDeclaration, Term, VerificationReport, VerificationSession, VerificationTier,
-    VerifierRunner, dry_run_bundle_artifacts, export_lean_module, json, parse_lean_output,
+    ArtifactKind, ArtifactLayout, CommandKind, LeanConfig, LeanManifest, LeanManifestPrelude,
+    LeanManifestProject, LeanManifestTheorem, LocalProcessRunner, Obligation, ObligationBundle,
+    ObligationError, ObligationReport, Origin, SmtConfig, Sort, SymbolDeclaration, Term,
+    VerificationReport, VerificationSession, VerificationTier, dry_run_bundle_artifacts,
+    execute_report, export_lean_module, json, write_bundle_artifacts,
 };
 
 struct TrickyProperty;
@@ -20,76 +25,62 @@ impl Property for TrickyProperty {
     const NAME: &'static str = "tricky property";
 }
 
-struct DiagnosticRunner {
-    message: String,
-}
+static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
 
-impl VerifierRunner for DiagnosticRunner {
-    fn run(&self, plan: &InvocationPlan) -> ExecutionResult {
-        match plan.kind {
-            CommandKind::Smt => ExecutionResult {
-                plan: plan.clone(),
-                status: ExecutionStatus::Unsat,
-                stdout: "unsat".into(),
-                stderr: String::new(),
-                exit_code: Some(0),
-                backend_version: None,
-                smt_output: Some(SmtOutput {
-                    status: Some(ExecutionStatus::Unsat),
-                    statuses: vec![ExecutionStatus::Unsat],
-                    error_lines: Vec::new(),
-                    model: None,
-                    reason_unknown: None,
-                    non_response_lines: Vec::new(),
-                }),
-                lean_output: None,
-                artifact_digest_at_execution: plan
-                    .binding
-                    .as_ref()
-                    .and_then(|binding| binding.input_digests().first().cloned()),
-                output_truncated: false,
-            },
-            CommandKind::Lean => {
-                let stdout = format!(
-                    "{{\"severity\":\"info\",\"message\":{}}}",
-                    json::string(&self.message)
-                );
-                let lean_output = parse_lean_output(&stdout, "");
-                ExecutionResult {
-                    plan: plan.clone(),
-                    status: ExecutionStatus::Success,
-                    stdout,
-                    stderr: String::new(),
-                    exit_code: Some(0),
-                    backend_version: None,
-                    smt_output: None,
-                    lean_output: Some(lean_output),
-                    artifact_digest_at_execution: plan
-                        .binding
-                        .as_ref()
-                        .and_then(|binding| binding.input_digests().first().cloned()),
-                    output_truncated: false,
-                }
-            }
-            CommandKind::Kani => ExecutionResult {
-                plan: plan.clone(),
-                status: ExecutionStatus::Success,
-                stdout: "VERIFICATION:- SUCCESSFUL".into(),
-                stderr: String::new(),
-                exit_code: Some(0),
-                backend_version: None,
-                smt_output: None,
-                lean_output: None,
-                artifact_digest_at_execution: plan
-                    .binding
-                    .as_ref()
-                    .and_then(|binding| binding.input_digests().first().cloned()),
-                output_truncated: false,
-            },
-        }
+struct TempDir(PathBuf);
+
+impl Deref for TempDir {
+    type Target = std::path::Path;
+
+    fn deref(&self) -> &std::path::Path {
+        &self.0
     }
 }
 
+impl AsRef<std::path::Path> for TempDir {
+    fn as_ref(&self) -> &std::path::Path {
+        &self.0
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn temp_dir(label: &str) -> TempDir {
+    let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+    let base = std::env::temp_dir();
+    let root = base.join(format!(
+        "karpal_verify_json_{label}_{}_{}",
+        std::process::id(),
+        id
+    ));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&root).expect("json test temp root");
+    TempDir(root)
+}
+
+#[cfg(unix)]
+fn write_tool(dir: &std::path::Path, name: &str, body: &str) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    fs::create_dir_all(dir).expect("fixture tool dir");
+    let path = dir.join(name);
+    fs::write(
+        &path,
+        format!(
+            "#!/bin/sh\ncase \"$1\" in --version|-version) echo 'fixture 1'; exit 0;; esac\n{body}"
+        ),
+    )
+    .expect("fixture tool write");
+    let mut permissions = fs::metadata(&path).expect("fixture metadata").permissions();
+    permissions.set_mode(0o755);
+    fs::set_permissions(&path, permissions).expect("fixture chmod");
+    path
+}
+
+#[cfg(unix)]
 #[test]
 fn control_character_manifest_round_trip_and_cr_origin_refusal() {
     let name = "tab\treturn\rnull\0quote\"backslash\\".to_string();
@@ -193,11 +184,27 @@ fn control_character_manifest_round_trip_and_cr_origin_refusal() {
     assert_eq!(lean_manifest_json["theorems"][0]["theorem_name"], name);
     assert_eq!(lean_manifest_json["theorems"][0]["witness_ref"], name);
 
-    let root = std::env::temp_dir().join(format!(
-        "karpal_verify_json_validity_{}",
-        std::process::id()
-    ));
-    let _ = fs::remove_dir_all(&root);
+    let root = temp_dir("validity");
+    let tools = root.join("tools");
+    let smt_tool = write_tool(
+        &tools,
+        "smt-tool.sh",
+        "cat \"$1\" >/dev/null\nprintf 'unsat\\n'\nexit 0\n",
+    );
+    let lean_stdout = format!(
+        "{{\"severity\":\"info\",\"message\":{}}}",
+        json::string(&name)
+    );
+    let lean_stdout_path = root.join("lean-stdout.json");
+    fs::write(&lean_stdout_path, lean_stdout).expect("lean fixture stdout write");
+    let lean_tool = write_tool(
+        &tools,
+        "lean-tool.sh",
+        &format!(
+            "cat \"$1\" >/dev/null\ncat '{}'\nexit 0\n",
+            lean_stdout_path.display()
+        ),
+    );
     let session_bundle = ObligationBundle::semigroup(
         name.clone(),
         Origin::new("karpal-core", "Semigroup for Sum<i32>"),
@@ -206,12 +213,10 @@ fn control_character_manifest_round_trip_and_cr_origin_refusal() {
     );
     let session =
         VerificationSession::new(session_bundle, ArtifactLayout::new(&root), "KarpalVerify")
-            .with_smt_config(SmtConfig::default())
-            .with_lean_config(LeanConfig::default());
+            .with_smt_config(SmtConfig::new(smt_tool.to_str().expect("utf8")))
+            .with_lean_config(LeanConfig::new(lean_tool.to_str().expect("utf8")));
     let output = session
-        .verify_with_ci_outputs(&DiagnosticRunner {
-            message: name.clone(),
-        })
+        .verify_with_ci_outputs(&LocalProcessRunner::new())
         .expect("session sidecar outputs should be written");
     let session_json_text =
         fs::read_to_string(&output.report_files.json_path).expect("report json should be readable");
@@ -239,16 +244,12 @@ fn control_character_manifest_round_trip_and_cr_origin_refusal() {
     .expect("lean manifest should be readable");
     let _: serde_json::Value =
         serde_json::from_str(&manifest_text).expect("written lean manifest json should parse");
-
-    let _ = fs::remove_dir_all(&root);
 }
 
+#[cfg(unix)]
 #[test]
 fn opaque_absence_is_explicit_and_defined_sessions_keep_kani_json_valid() {
-    let name = "defined-json".to_string();
-    let root =
-        std::env::temp_dir().join(format!("karpal_verify_json_defined_{}", std::process::id()));
-    let _ = fs::remove_dir_all(&root);
+    let root = temp_dir("defined");
 
     let opaque = ObligationBundle::semigroup(
         "opaque_json",
@@ -274,6 +275,18 @@ fn opaque_absence_is_explicit_and_defined_sessions_keep_kani_json_valid() {
             .any(|plan| plan.kind == CommandKind::Lean)
     );
 
+    let tools = root.join("defined-tools");
+    let smt_tool = write_tool(
+        &tools,
+        "smt-tool.sh",
+        "cat \"$1\" >/dev/null\nprintf 'unsat\\n'\nexit 0\n",
+    );
+    let lean_tool = write_tool(&tools, "lean-tool.sh", "cat \"$1\" >/dev/null\nexit 0\n");
+    let kani_tool = write_tool(
+        &tools,
+        "kani-tool.sh",
+        "cat \"$3\" >/dev/null\nprintf 'VERIFICATION:- SUCCESSFUL\\n'\nexit 0\n",
+    );
     let defined = ObligationBundle::new("defined_json", Origin::new("karpal-core", "Defined"))
         .with(
             Obligation::for_property::<TrickyProperty>(
@@ -288,33 +301,43 @@ fn opaque_absence_is_explicit_and_defined_sessions_keep_kani_json_valid() {
                 Term::int(1),
             )),
         );
-    let output = VerificationSession::new(
-        defined,
-        ArtifactLayout::new(root.join("defined")),
+    let mut artifacts = write_bundle_artifacts(
+        &defined,
+        &ArtifactLayout::new(root.join("defined")),
         "KarpalVerify",
+        &SmtConfig::new(smt_tool.to_str().expect("utf8")),
+        &LeanConfig::new(lean_tool.to_str().expect("utf8")),
     )
-    .with_report_stem("summary")
-    .verify_with_ci_outputs(&DiagnosticRunner {
-        message: name.clone(),
-    })
-    .expect("defined session should write JSON");
-    assert!(output.report.is_success());
+    .expect("defined fixture artifacts should be written");
+    for plan in &mut artifacts.plans {
+        if plan.kind == CommandKind::Kani {
+            plan.executable = kani_tool.to_str().expect("utf8").into();
+        }
+    }
+    let report = execute_report(&defined, &artifacts, &LocalProcessRunner::new());
+    assert!(report.is_success());
+    let report_file = root.join("defined-summary.json");
+    fs::write(&report_file, report.to_json()).expect("defined report file write");
     let report_json: serde_json::Value = serde_json::from_str(
-        &fs::read_to_string(&output.report_files.json_path).expect("defined report json readable"),
+        &fs::read_to_string(&report_file).expect("defined report json file readable"),
     )
-    .expect("defined report json parses");
+    .expect("defined report json file parses");
     assert_eq!(report_json["obligations"][0]["kani"]["status"], "success");
-    let manifest_text = fs::read_to_string(
-        output
-            .report_files
-            .lean_manifest_path
-            .as_deref()
-            .expect("lean manifest path is present"),
+    let manifest_file = root.join("KarpalVerify.manifest.json");
+    fs::write(
+        &manifest_file,
+        artifacts
+            .lean_manifest
+            .as_ref()
+            .expect("lean manifest is present")
+            .to_json(),
     )
-    .expect("defined manifest readable");
-    let _: serde_json::Value =
-        serde_json::from_str(&manifest_text).expect("defined manifest json parses");
-    let _ = fs::remove_dir_all(&root);
+    .expect("defined manifest file write");
+    let manifest_json: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(&manifest_file).expect("defined manifest file readable"),
+    )
+    .expect("defined manifest file parses");
+    assert!(manifest_json["theorems"].is_array());
 }
 
 #[test]
