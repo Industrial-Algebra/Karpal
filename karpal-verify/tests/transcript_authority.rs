@@ -196,6 +196,7 @@ fn a_stored_lean_success_with_an_error_diagnostic_is_untrusted() {
                 theorem_hits: Vec::new(),
             }],
             theorem_hits: Vec::new(),
+            standalone_theorem_hits: Vec::new(),
             sorry_count: 0,
             malformed_lines: Vec::new(),
         }),
@@ -1266,4 +1267,46 @@ fn opaque_rows_keep_smt_and_lean_bindings_and_truncation_stays_untrusted() {
     );
     sh::cleanup();
     let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn strict_transcript_outcomes_preserve_valid_controls() {
+    let valid = r#"{"severity":"info","message":"ok"}"#;
+    let parsed = parse_lean_output(valid, "");
+    assert_eq!(parsed.malformed_count(), 0);
+    assert_eq!(parsed.error_count(), 0);
+    assert_eq!(parsed.diagnostics.len(), 1);
+
+    let json_error = r#"{"severity":"error","message":"failed"}"#;
+    let parsed = parse_lean_output(json_error, "");
+    assert_eq!(parsed.malformed_count(), 0);
+    assert_eq!(parsed.error_count(), 1);
+
+    for bad in [
+        r#"{"severity":"info","message":"ok","pos":-}"#,
+        "\u{00a0}{\"severity\":\"info\",\"message\":\"ok\"}",
+        r#"{"severity":"info","message":"ok","p":{"k":0,"k":1}}"#,
+        "\u{feff}{\"severity\":\"error\",\"message\":\"failed\"}",
+        r#"[{"severity":"error","message":"failed"}]"#,
+    ] {
+        let parsed = parse_lean_output(bad, "");
+        assert!(
+            parsed.malformed_count() > 0,
+            "strict candidate must be malformed: {bad:?}"
+        );
+        assert!(
+            parsed.error_count() > 0,
+            "strict candidate must count as an error: {bad:?}"
+        );
+        assert!(parsed.diagnostics.is_empty(), "{bad:?}");
+    }
+
+    let multiline = parse_smt_output("unsat\n(:reason-unknown\ntimeout\n)", "");
+    assert_eq!(multiline.reason_unknown, None);
+    assert!(!multiline.non_response_lines.is_empty());
+    assert!(matches!(multiline.verdict(), SmtVerdict::Untrusted(_)));
+    let single = parse_smt_output("unsat\r\n(:reason-unknown timeout)\r\n", "");
+    assert_eq!(single.reason_unknown.as_deref(), Some("timeout"));
+    assert!(single.non_response_lines.is_empty());
+    assert!(matches!(single.verdict(), SmtVerdict::Unsat));
 }

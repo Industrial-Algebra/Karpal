@@ -1856,7 +1856,7 @@ pub fn execute_report(
         .map(|output| {
             retained_theorems
                 .iter()
-                .filter(|theorem| output.has_theorem_failure(theorem))
+                .filter(|theorem| output.has_theorem_failure_in_module(&module_name, theorem))
                 .map(|theorem| theorem.witness_ref(&module_name))
                 .collect::<Vec<_>>()
         })
@@ -1914,7 +1914,7 @@ pub fn execute_report(
         let lean_theorem_ref = lean_theorem.map(|theorem| theorem.witness_ref(&module_name));
         let lean_diagnostics = match (lean_theorem, module_output.as_ref()) {
             (Some(theorem), Some(output)) => output
-                .theorem_diagnostics(theorem)
+                .theorem_diagnostics_in_module(&module_name, theorem)
                 .into_iter()
                 .map(|diagnostic| diagnostic.message.clone())
                 .collect(),
@@ -2215,7 +2215,7 @@ impl ReportEvaluation<'_> {
         theorem
             .map(|theorem| {
                 output
-                    .theorem_diagnostics(theorem)
+                    .theorem_diagnostics_in_module(&module.module_name, theorem)
                     .into_iter()
                     .map(|diagnostic| diagnostic.message.clone())
                     .collect()
@@ -2233,7 +2233,7 @@ impl ReportEvaluation<'_> {
         module
             .theorems
             .iter()
-            .filter(|theorem| output.has_theorem_failure(theorem))
+            .filter(|theorem| output.has_theorem_failure_in_module(&module.module_name, theorem))
             .map(|theorem| theorem.witness_ref(&module.module_name))
             .collect()
     }

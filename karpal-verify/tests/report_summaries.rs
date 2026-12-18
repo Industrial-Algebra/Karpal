@@ -298,6 +298,7 @@ fn trusted_result(plan: &InvocationPlan) -> ExecutionResult {
             lean_output: Some(karpal_verify::LeanOutput {
                 diagnostics: Vec::new(),
                 theorem_hits: Vec::new(),
+                standalone_theorem_hits: Vec::new(),
                 sorry_count: 0,
                 malformed_lines: Vec::new(),
             }),

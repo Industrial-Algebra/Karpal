@@ -454,3 +454,50 @@ fn a_non_utf8_snapshot_path_is_refused_before_spawn() {
     sh::cleanup();
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn strict_transcript_rejection_still_cleans_the_owned_snapshot() {
+    let _lock = lock();
+    let root = test_root("strict-transcript-cleanup");
+    let fixture = root.join("tool");
+    write_executable(
+        &fixture,
+        r#"case "$1" in --version|-version) printf 'fixture\n'; exit 0;; esac
+cat "$1" >/dev/null
+printf '%s\n' '[{"severity":"error","message":"failed"}]'
+exit 0"#,
+    );
+    let input = root.join("input.lean");
+    fs::write(&input, "input bytes\n").expect("input should be written");
+    let input_path = input.to_str().expect("input path is UTF-8").to_string();
+    let tmp = root.join("tmp");
+    fs::create_dir_all(&tmp).expect("tmp directory should be created");
+    let plan = InvocationPlan {
+        kind: CommandKind::Lean,
+        executable: fixture.to_str().expect("fixture path UTF-8").to_string(),
+        args: vec![input_path.clone()],
+        working_directory: None,
+        input_files: vec![input_path],
+        obligation_id: None,
+        binding: None,
+    };
+    let result = {
+        let _env = TmpEnv::set(&tmp);
+        LocalProcessRunner::new().run(&plan)
+    };
+    assert_eq!(result.status, ExecutionStatus::Failure);
+    assert!(!result.is_trusted_success());
+    assert_eq!(
+        result
+            .lean_output
+            .as_ref()
+            .expect("parsed lean output")
+            .malformed_count(),
+        1
+    );
+    assert!(
+        directory_is_empty(&tmp),
+        "snapshot leaked after strict transcript rejection"
+    );
+    let _ = fs::remove_dir_all(&root);
+}
