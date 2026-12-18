@@ -198,10 +198,26 @@ fn escape_rust_string(value: &str) -> String {
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
+            other if crate::smt::is_prohibited_text_control(other) => {
+                out.push_str(&format!("\\u{{{:x}}}", other as u32));
+            }
             other => out.push(other),
         }
     }
     out
+}
+
+fn sanitize_kani_comment(value: &str) -> String {
+    value
+        .chars()
+        .map(|ch| {
+            if crate::smt::is_prohibited_text_control(ch) {
+                '?'
+            } else {
+                ch
+            }
+        })
+        .collect()
 }
 
 fn render_kani_harness(
@@ -244,7 +260,10 @@ fn render_kani_harness(
         }
     }
     source.push_str("    // Kani backend skeleton generated from Karpal obligation IR.\n");
-    source.push_str(&format!("    // property: {}\n", obligation.property));
+    source.push_str(&format!(
+        "    // property: {}\n",
+        sanitize_kani_comment(obligation.property)
+    ));
     for assumption in &obligation.assumptions {
         source.push_str(&format!(
             "    kani::assume({});\n",

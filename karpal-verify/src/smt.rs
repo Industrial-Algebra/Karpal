@@ -53,11 +53,12 @@ pub(crate) fn render_validated_obligation(
     obligation: &Obligation,
 ) -> Result<String, ObligationError> {
     check_identifier_collisions(obligation)?;
-    let mut lines = Vec::new();
-    lines.push(format!("; obligation: {}", obligation.name));
-    lines.push(format!("; property: {}", obligation.property));
-    lines.push(format!("; origin: {}", obligation.summary()));
-    lines.push("(set-logic ALL)".to_string());
+    let mut lines = vec![
+        render_metadata_comment("obligation", &obligation.name),
+        render_metadata_comment("property", obligation.property),
+        render_metadata_comment("origin", &obligation.summary()),
+        "(set-logic ALL)".to_string(),
+    ];
 
     for declaration in &obligation.declarations {
         match declaration {
@@ -140,6 +141,41 @@ pub(crate) fn render_validated_obligation(
     lines.push("(check-sat)".to_string());
     lines.push("(get-model)".to_string());
     Ok(lines.join("\n"))
+}
+
+/// Whether a character is prohibited in single-line metadata comments and
+/// generated source comments: CR/LF/NEL, DEL and all C0/C1 controls,
+/// U+2028/U+2029, and every Unicode `Bidi_Control` scalar.
+pub(crate) fn is_prohibited_text_control(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{0000}'..='\u{001F}'
+            | '\u{007F}'..='\u{009F}'
+            | '\u{061C}'
+            | '\u{200E}'
+            | '\u{200F}'
+            | '\u{2028}'
+            | '\u{2029}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2066}'..='\u{2069}'
+    )
+}
+
+fn sanitize_comment_text(value: &str) -> String {
+    value
+        .chars()
+        .map(|ch| {
+            if is_prohibited_text_control(ch) {
+                '?'
+            } else {
+                ch
+            }
+        })
+        .collect()
+}
+
+fn render_metadata_comment(label: &str, value: &str) -> String {
+    format!("; {label}: {}", sanitize_comment_text(value))
 }
 
 fn is_plain_identifier(name: &str) -> bool {
