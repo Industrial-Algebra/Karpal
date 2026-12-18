@@ -364,3 +364,81 @@ fn subsecond_deadlines_are_reported_accurately() {
         let _ = fs::remove_dir_all(&dir);
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn strict_transcript_failures_do_not_bypass_deadline_precedence() {
+    let dir = temp_dir("deadline-strict");
+    write_tool(
+        &dir,
+        "if [ \"$1\" = \"--version\" ] || [ \"$1\" = \"-version\" ]; then echo fixture; exit 0; fi\nprintf '%s\\n' '[{\"severity\":\"error\",\"message\":\"failed\"}]'\nexit 0",
+    );
+    let plan = InvocationPlan {
+        kind: CommandKind::Lean,
+        executable: dir
+            .join("tool")
+            .to_str()
+            .expect("tool path is UTF-8")
+            .to_string(),
+        args: Vec::new(),
+        working_directory: Some(dir.to_str().expect("temp path is UTF-8").to_string()),
+        input_files: Vec::new(),
+        obligation_id: None,
+        binding: None,
+    };
+    let result = LocalProcessRunner::new()
+        .with_deadline(Duration::from_secs(2))
+        .run(&plan);
+    assert_eq!(result.status, ExecutionStatus::Failure);
+    assert!(!result.is_trusted_success());
+    assert!(
+        !result.stderr.contains("deadline exceeded"),
+        "unexpected stderr: {}",
+        result.stderr
+    );
+    assert_eq!(
+        result
+            .lean_output
+            .as_ref()
+            .expect("parsed lean output")
+            .malformed_count(),
+        1
+    );
+
+    let expired_dir = temp_dir("deadline-strict-expired");
+    write_tool(
+        &expired_dir,
+        "if [ \"$1\" = \"--version\" ] || [ \"$1\" = \"-version\" ]; then echo fixture; exit 0; fi\nprintf '%s\\n' '[{\"severity\":\"error\",\"message\":\"failed\"}]'\nsleep 2\nexit 0",
+    );
+    let expired_plan = InvocationPlan {
+        kind: CommandKind::Lean,
+        executable: expired_dir
+            .join("tool")
+            .to_str()
+            .expect("tool path is UTF-8")
+            .to_string(),
+        args: Vec::new(),
+        working_directory: Some(
+            expired_dir
+                .to_str()
+                .expect("temp path is UTF-8")
+                .to_string(),
+        ),
+        input_files: Vec::new(),
+        obligation_id: None,
+        binding: None,
+    };
+    let expired = LocalProcessRunner::new()
+        .with_deadline(Duration::from_millis(300))
+        .run(&expired_plan);
+    assert_eq!(expired.status, ExecutionStatus::Failure);
+    assert!(!expired.is_trusted_success());
+    assert_eq!(expired.exit_code, None);
+    assert!(
+        expired.stderr.ends_with("deadline exceeded after 300ms"),
+        "unexpected stderr: {}",
+        expired.stderr
+    );
+    let _ = fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&expired_dir);
+}

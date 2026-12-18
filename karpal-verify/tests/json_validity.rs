@@ -350,3 +350,50 @@ fn escape_string_matches_the_json_grammar_for_every_control_character() {
         assert_eq!(parsed, raw);
     }
 }
+
+#[test]
+fn strict_json_decoder_preserves_controls_and_rejects_non_json_whitespace() {
+    use karpal_verify::json::{self, JsonRecordError};
+
+    let valid = r#"{"severity":"info","message":"ok","nested":{"a":[1,2,{"b":null}]}}"#;
+    assert_eq!(
+        json::decode_top_level_string_field(valid, "severity"),
+        Ok(Some("info".into()))
+    );
+    assert_eq!(
+        json::decode_top_level_string_field(r#"{"severity":false}"#, "severity"),
+        Err(JsonRecordError::NotDiagnostic)
+    );
+    assert_eq!(
+        json::decode_top_level_string_field(r#"{"severity":false,"severity":"ok"}"#, "severity"),
+        Err(JsonRecordError::Duplicate)
+    );
+    for bad in [
+        "\u{00a0}{\"severity\":\"info\"}",
+        r#"{"severity":"info","message":"ok","pos":-}"#,
+        r#"[{"severity":"error","message":"failed"}]"#,
+        "\u{feff}{\"severity\":\"error\"}",
+    ] {
+        let result = if bad.starts_with('[') {
+            assert_eq!(
+                json::decode_top_level_string_field(bad, "severity"),
+                Err(JsonRecordError::NotDiagnostic)
+            );
+            continue;
+        } else {
+            json::decode_top_level_string_field(bad, "severity")
+        };
+        assert!(
+            matches!(result, Err(JsonRecordError::Malformed { .. })),
+            "expected malformed for {bad:?}: {result:?}"
+        );
+    }
+    let escaped = format!(
+        "{{\"severity\":\"info\",\"message\":{}}}",
+        json::string("tab\treturn\rquote\"")
+    );
+    assert_eq!(
+        json::decode_top_level_string_field(&escaped, "message"),
+        Ok(Some("tab\treturn\rquote\"".into()))
+    );
+}

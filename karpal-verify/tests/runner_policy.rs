@@ -438,3 +438,63 @@ fn lean_sorry_count_gates_trust_even_with_a_success_status() {
         Err(TrustError::ExecutionChanged)
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn strict_transcript_candidates_are_untrusted_observed_failures() {
+    let root_array = run_script(
+        CommandKind::Lean,
+        "printf '%s\\n' '[{\"severity\":\"error\",\"message\":\"failed\"}]'\nexit 0\n",
+    );
+    assert_eq!(root_array.status, ExecutionStatus::Failure);
+    assert!(!root_array.is_trusted_success());
+    let output = root_array
+        .lean_output
+        .as_ref()
+        .expect("Lean output should be parsed");
+    assert_eq!(output.malformed_count(), 1);
+    assert_eq!(output.error_count(), 1);
+    assert!(output.diagnostics.is_empty());
+    assert_eq!(
+        root_array.certificate_for(0, &test_obligation()),
+        Err(TrustError::NotChecking)
+    );
+
+    let bom = run_script(
+        CommandKind::Lean,
+        "printf '\\357\\273\\277{\"severity\":\"error\",\"message\":\"failed\"}\\n'\nexit 0\n",
+    );
+    assert_eq!(bom.status, ExecutionStatus::Failure);
+    assert!(!bom.is_trusted_success());
+    let output = bom
+        .lean_output
+        .as_ref()
+        .expect("Lean output should be parsed");
+    assert_eq!(output.malformed_count(), 1);
+    assert_eq!(output.error_count(), 1);
+    assert!(output.diagnostics.is_empty());
+
+    let multiline_reason = run_script(
+        CommandKind::Smt,
+        "printf 'unsat\\n(:reason-unknown\\ntimeout\\n)\\n'\nexit 0\n",
+    );
+    assert_eq!(multiline_reason.status, ExecutionStatus::Failure);
+    assert!(!multiline_reason.is_trusted_success());
+    let smt = multiline_reason
+        .smt_output
+        .as_ref()
+        .expect("SMT output should be parsed");
+    assert_eq!(smt.reason_unknown, None);
+    assert!(!smt.non_response_lines.is_empty());
+    assert_eq!(
+        multiline_reason.certificate_for(0, &test_obligation()),
+        Err(TrustError::NotChecking)
+    );
+
+    let valid_json = run_script(
+        CommandKind::Lean,
+        "printf '%s\\n' '{\"severity\":\"info\",\"message\":\"ok\"}'\nexit 0\n",
+    );
+    assert_eq!(valid_json.status, ExecutionStatus::Success);
+    assert!(valid_json.is_trusted_success());
+}

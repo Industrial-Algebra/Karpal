@@ -4,7 +4,7 @@
 use crate::{
     Certificate, CommandKind, InvocationPlan, LeanCertificate, LeanTheorem, Obligation,
     SmtCertificate, TrustError, VerificationBackend,
-    json::{decode_quoted_string, decode_top_level_string_field},
+    json::{JsonRecordError, decode_quoted_string, decode_top_level_string_field},
 };
 
 #[cfg(feature = "std")]
@@ -25,9 +25,9 @@ use std::{
 };
 
 #[cfg(not(feature = "std"))]
-use alloc::{string::String, vec::Vec};
+use alloc::{collections::BTreeSet, string::String, vec::Vec};
 #[cfg(feature = "std")]
-use std::{string::String, vec::Vec};
+use std::{collections::BTreeSet, string::String, vec::Vec};
 
 /// Maximum bytes retained for each output stream by the local runner.
 pub const OUTPUT_CAP: usize = 4 * 1024 * 1024;
@@ -115,6 +115,10 @@ pub struct LeanDiagnostic {
 pub struct LeanOutput {
     pub diagnostics: Vec<LeanDiagnostic>,
     pub theorem_hits: Vec<String>,
+    /// Parser-level hits that came from standalone non-diagnostic lines,
+    /// preserved separately from hits owned by located diagnostics so an
+    /// out-of-span diagnostic cannot erase independent standalone evidence.
+    pub standalone_theorem_hits: Vec<String>,
     pub sorry_count: usize,
     pub malformed_lines: Vec<String>,
 }
@@ -2294,10 +2298,11 @@ pub fn parse_smt_output(stdout: &str, stderr: &str) -> SmtOutput {
     let mut capture_model = false;
     let mut seen_block = false;
 
-    let lines = stdout.lines().collect::<Vec<_>>();
+    let lines = physical_lines(stdout);
     let mut index = 0;
     while index < lines.len() {
-        let trimmed = lines[index].trim();
+        let content = physical_line_content(lines[index]);
+        let trimmed = content.trim();
         if trimmed.is_empty() {
             index += 1;
             continue;
@@ -2341,18 +2346,33 @@ pub fn parse_smt_output(stdout: &str, stderr: &str) -> SmtOutput {
             if model_start {
                 if allowed {
                     seen_block = true;
-                    model_lines.extend(block);
+                    model_lines.extend(
+                        block
+                            .iter()
+                            .map(|raw| physical_line_content(raw).trim().to_string()),
+                    );
                 } else {
-                    non_response_lines.extend(block);
+                    non_response_lines.extend(
+                        block
+                            .iter()
+                            .map(|raw| physical_line_content(raw).trim().to_string()),
+                    );
                 }
             } else {
-                let joined = block.join("\n");
-                let value = smt_reason_value(&joined);
+                let value = if allowed && block.len() == 1 {
+                    smt_reason_value_line(physical_line_content(block[0]))
+                } else {
+                    None
+                };
                 if allowed && let Some(value) = value {
                     seen_block = true;
                     reason_unknown = Some(value);
                 } else {
-                    non_response_lines.extend(block);
+                    non_response_lines.extend(
+                        block
+                            .iter()
+                            .map(|raw| physical_line_content(raw).trim().to_string()),
+                    );
                     reason_unknown = None;
                 }
             }
@@ -2362,8 +2382,9 @@ pub fn parse_smt_output(stdout: &str, stderr: &str) -> SmtOutput {
         index += 1;
     }
 
-    for line in stderr.lines() {
-        let trimmed = line.trim();
+    let stderr_lines = physical_lines(stderr);
+    for raw in &stderr_lines {
+        let trimmed = physical_line_content(raw).trim();
         if trimmed.is_empty() {
             continue;
         }
@@ -2377,7 +2398,10 @@ pub fn parse_smt_output(stdout: &str, stderr: &str) -> SmtOutput {
     }
 
     if !stderr.is_empty() {
-        let first_line = stderr.lines().next().unwrap_or_default();
+        let first_line = stderr_lines
+            .first()
+            .map(|raw| physical_line_content(raw))
+            .unwrap_or_default();
         error_lines.push(format!("solver wrote to stderr: {first_line}"));
     }
 
@@ -2391,16 +2415,81 @@ pub fn parse_smt_output(stdout: &str, stderr: &str) -> SmtOutput {
     }
 }
 
-fn smt_reason_value(joined: &str) -> Option<String> {
-    let trimmed = joined.trim_start();
+struct PhysicalLineIter<'a> {
+    input: &'a str,
+    start: usize,
+}
+
+impl<'a> PhysicalLineIter<'a> {
+    fn new(input: &'a str) -> Self {
+        Self { input, start: 0 }
+    }
+}
+
+impl<'a> Iterator for PhysicalLineIter<'a> {
+    type Item = &'a str;
+
+    fn next(&mut self) -> Option<&'a str> {
+        let bytes = self.input.as_bytes();
+        if self.start >= bytes.len() {
+            return None;
+        }
+        if let Some(relative) = bytes[self.start..].iter().position(|&byte| byte == b'\n') {
+            let end = self.start + relative + 1;
+            let line = &self.input[self.start..end];
+            self.start = end;
+            Some(line)
+        } else {
+            let line = &self.input[self.start..];
+            self.start = bytes.len();
+            Some(line)
+        }
+    }
+}
+
+/// Split `input` into physical lines preserving each line's raw content and
+/// terminator. A line ends at LF; a CR immediately before that LF belongs to
+/// the CRLF terminator. A standalone CR remains inside the line content.
+fn physical_lines(input: &str) -> Vec<&str> {
+    PhysicalLineIter::new(input).collect()
+}
+
+fn physical_line_content(raw: &str) -> &str {
+    if let Some(content) = raw.strip_suffix("\r\n") {
+        content
+    } else if let Some(content) = raw.strip_suffix('\n') {
+        content
+    } else {
+        raw
+    }
+}
+
+fn smt_reason_value_line(line: &str) -> Option<String> {
+    // Raw check before any trim: a reason block is one physical line with no
+    // CR or LF inside its raw value.
+    if line.contains('\n') || line.contains('\r') {
+        return None;
+    }
+    let trimmed = line.trim();
     let rest = trimmed.strip_prefix("(:reason-unknown")?;
-    let inner = rest.trim_end().strip_suffix(')')?.trim();
-    if inner.is_empty()
-        || inner.contains('\n')
-        || inner.contains('\r')
-        || inner.contains('(')
-        || inner.contains(')')
+    if !rest
+        .chars()
+        .next()
+        .is_some_and(|ch| ch.is_whitespace() || ch == ')')
     {
+        return None;
+    }
+    let rest = rest.trim_end();
+    let raw_inner = rest.strip_suffix(')')?;
+    if raw_inner.contains('\n')
+        || raw_inner.contains('\r')
+        || raw_inner.contains('(')
+        || raw_inner.contains(')')
+    {
+        return None;
+    }
+    let inner = raw_inner.trim();
+    if inner.is_empty() {
         return None;
     }
     let value = if inner.starts_with('"') {
@@ -2427,17 +2516,19 @@ fn starts_with_token(line: &str, prefix: &str) -> bool {
 }
 
 /// Consume a balanced parenthesized block beginning on `lines[start]`.
-/// Returns `(valid, trimmed_lines, next_index)`. The block is valid only when
-/// its parentheses balance to zero and the closing line has no trailing text.
-fn take_balanced_block(lines: &[&str], start: usize) -> (bool, Vec<String>, usize) {
+/// Returns `(valid, raw_physical_lines, next_index)`. The block is valid only
+/// when its parentheses balance to zero and the closing line has no trailing
+/// text. Raw line content and terminators are preserved.
+fn take_balanced_block<'a>(lines: &'a [&'a str], start: usize) -> (bool, Vec<&'a str>, usize) {
     let mut block = Vec::new();
     let mut depth = 0i32;
     let mut in_string = false;
     let mut escaped = false;
     let mut started = false;
     for (offset, raw) in lines[start..].iter().enumerate() {
-        block.push(raw.trim().to_string());
-        for (byte_index, ch) in raw.char_indices() {
+        let content = physical_line_content(raw);
+        block.push(*raw);
+        for (byte_index, ch) in content.char_indices() {
             if !started {
                 if ch.is_whitespace() {
                     continue;
@@ -2466,7 +2557,7 @@ fn take_balanced_block(lines: &[&str], start: usize) -> (bool, Vec<String>, usiz
                         return (false, block, start + offset + 1);
                     }
                     if depth == 0 {
-                        let rest = &raw[byte_index + ch.len_utf8()..];
+                        let rest = &content[byte_index + ch.len_utf8()..];
                         let valid = !in_string && rest.trim().is_empty();
                         return (valid, block, start + offset + 1);
                     }
@@ -2532,90 +2623,256 @@ impl LeanOutput {
             + self.malformed_lines.len()
     }
 
-    /// Number of lines that started with `{` but were not one complete
-    /// top-level diagnostic record.
+    /// Number of lines that were JSON candidates (or rejected root-array
+    /// candidates) but were not one complete top-level diagnostic record.
     pub fn malformed_count(&self) -> usize {
         self.malformed_lines.len()
     }
 
+    /// Context-free legacy attribution (no module qualification): matches
+    /// unqualified names and physical spans only. Use
+    /// [`Self::theorem_diagnostics_in_module`] for qualified witnesses.
     pub fn theorem_diagnostics<'a>(&'a self, theorem: &LeanTheorem) -> Vec<&'a LeanDiagnostic> {
         self.diagnostics
             .iter()
-            .filter(|diagnostic| diagnostic_matches_theorem(diagnostic, theorem))
+            .filter(|diagnostic| diagnostic_matches_theorem(diagnostic, None, theorem))
             .collect()
     }
 
-    pub fn has_theorem_failure(&self, theorem: &LeanTheorem) -> bool {
-        self.theorem_hits
+    /// Module-aware diagnostic attribution seam: resolves unqualified names
+    /// relative to `module_name` and qualified `«M».«name»` / `M.name`
+    /// references against the normalized `LeanTheorem::witness_ref(module_name)`.
+    pub fn theorem_diagnostics_in_module<'a>(
+        &'a self,
+        module_name: &str,
+        theorem: &LeanTheorem,
+    ) -> Vec<&'a LeanDiagnostic> {
+        self.diagnostics
             .iter()
-            .any(|hit| hit == &theorem.theorem_name)
+            .filter(|diagnostic| diagnostic_matches_theorem(diagnostic, Some(module_name), theorem))
+            .collect()
+    }
+
+    /// Context-free legacy failure attribution; see
+    /// [`Self::has_theorem_failure_in_module`] for module-aware consumption.
+    pub fn has_theorem_failure(&self, theorem: &LeanTheorem) -> bool {
+        self.aggregate_hit_matches_theorem(None, theorem)
             || self
                 .diagnostics
                 .iter()
-                .any(|diagnostic| diagnostic_matches_theorem(diagnostic, theorem))
+                .any(|diagnostic| diagnostic_matches_theorem(diagnostic, None, theorem))
+    }
+
+    /// Module-aware theorem-failure attribution seam over all parser-level
+    /// hits and diagnostics.
+    pub fn has_theorem_failure_in_module(&self, module_name: &str, theorem: &LeanTheorem) -> bool {
+        self.aggregate_hit_matches_theorem(Some(module_name), theorem)
+            || self.diagnostics.iter().any(|diagnostic| {
+                diagnostic_matches_theorem(diagnostic, Some(module_name), theorem)
+            })
+    }
+
+    fn aggregate_hit_matches_theorem(
+        &self,
+        module_name: Option<&str>,
+        theorem: &LeanTheorem,
+    ) -> bool {
+        if self
+            .standalone_theorem_hits
+            .iter()
+            .any(|hit| lean_hit_matches_theorem(hit, module_name, theorem))
+        {
+            return true;
+        }
+        self.theorem_hits.iter().any(|hit| {
+            lean_hit_matches_theorem(hit, module_name, theorem)
+                && !self
+                    .diagnostics
+                    .iter()
+                    .any(|diagnostic| diagnostic.theorem_hits.iter().any(|dh| dh == hit))
+        })
     }
 }
 
-fn diagnostic_matches_theorem(diagnostic: &LeanDiagnostic, theorem: &LeanTheorem) -> bool {
+fn normalize_metadata_component(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if let Some(inner) = trimmed
+        .strip_prefix('«')
+        .and_then(|rest| rest.strip_suffix('»'))
+    {
+        inner.to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn lean_hit_matches_theorem(hit: &str, module_name: Option<&str>, theorem: &LeanTheorem) -> bool {
+    let Some(components) = parse_lean_reference_components(hit) else {
+        return false;
+    };
+    if components.len() == 1 {
+        components[0] == normalize_metadata_component(&theorem.theorem_name)
+    } else {
+        let Some(module_name) = module_name else {
+            return false;
+        };
+        let witness = theorem.witness_ref(module_name);
+        parse_lean_reference_components(&witness).is_some_and(|w| w == components)
+    }
+}
+
+fn diagnostic_matches_theorem(
+    diagnostic: &LeanDiagnostic,
+    module_name: Option<&str>,
+    theorem: &LeanTheorem,
+) -> bool {
+    if let Some(line) = diagnostic.line
+        && !theorem.contains_line(line)
+    {
+        return false;
+    }
     if !diagnostic.theorem_hits.is_empty() {
-        diagnostic
+        return diagnostic
             .theorem_hits
             .iter()
-            .any(|hit| hit == &theorem.theorem_name)
-    } else {
-        diagnostic
-            .line
-            .is_some_and(|line| theorem.contains_line(line))
+            .any(|hit| lean_hit_matches_theorem(hit, module_name, theorem));
     }
+    diagnostic
+        .line
+        .is_some_and(|line| theorem.contains_line(line))
+}
+
+#[cfg(test)]
+std::thread_local! {
+    static LEAN_READER_DECODE_CALLS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+}
+
+/// Shared strict decode seam for runner-level JSON candidates, including
+/// nonmatching `[` candidates routed through the original-line decoder.
+fn decode_lean_reader_json(line: &str) -> Result<(String, String), JsonRecordError> {
+    #[cfg(test)]
+    LEAN_READER_DECODE_CALLS.with(|calls| calls.set(calls.get() + 1));
+    let severity = decode_top_level_string_field(line, "severity");
+    let message = decode_top_level_string_field(line, "message");
+    match (severity, message) {
+        (Ok(Some(severity)), Ok(Some(message)))
+            if matches!(severity.as_str(), "info" | "warning" | "error") =>
+        {
+            Ok((severity, message))
+        }
+        (Err(error), _) | (_, Err(error)) => Err(error),
+        _ => Err(JsonRecordError::NotDiagnostic),
+    }
+}
+
+fn record_json_lean_diagnostic(
+    severity: String,
+    message: String,
+    diagnostics: &mut Vec<LeanDiagnostic>,
+    theorem_hits: &mut BTreeSet<String>,
+    sorry_count: &mut usize,
+) {
+    if message.to_ascii_lowercase().contains("sorry") {
+        *sorry_count += 1;
+    }
+    let hits = extract_theorem_hits(&message);
+    theorem_hits.extend(hits.iter().cloned());
+    diagnostics.push(LeanDiagnostic {
+        file: None,
+        line: None,
+        column: None,
+        severity,
+        message,
+        theorem_hits: hits,
+    });
 }
 
 /// Parse Lean stdout/stderr into structured diagnostics and theorem references.
 /// Transcript-wide rules are applied to every line of both streams: any line
 /// containing `sorry` is an admission, and any line with an error marker counts
-/// as an error even when it does not parse into a diagnostic. A line whose
-/// first non-whitespace character is `{` must decode as one complete top-level
-/// JSON diagnostic record (`severity` one of `info | warning | error`, both it
-/// and `message` top-level strings); otherwise it is malformed and counts as an
-/// error.
+/// as an error even when it does not parse into a diagnostic.
+///
+/// Original physical lines are framed without Unicode trimming for candidate
+/// detection. A line whose first Unicode-non-whitespace character is `{` or
+/// U+FEFF is a strict JSON candidate: the whole original line must decode as
+/// one complete top-level diagnostic record under the strict bounded JSON
+/// grammar, or it is malformed and counts as an error. A line whose first
+/// non-whitespace character is `[` is first tested against the anchored
+/// bracket-location grammar `^\[[^\]"]+\]:[0-9]+:[0-9]+: (info|warning|error): `;
+/// if that does not match it is a strict JSON candidate, which rejects root
+/// arrays without a permissive plain-text fallback. All other lines use the
+/// ordinary plain-text diagnostic grammar.
 pub fn parse_lean_output(stdout: &str, stderr: &str) -> LeanOutput {
     let mut diagnostics = Vec::new();
-    let mut theorem_hits = Vec::new();
+    let mut theorem_hits = BTreeSet::new();
+    let mut standalone_theorem_hits = BTreeSet::new();
     let mut sorry_count = 0usize;
     let mut malformed_lines = Vec::new();
 
-    for line in stdout.lines().chain(stderr.lines()) {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
+    let all_lines = PhysicalLineIter::new(stdout).chain(PhysicalLineIter::new(stderr));
+
+    for raw in all_lines {
+        let line = physical_line_content(raw);
+        let Some(first) = line.chars().find(|ch| !ch.is_whitespace()) else {
+            continue;
+        };
+        if first == '{' || first == '\u{feff}' {
+            match decode_lean_reader_json(line) {
+                Ok((severity, message)) => record_json_lean_diagnostic(
+                    severity,
+                    message,
+                    &mut diagnostics,
+                    &mut theorem_hits,
+                    &mut sorry_count,
+                ),
+                Err(_) => malformed_lines.push(line.to_string()),
+            }
             continue;
         }
-        if trimmed.starts_with('{') {
-            let severity = decode_top_level_string_field(trimmed, "severity");
-            let message = decode_top_level_string_field(trimmed, "message");
-            let parsed = match (severity, message) {
-                (Ok(Some(severity)), Ok(Some(message)))
-                    if matches!(severity.as_str(), "info" | "warning" | "error") =>
-                {
-                    Some((severity, message))
+        if first == '[' {
+            if let Some(diagnostic) = parse_bracket_diagnostic_line(line) {
+                let lower = line.to_ascii_lowercase();
+                if lower.contains("sorry") {
+                    sorry_count += 1;
                 }
-                _ => None,
-            };
-            let Some((severity, message)) = parsed else {
-                malformed_lines.push(trimmed.to_string());
-                continue;
-            };
-            if message.to_ascii_lowercase().contains("sorry") {
-                sorry_count += 1;
+                theorem_hits.extend(diagnostic.theorem_hits.iter().cloned());
+                let has_error_marker = lower.contains(": error:") || lower.starts_with("error:");
+                let diagnostic_is_error = diagnostic.severity == "error";
+                if has_error_marker && !diagnostic_is_error {
+                    let synthetic = LeanDiagnostic {
+                        file: diagnostic.file.clone(),
+                        line: diagnostic.line,
+                        column: diagnostic.column,
+                        severity: "error".into(),
+                        message: line.trim().to_string(),
+                        theorem_hits: diagnostic.theorem_hits.clone(),
+                    };
+                    diagnostics.push(diagnostic);
+                    diagnostics.push(synthetic);
+                } else {
+                    diagnostics.push(diagnostic);
+                }
+            } else {
+                // Every nonmatching bracket candidate goes through the same
+                // original-line strict decoder before rejection; there is no
+                // permissive plain-text fallback.
+                match decode_lean_reader_json(line) {
+                    Ok((severity, message)) => record_json_lean_diagnostic(
+                        severity,
+                        message,
+                        &mut diagnostics,
+                        &mut theorem_hits,
+                        &mut sorry_count,
+                    ),
+                    Err(_) => malformed_lines.push(line.to_string()),
+                }
             }
-            let hits = extract_theorem_hits(&message);
-            theorem_hits.extend(hits.iter().cloned());
-            diagnostics.push(LeanDiagnostic {
-                file: None,
-                line: None,
-                column: None,
-                severity,
-                message,
-                theorem_hits: hits,
-            });
+            continue;
+        }
+
+        // Plain-text diagnostic fallback, retained for ordinary tool output.
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
             continue;
         }
         let lower = trimmed.to_ascii_lowercase();
@@ -2627,43 +2884,83 @@ pub fn parse_lean_output(stdout: &str, stderr: &str) -> LeanOutput {
         if let Some(diagnostic) = parse_lean_diagnostic_line(trimmed) {
             theorem_hits.extend(diagnostic.theorem_hits.iter().cloned());
             let diagnostic_is_error = diagnostic.severity == "error";
-            diagnostics.push(diagnostic);
             if has_error_marker && !diagnostic_is_error {
-                diagnostics.push(LeanDiagnostic {
-                    file: None,
-                    line: None,
-                    column: None,
+                let synthetic = LeanDiagnostic {
+                    file: diagnostic.file.clone(),
+                    line: diagnostic.line,
+                    column: diagnostic.column,
                     severity: "error".into(),
                     message: trimmed.to_string(),
-                    theorem_hits: extract_theorem_hits(trimmed),
-                });
+                    theorem_hits: diagnostic.theorem_hits.clone(),
+                };
+                diagnostics.push(diagnostic);
+                diagnostics.push(synthetic);
+            } else {
+                diagnostics.push(diagnostic);
             }
             continue;
         }
 
-        theorem_hits.extend(extract_theorem_hits(trimmed));
+        let hits = extract_theorem_hits(trimmed);
+        theorem_hits.extend(hits.iter().cloned());
         if has_error_marker {
-            let synthetic_hits = extract_theorem_hits(trimmed);
             diagnostics.push(LeanDiagnostic {
                 file: None,
                 line: None,
                 column: None,
                 severity: "error".into(),
                 message: trimmed.to_string(),
-                theorem_hits: synthetic_hits,
+                theorem_hits: hits,
             });
+        } else {
+            standalone_theorem_hits.extend(hits);
         }
     }
 
-    theorem_hits.sort();
-    theorem_hits.dedup();
-
     LeanOutput {
         diagnostics,
-        theorem_hits,
+        theorem_hits: theorem_hits.into_iter().collect(),
+        standalone_theorem_hits: standalone_theorem_hits.into_iter().collect(),
         sorry_count,
         malformed_lines,
     }
+}
+
+fn parse_bracket_diagnostic_line(line: &str) -> Option<LeanDiagnostic> {
+    let rest = line.strip_prefix('[')?;
+    let close = rest.find(']')?;
+    let inner = &rest[..close];
+    if inner.is_empty() || inner.contains('"') {
+        return None;
+    }
+    let rest = rest[close + 1..].strip_prefix(':')?;
+    let (line_digits, rest) = rest.split_once(':')?;
+    if line_digits.is_empty() || !line_digits.chars().all(|ch| ch.is_ascii_digit()) {
+        return None;
+    }
+    let (column_digits, rest) = rest.split_once(": ")?;
+    if column_digits.is_empty() || !column_digits.chars().all(|ch| ch.is_ascii_digit()) {
+        return None;
+    }
+    let (severity, message) = ["error", "warning", "info"]
+        .into_iter()
+        .find_map(|severity| {
+            rest.strip_prefix(severity)
+                .and_then(|tail| tail.strip_prefix(": "))
+                .map(|message| (severity, message))
+        })?;
+    let line_number = line_digits.parse().ok()?;
+    let column = column_digits.parse().ok()?;
+    let message = message.to_string();
+    let theorem_hits = extract_theorem_hits(&message);
+    Some(LeanDiagnostic {
+        file: Some(format!("[{inner}]")),
+        line: Some(line_number),
+        column: Some(column),
+        severity: severity.into(),
+        message,
+        theorem_hits,
+    })
 }
 
 fn parse_lean_diagnostic_line(line: &str) -> Option<LeanDiagnostic> {
@@ -2692,48 +2989,249 @@ fn parse_lean_diagnostic_line(line: &str) -> Option<LeanDiagnostic> {
     })
 }
 
-fn extract_theorem_hits(text: &str) -> Vec<String> {
-    fn normalize(token: &str) -> String {
-        token
-            .trim_matches(|c: char| matches!(c, '`' | '"' | '\''))
-            .trim_end_matches(':')
-            .to_string()
+struct LeanTokenIter<'a> {
+    text: &'a str,
+    pos: usize,
+}
+
+impl<'a> LeanTokenIter<'a> {
+    fn new(text: &'a str) -> Self {
+        Self { text, pos: 0 }
     }
 
-    let tokens = text
-        .split(|c: char| c.is_whitespace() || matches!(c, ',' | ';' | '(' | ')' | '[' | ']'))
-        .map(normalize)
-        .filter(|token| !token.is_empty())
-        .collect::<Vec<_>>();
-
-    let mut hits = Vec::new();
-
-    for window in tokens.windows(2) {
-        if let [head, candidate] = window
-            && matches!(head.as_str(), "theorem" | "declaration" | "sorry")
-            && candidate
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.')
-        {
-            hits.push(candidate.clone());
+    fn next_token(&mut self) -> Option<&'a str> {
+        let len = self.text.len();
+        loop {
+            if self.pos >= len {
+                return None;
+            }
+            let ch = self.text[self.pos..].chars().next()?;
+            if is_lean_separator(ch) {
+                self.pos += ch.len_utf8();
+            } else {
+                break;
+            }
         }
+        let start = self.pos;
+        let mut in_quote = false;
+        while self.pos < len {
+            let ch = self.text[self.pos..].chars().next()?;
+            if in_quote {
+                self.pos += ch.len_utf8();
+                if ch == '»' {
+                    in_quote = false;
+                }
+                continue;
+            }
+            if ch == '«' {
+                in_quote = true;
+                self.pos += ch.len_utf8();
+            } else if is_lean_separator(ch) {
+                break;
+            } else {
+                self.pos += ch.len_utf8();
+            }
+        }
+        Some(&self.text[start..self.pos])
+    }
+}
+
+fn is_lean_separator(ch: char) -> bool {
+    ch.is_whitespace() || matches!(ch, ',' | ';' | '(' | ')' | '[' | ']')
+}
+
+fn normalize_legacy_token(raw: &str) -> &str {
+    let mut token = raw;
+    loop {
+        let trimmed = token.trim_end_matches(['.', ',', ';', ':']);
+        if trimmed.len() != token.len() {
+            token = trimmed;
+        }
+        let mut unwrapped = None;
+        for quote in ['`', '"', '\''] {
+            if token.starts_with(quote) && token.ends_with(quote) && token.len() >= 2 {
+                let start = quote.len_utf8();
+                let end = token.len() - quote.len_utf8();
+                if start <= end {
+                    unwrapped = Some(&token[start..end]);
+                    break;
+                }
+            }
+        }
+        if let Some(inner) = unwrapped {
+            token = inner;
+        } else {
+            break;
+        }
+    }
+    token
+}
+
+/// Lean 4 `isLetterLike` ranges, transcribed from Lean's `LeanDefs.lean`
+/// (`isLetterLike`, `isSubScriptAlnum`, `isIdFirst`, `isIdRest`). This includes
+/// Greek/Polytonic Greek (e.g. `϶` U+03F6 and `᾽` U+1FBD), the Letterlike
+/// Symbols block containing `℘`, Latin-1/Extended-A letters, mathematical
+/// script/double-struck/Fraktur letters, and Lean's subscript alphanumerics.
+fn is_lean_letter_like(ch: char) -> bool {
+    let c = ch as u32;
+    ((0x3b1..=0x3c9).contains(&c) && c != 0x3bb)
+        || ((0x391..=0x3a9).contains(&c) && c != 0x3a0 && c != 0x3a3)
+        || (0x3ca..=0x3fb).contains(&c)
+        || (0x1f00..=0x1ffe).contains(&c)
+        || (0x2100..=0x214f).contains(&c)
+        || (0x1d49c..=0x1d59f).contains(&c)
+        || ((0x00c0..=0x00ff).contains(&c) && c != 0x00d7 && c != 0x00f7)
+        || (0x0100..=0x017f).contains(&c)
+}
+
+fn is_lean_subscript_alnum(ch: char) -> bool {
+    let c = ch as u32;
+    (0x2080..=0x2089).contains(&c)
+        || (0x2090..=0x209c).contains(&c)
+        || (0x1d62..=0x1d6a).contains(&c)
+        || c == 0x2c7c
+}
+
+fn is_lean_id_first(ch: char) -> bool {
+    ch.is_ascii_alphabetic() || ch == '_' || is_lean_letter_like(ch)
+}
+
+fn is_lean_id_rest(ch: char) -> bool {
+    ch.is_ascii_alphanumeric()
+        || matches!(ch, '_' | '\'' | '!' | '?')
+        || is_lean_letter_like(ch)
+        || is_lean_subscript_alnum(ch)
+}
+
+/// Visit each normalized component of a Lean reference token without
+/// allocating. Quoted components may contain any character allowed by the
+/// exporter's raw-name domain (including `«`); closing `»` remains the
+/// delimiter and mismatched nesting is rejected by the trailing syntax check.
+fn scan_lean_reference_components<'a>(
+    token: &'a str,
+    mut visit: impl FnMut(&'a str),
+) -> Option<()> {
+    if token.is_empty() {
+        return None;
+    }
+    let len = token.len();
+    let mut index = 0usize;
+    let mut components = 0usize;
+    while index < len {
+        let ch = token[index..].chars().next()?;
+        if ch == '«' {
+            index += ch.len_utf8();
+            let start = index;
+            let mut closed = false;
+            while index < len {
+                let current = token[index..].chars().next()?;
+                if current == '»' {
+                    closed = true;
+                    let content = &token[start..index];
+                    index += current.len_utf8();
+                    if content.is_empty() {
+                        return None;
+                    }
+                    visit(content);
+                    components += 1;
+                    break;
+                }
+                index += current.len_utf8();
+            }
+            if !closed {
+                return None;
+            }
+            if index == len {
+                break;
+            }
+            let next = token[index..].chars().next()?;
+            if next != '.' {
+                return None;
+            }
+            index += next.len_utf8();
+            if index == len {
+                return None;
+            }
+        } else if ch == '»' || ch == '.' {
+            return None;
+        } else {
+            let start = index;
+            while index < len {
+                let current = token[index..].chars().next()?;
+                if current == '.' {
+                    break;
+                }
+                let allowed = if index == start {
+                    is_lean_id_first(current)
+                } else {
+                    is_lean_id_rest(current)
+                };
+                if allowed {
+                    index += current.len_utf8();
+                } else {
+                    return None;
+                }
+            }
+            let content = &token[start..index];
+            if content.is_empty() {
+                return None;
+            }
+            visit(content);
+            components += 1;
+            if index == len {
+                break;
+            }
+            index += 1;
+            if index == len {
+                return None;
+            }
+        }
+    }
+    (components > 0).then_some(())
+}
+
+fn reference_valid_and_has_underscore(token: &str) -> Option<bool> {
+    let mut has_underscore = false;
+    scan_lean_reference_components(token, |component| {
+        if component.contains('_') {
+            has_underscore = true;
+        }
+    })?;
+    Some(has_underscore)
+}
+
+fn parse_lean_reference_components(token: &str) -> Option<Vec<String>> {
+    let mut components = Vec::new();
+    scan_lean_reference_components(token, |component| {
+        components.push(component.to_string());
+    })?;
+    Some(components)
+}
+
+fn extract_theorem_hits(text: &str) -> Vec<String> {
+    let mut hits: BTreeSet<&str> = BTreeSet::new();
+    let mut previous_was_keyword = false;
+    let mut tokens = LeanTokenIter::new(text);
+    while let Some(raw) = tokens.next_token() {
+        let normalized = normalize_legacy_token(raw);
+        if previous_was_keyword && reference_valid_and_has_underscore(normalized).is_some() {
+            hits.insert(normalized);
+        }
+        previous_was_keyword = matches!(normalized, "theorem" | "declaration" | "sorry")
+            && reference_valid_and_has_underscore(normalized).is_some();
     }
 
     if hits.is_empty() {
-        for token in tokens {
-            if token
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.')
-                && token.contains('_')
-            {
-                hits.push(token);
+        let mut tokens = LeanTokenIter::new(text);
+        while let Some(raw) = tokens.next_token() {
+            let normalized = normalize_legacy_token(raw);
+            if reference_valid_and_has_underscore(normalized) == Some(true) {
+                hits.insert(normalized);
             }
         }
     }
 
-    hits.sort();
-    hits.dedup();
-    hits
+    hits.into_iter().map(str::to_string).collect()
 }
 
 #[cfg(feature = "std")]
@@ -2988,6 +3486,100 @@ mod tests {
             VerificationPolicy::for_kind(CommandKind::Kani).witness_suffix,
             "ok"
         );
+    }
+
+    #[test]
+    fn lean_identifier_grammar_matches_lean_letterlike_and_rest_ranges() {
+        for ch in ['϶', '᾽', '℘', 'α', 'ω', 'Α', 'Ω', 'À', 'ā', '₁', 'ₐ', 'ᵢ'] {
+            assert!(
+                is_lean_letter_like(ch) || is_lean_subscript_alnum(ch),
+                "{ch:?} should be accepted by Lean identifier grammar"
+            );
+        }
+        for excluded in ['λ', 'Π', 'Σ', '×', '÷'] {
+            assert!(
+                !is_lean_letter_like(excluded),
+                "{excluded:?} is excluded by Lean isLetterLike"
+            );
+        }
+        assert!(is_lean_id_first('϶'));
+        assert!(is_lean_id_first('᾽'));
+        assert!(is_lean_id_first('℘'));
+        for excluded in ['λ', 'Π', 'Σ', '×', '÷', '中'] {
+            assert!(!is_lean_id_first(excluded), "{excluded:?} at id start");
+            assert!(!is_lean_id_rest(excluded), "{excluded:?} at id rest");
+        }
+        for subscript in ['₁', 'ₐ', 'ᵢ'] {
+            assert!(!is_lean_id_first(subscript), "{subscript:?} at id start");
+            assert!(is_lean_id_rest(subscript), "{subscript:?} at id rest");
+        }
+        assert!(!is_lean_id_first('1'));
+        assert!(is_lean_id_rest('1'));
+        assert!(is_lean_id_rest('!'));
+        assert!(is_lean_id_rest('?'));
+        assert!(is_lean_id_rest('\''));
+        assert!(is_lean_id_rest('϶'));
+        assert!(is_lean_id_rest('᾽'));
+        assert!(is_lean_id_rest('₁'));
+    }
+
+    #[test]
+    fn nonmatching_bracket_candidates_use_shared_strict_decoder() {
+        let reset = || LEAN_READER_DECODE_CALLS.with(|calls| calls.set(0));
+        let count = || LEAN_READER_DECODE_CALLS.with(|calls| calls.get());
+
+        reset();
+        let invalid = parse_lean_output("[f]:1:x: error: failed", "");
+        assert_eq!(invalid.malformed_count(), 1);
+        assert_eq!(invalid.error_count(), 1);
+        assert!(invalid.diagnostics.is_empty());
+        assert_eq!(
+            count(),
+            1,
+            "nonmatching bracket candidate must invoke decoder"
+        );
+
+        reset();
+        let root_array = parse_lean_output(r#"[{"severity":"error","message":"failed"}]"#, "");
+        assert_eq!(root_array.malformed_count(), 1);
+        assert_eq!(root_array.error_count(), 1);
+        assert!(root_array.diagnostics.is_empty());
+        assert_eq!(count(), 1, "root array candidate must invoke decoder");
+
+        reset();
+        let leading = parse_lean_output(" [f]:1:2: error: failed", "");
+        assert_eq!(leading.malformed_count(), 1);
+        assert_eq!(leading.error_count(), 1);
+        assert_eq!(count(), 1, "anchored bracket mismatch must invoke decoder");
+
+        reset();
+        let valid_bracket = parse_lean_output("[f]:1:2: error: failed", "");
+        assert_eq!(valid_bracket.malformed_count(), 0);
+        assert_eq!(valid_bracket.error_count(), 1);
+        assert_eq!(valid_bracket.diagnostics.len(), 1);
+        assert_eq!(valid_bracket.diagnostics[0].line, Some(1));
+        assert_eq!(valid_bracket.diagnostics[0].column, Some(2));
+        assert_eq!(
+            count(),
+            0,
+            "valid bracket diagnostic must not hit JSON decoder"
+        );
+
+        reset();
+        let json_object = parse_lean_output(r#"{"severity":"info","message":"ok"}"#, "");
+        assert_eq!(json_object.malformed_count(), 0);
+        assert_eq!(json_object.error_count(), 0);
+        assert_eq!(json_object.diagnostics.len(), 1);
+        assert_eq!(count(), 1, "object candidate uses the same shared decoder");
+
+        reset();
+        let bom = parse_lean_output(
+            "\u{feff}{\"severity\":\"error\",\"message\":\"failed\"}",
+            "",
+        );
+        assert_eq!(bom.malformed_count(), 1);
+        assert_eq!(bom.error_count(), 1);
+        assert_eq!(count(), 1, "BOM candidate uses the same shared decoder");
     }
 
     #[test]
@@ -3372,6 +3964,65 @@ mod tests {
         assert!(!real.is_trusted_success());
         assert!(real.smt_output.is_none());
         assert!(real.lean_output.is_none());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(all(feature = "std", unix))]
+    #[test]
+    fn lean_final_deadline_check_is_authoritative_before_at_after_expiry() {
+        let root = runner_fixture_root("lean-final-deadline");
+        let script = "case \"$1\" in --version|-version) printf 'fixture 1\\n'; exit 0;; esac\nprintf '%s\\n' '{\"severity\":\"info\",\"message\":\"ok\"}'\nexit 0";
+        let (plan, _sources) = bound_lake_fixture(&root, script);
+        let runner = LocalProcessRunner::new().with_deadline(Duration::from_secs(10));
+
+        let mut before_hooks = RunHooks {
+            after_classification: Some(Box::new(|deadline_at| {
+                deadline_at.checked_sub(Duration::from_nanos(100))
+            })),
+            after_cache: Some(Box::new(|deadline_at| {
+                deadline_at.checked_sub(Duration::from_nanos(1))
+            })),
+            ..RunHooks::default()
+        };
+        let before = runner.run_with_hooks(&plan, &mut before_hooks);
+        assert_eq!(before.status, ExecutionStatus::Success);
+        assert_eq!(
+            before.stdout,
+            "{\"severity\":\"info\",\"message\":\"ok\"}\n"
+        );
+        assert_eq!(before.exit_code, Some(0));
+        assert!(before.lean_output.is_some());
+        assert!(before.is_trusted_success());
+
+        for offset in [0i64, 1i64] {
+            let mut hooks = RunHooks {
+                after_classification: Some(Box::new(|deadline_at| {
+                    deadline_at.checked_sub(Duration::from_nanos(100))
+                })),
+                after_cache: Some(Box::new(move |deadline_at| {
+                    if offset == 0 {
+                        Some(deadline_at)
+                    } else {
+                        deadline_at.checked_add(Duration::from_nanos(1))
+                    }
+                })),
+                ..RunHooks::default()
+            };
+            let result = runner.run_with_hooks(&plan, &mut hooks);
+            assert_eq!(result.status, ExecutionStatus::Failure, "offset {offset}");
+            assert_eq!(
+                result.stdout, "{\"severity\":\"info\",\"message\":\"ok\"}\n",
+                "offset {offset}"
+            );
+            assert_eq!(
+                result.stderr, "deadline exceeded after 10s",
+                "offset {offset}"
+            );
+            assert_eq!(result.exit_code, Some(0), "offset {offset}");
+            assert!(!result.is_trusted_success(), "offset {offset}");
+            assert!(result.lean_output.is_none(), "offset {offset}");
+            assert!(result.smt_output.is_none(), "offset {offset}");
+        }
         let _ = fs::remove_dir_all(&root);
     }
 
