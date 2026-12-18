@@ -47,6 +47,12 @@ mod kani {
     }
     pub fn assert(condition: bool, message: &str) {
         println!("ASSERT_REACHED");
+        let hex = message
+            .as_bytes()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>();
+        println!("ASSERT_MESSAGE_HEX:{hex}");
         assert!(condition, "{}", message);
     }
 }
@@ -65,7 +71,11 @@ mod kani {
 
     fn build(source: &str, harness_name: &str, label: &str) -> Result<PathBuf, String> {
         let (source_path, binary_path) = artifact_paths(label);
-        let body = source.replace("#[kani::proof]", "");
+        let body = source
+            .lines()
+            .filter(|line| line.trim() != "#[kani::proof]")
+            .collect::<Vec<_>>()
+            .join("\n");
         let complete = format!("{SHIM}{body}\nfn main() {{ {harness_name}(); }}\n");
         fs::write(&source_path, complete)
             .map_err(|error| format!("write {}: {error}", source_path.display()))?;
@@ -237,6 +247,38 @@ fn assert_true_run(source: &str, harness_name: &str, label: &str) {
         !stdout.contains("PRUNED"),
         "{label}: true goal must not be pruned, stdout={stdout:?}"
     );
+}
+
+fn is_prohibited_control(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{0000}'..='\u{001F}'
+            | '\u{007F}'..='\u{009F}'
+            | '\u{061C}'
+            | '\u{200E}'
+            | '\u{200F}'
+            | '\u{2028}'
+            | '\u{2029}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2066}'..='\u{2069}'
+    )
+}
+
+fn decoded_assert_message(stdout: &str) -> Vec<u8> {
+    let prefix = "ASSERT_MESSAGE_HEX:";
+    let line = stdout
+        .lines()
+        .find(|line| line.starts_with(prefix))
+        .unwrap_or_else(|| panic!("missing assertion message bytes in stdout={stdout:?}"));
+    let hex = &line[prefix.len()..];
+    assert!(hex.len() % 2 == 0, "malformed hex message: {hex:?}");
+    (0..hex.len())
+        .step_by(2)
+        .map(|index| {
+            u8::from_str_radix(&hex[index..index + 2], 16)
+                .unwrap_or_else(|error| panic!("invalid hex message {hex:?}: {error}"))
+        })
+        .collect()
 }
 
 fn assert_false_run(source: &str, harness_name: &str, label: &str) {
@@ -1008,4 +1050,142 @@ fn defined_dependencies_checked_arithmetic_and_w4_still_compile() {
     );
     kani_shim_2024::compile(&w4_harness.source, &w4_harness.harness_name, "w4")
         .unwrap_or_else(|error| panic!("W4 harness must compile:\n{}\n{error}", w4_harness.source));
+}
+
+#[test]
+fn kani_direction_controls_are_escaped_in_literals_and_comments() {
+    fn check_harness(name: &str, property: &'static str, label: &str) -> String {
+        let mut obligation = goal(name, Term::bool(true));
+        obligation.property = property;
+        let harness = export_kani_harness(&obligation)
+            .unwrap_or_else(|error| panic!("{label}: export failed: {error}"));
+
+        let (code, stdout, stderr) =
+            kani_shim_2024::compile_and_run(&harness.source, &harness.harness_name, label, None)
+                .unwrap_or_else(|error| {
+                    panic!(
+                        "{label}: harness must compile and run:\n{}\n{error}",
+                        harness.source
+                    )
+                });
+        assert_eq!(
+            code,
+            Some(0),
+            "{label}: expected success, stdout={stdout:?} stderr={stderr:?}\n{}",
+            harness.source
+        );
+        assert!(
+            stdout.contains("ASSERT_REACHED"),
+            "{label}: assertion must be reached, stdout={stdout:?}"
+        );
+        assert!(
+            !stdout.contains("PRUNED"),
+            "{label}: true control must not be pruned, stdout={stdout:?}"
+        );
+        assert_eq!(
+            decoded_assert_message(&stdout),
+            name.as_bytes(),
+            "{label}: assertion message must decode to the original name bytes:\n{}",
+            harness.source
+        );
+
+        let lines: Vec<&str> = harness.source.split('\n').collect();
+        assert_eq!(
+            lines.len(),
+            7,
+            "{label}: metadata must remain on single physical lines:\n{}",
+            harness.source
+        );
+        for line in &lines {
+            assert!(
+                line.chars().all(|ch| !is_prohibited_control(ch)),
+                "{label}: raw control or direction character in line {line:?}:\n{}",
+                harness.source
+            );
+        }
+        assert!(
+            lines[3].starts_with("    // property: "),
+            "{label}: missing property comment:\n{}",
+            harness.source
+        );
+        assert!(
+            lines[4].starts_with("    kani::assert(true, "),
+            "{label}: missing assertion line:\n{}",
+            harness.source
+        );
+        harness.source
+    }
+
+    let name_cases = [
+        ("r6_direction", "x\u{202e}".to_string()),
+        (
+            "bidi_202a_202e",
+            "bidi_\u{202a}a\u{202b}b\u{202c}c\u{202d}d\u{202e}e".to_string(),
+        ),
+        (
+            "bidi_2066_2069",
+            "bidi_\u{2066}a\u{2067}b\u{2068}c\u{2069}d".to_string(),
+        ),
+        (
+            "quote_backslash_newline",
+            "quote\"backslash\\newline\nnext\r\t".to_string(),
+        ),
+        (
+            "controls",
+            "ctrl\u{0085}\u{007f}\u{0001}\u{009f}\u{2028}\u{2029}\u{061c}\u{200e}\u{200f}"
+                .to_string(),
+        ),
+        ("attribute_literal", "x#[kani::proof]".to_string()),
+        ("ordinary", "law".to_string()),
+    ];
+    for (label, name) in &name_cases {
+        let source = check_harness(name, "associativity", label);
+        if *label == "r6_direction" {
+            assert!(
+                source.contains("\\u{202e}"),
+                "exact R6 name must be escaped in the string literal:\n{source}"
+            );
+            assert!(
+                !source.contains('\u{202e}'),
+                "raw R6 direction control must not survive:\n{source}"
+            );
+        }
+        if *label == "quote_backslash_newline" {
+            assert!(
+                source.contains("\\\""),
+                "quote must remain escaped:\n{source}"
+            );
+            assert!(
+                source.contains("\\\\"),
+                "backslash must remain escaped:\n{source}"
+            );
+            assert!(
+                source.contains("\\n"),
+                "newline must remain escaped:\n{source}"
+            );
+        }
+        if *label == "ordinary" {
+            assert!(source.contains("kani::assert(true, \"law\");"));
+        }
+    }
+
+    let property_cases: &[&'static str] = &[
+        "associativity\nfn injected() {}\n//",
+        "direction \u{202e} \u{202a}\u{2066}\u{2069}",
+        "controls \r\t\u{0085}\u{007f}\u{0001}\u{009f}\u{2028}\u{2029}\u{061c}\u{200e}\u{200f}",
+        "ordinary λ; π →",
+    ];
+    for (index, property) in property_cases.iter().enumerate() {
+        let source = check_harness(
+            "property_case\u{202e}",
+            property,
+            &format!("property_{index}"),
+        );
+        if *property == "ordinary λ; π →" {
+            assert!(
+                source.contains("    // property: ordinary λ; π →\n"),
+                "ordinary Unicode and semicolons must remain readable:\n{source}"
+            );
+        }
+    }
 }
