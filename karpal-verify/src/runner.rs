@@ -4,7 +4,10 @@
 use crate::{
     Certificate, CommandKind, InvocationPlan, LeanCertificate, LeanTheorem, Obligation,
     SmtCertificate, TrustError, VerificationBackend,
-    json::{JsonRecordError, decode_quoted_string, decode_top_level_string_field},
+    json::{
+        JsonRecordError, JsonTranscriptPolicy, decode_quoted_string,
+        decode_top_level_string_fields_with_policy,
+    },
 };
 
 #[cfg(feature = "std")]
@@ -616,6 +619,7 @@ impl ExecutionResult {
                 found: Some(format!("{:?}", self.plan.kind)),
             });
         }
+        validate_direct_identity(&self.plan, binding, position)?;
         let expected = obligation.digest().map_err(TrustError::Invalid)?;
         let theorem_index = if binding.position() == Some(position)
             && binding.statement_digests().len() == 1
@@ -677,6 +681,59 @@ impl ExecutionResult {
         }
         Ok(Some(cert))
     }
+}
+
+/// Administrative position and module identity checks shared by direct
+/// certificate issuance and the report's mirrored consumer.
+pub(crate) fn validate_direct_identity(
+    plan: &InvocationPlan,
+    binding: &crate::PlanBinding,
+    position: usize,
+) -> Result<(), TrustError> {
+    match plan.kind {
+        CommandKind::Smt | CommandKind::Kani => {
+            if binding.position() != Some(position) || plan.obligation_id != Some(position) {
+                return Err(TrustError::Mismatch {
+                    expected: format!("position {position}"),
+                    found: Some(format!(
+                        "binding position {:?}, obligation id {:?}",
+                        binding.position(),
+                        plan.obligation_id
+                    )),
+                });
+            }
+        }
+        CommandKind::Lean => {
+            if binding.position().is_some() || plan.obligation_id.is_some() {
+                return Err(TrustError::Mismatch {
+                    expected: "position None".into(),
+                    found: Some(format!(
+                        "binding position {:?}, obligation id {:?}",
+                        binding.position(),
+                        plan.obligation_id
+                    )),
+                });
+            }
+            let actual_inputs = plan.input_files.join(", ");
+            let actual_operand = plan.args.last().map(String::as_str).unwrap_or("<none>");
+            let Some(module_name) = binding.module() else {
+                return Err(TrustError::Mismatch {
+                    expected: "module name (none)".into(),
+                    found: Some(format!(
+                        "module name; missing binding module identity; input {actual_inputs}; operand {actual_operand}"
+                    )),
+                });
+            };
+            crate::report::validate_module_path_and_operand(plan, binding, module_name, None)
+                .map_err(|reason| TrustError::Mismatch {
+                    expected: format!("module name {module_name}"),
+                    found: Some(format!(
+                        "{reason}; input {actual_inputs}; operand {actual_operand}"
+                    )),
+                })?;
+        }
+    }
+    Ok(())
 }
 
 /// Runner abstraction for dry-run and local-process verification.
@@ -2749,18 +2806,20 @@ std::thread_local! {
 
 /// Shared strict decode seam for runner-level JSON candidates, including
 /// nonmatching `[` candidates routed through the original-line decoder.
-fn decode_lean_reader_json(line: &str) -> Result<(String, String), JsonRecordError> {
+fn decode_lean_reader_json(
+    line: &str,
+) -> Result<(String, String, JsonTranscriptPolicy), JsonRecordError> {
     #[cfg(test)]
     LEAN_READER_DECODE_CALLS.with(|calls| calls.set(calls.get() + 1));
-    let severity = decode_top_level_string_field(line, "severity");
-    let message = decode_top_level_string_field(line, "message");
-    match (severity, message) {
-        (Ok(Some(severity)), Ok(Some(message)))
+    let (values, policy) =
+        decode_top_level_string_fields_with_policy(line, &["severity", "message"])?;
+    let mut values = values.into_iter();
+    match (values.next().flatten(), values.next().flatten()) {
+        (Some(severity), Some(message))
             if matches!(severity.as_str(), "info" | "warning" | "error") =>
         {
-            Ok((severity, message))
+            Ok((severity, message, policy))
         }
-        (Err(error), _) | (_, Err(error)) => Err(error),
         _ => Err(JsonRecordError::NotDiagnostic),
     }
 }
@@ -2768,15 +2827,25 @@ fn decode_lean_reader_json(line: &str) -> Result<(String, String), JsonRecordErr
 fn record_json_lean_diagnostic(
     severity: String,
     message: String,
+    policy: JsonTranscriptPolicy,
     diagnostics: &mut Vec<LeanDiagnostic>,
     theorem_hits: &mut BTreeSet<String>,
     sorry_count: &mut usize,
 ) {
-    if message.to_ascii_lowercase().contains("sorry") {
+    if policy.admission {
         *sorry_count += 1;
     }
     let hits = extract_theorem_hits(&message);
     theorem_hits.extend(hits.iter().cloned());
+    let diagnostic_is_error = severity == "error";
+    let synthetic = (policy.error_marker && !diagnostic_is_error).then(|| LeanDiagnostic {
+        file: None,
+        line: None,
+        column: None,
+        severity: "error".into(),
+        message: message.clone(),
+        theorem_hits: hits.clone(),
+    });
     diagnostics.push(LeanDiagnostic {
         file: None,
         line: None,
@@ -2785,6 +2854,9 @@ fn record_json_lean_diagnostic(
         message,
         theorem_hits: hits,
     });
+    if let Some(synthetic) = synthetic {
+        diagnostics.push(synthetic);
+    }
 }
 
 /// Parse Lean stdout/stderr into structured diagnostics and theorem references.
@@ -2818,9 +2890,10 @@ pub fn parse_lean_output(stdout: &str, stderr: &str) -> LeanOutput {
         };
         if first == '{' || first == '\u{feff}' {
             match decode_lean_reader_json(line) {
-                Ok((severity, message)) => record_json_lean_diagnostic(
+                Ok((severity, message, policy)) => record_json_lean_diagnostic(
                     severity,
                     message,
+                    policy,
                     &mut diagnostics,
                     &mut theorem_hits,
                     &mut sorry_count,
@@ -2857,9 +2930,10 @@ pub fn parse_lean_output(stdout: &str, stderr: &str) -> LeanOutput {
                 // original-line strict decoder before rejection; there is no
                 // permissive plain-text fallback.
                 match decode_lean_reader_json(line) {
-                    Ok((severity, message)) => record_json_lean_diagnostic(
+                    Ok((severity, message, policy)) => record_json_lean_diagnostic(
                         severity,
                         message,
+                        policy,
                         &mut diagnostics,
                         &mut theorem_hits,
                         &mut sorry_count,
@@ -4488,5 +4562,154 @@ mod tests {
         assert!(rejected.observation_matches());
         let first = rejected.with_rejection(ExecutionRejection::WrongSubject("statement".into()));
         assert_eq!(first.rejection_reason(), Some("foreign plan"));
+    }
+
+    #[test]
+    fn decode_lean_reader_json_requires_complete_diagnostic_before_policy() {
+        for record in [
+            r#"{"severity":"warning","data":"sorry"}"#,
+            r#"{"message":"error: failed","data":"sorry"}"#,
+            r#"{"severity":"bogus","message":"error: failed","data":"sorry"}"#,
+            r#"{"severity":"warning","message":false,"data":"sorry"}"#,
+            r#"{"severity":false,"message":"error: failed","data":"sorry"}"#,
+        ] {
+            assert_eq!(
+                decode_lean_reader_json(record),
+                Err(JsonRecordError::NotDiagnostic),
+                "record {record:?}"
+            );
+        }
+        let (severity, message, policy) =
+            decode_lean_reader_json(r#"{"severity":"info","message":"ok","data":"benign"}"#)
+                .expect("valid diagnostic record");
+        assert_eq!(severity, "info");
+        assert_eq!(message, "ok");
+        assert!(!policy.admission);
+        assert!(!policy.error_marker);
+    }
+
+    #[test]
+    fn direct_lean_identity_validator_rejects_malformed_and_unreachable_bindings() {
+        let obligation = Obligation::associativity(
+            "sum_assoc",
+            crate::Origin::new("karpal-core", "Semigroup for i32"),
+            crate::Sort::Int,
+            "combine",
+        );
+        let statement = obligation_digest(&obligation);
+        let module_digest = sha256_hex(b"module M\n");
+
+        let positional_plan = InvocationPlan {
+            kind: CommandKind::Lean,
+            executable: "tool".into(),
+            args: vec!["M.lean".into()],
+            working_directory: None,
+            input_files: vec!["M.lean".into()],
+            obligation_id: None,
+            binding: Some(crate::PlanBinding::for_statement_with_roles(
+                CommandKind::Lean,
+                0,
+                statement.clone(),
+                vec![module_digest.clone()],
+                Some(crate::LeanDriver::Direct),
+                None,
+            )),
+        };
+        let positional_binding = positional_plan.binding.as_ref().expect("binding");
+        let positional_error = validate_direct_identity(&positional_plan, positional_binding, 0)
+            .expect_err("Lean binding position Some must be refused");
+        assert!(
+            matches!(
+                &positional_error,
+                TrustError::Mismatch { expected, .. }
+                    if expected.to_ascii_lowercase().contains("position")
+            ),
+            "unexpected positional error: {positional_error:?}"
+        );
+
+        let moduleless_plan = InvocationPlan {
+            kind: CommandKind::Lean,
+            executable: "tool".into(),
+            args: vec!["M.lean".into()],
+            working_directory: None,
+            input_files: vec!["M.lean".into()],
+            obligation_id: None,
+            binding: Some(crate::PlanBinding::for_module_with_driver(
+                vec![module_digest.clone()],
+                vec![statement.clone()],
+                crate::LeanDriver::Direct,
+            )),
+        };
+        let moduleless_binding = moduleless_plan.binding.as_ref().expect("binding");
+        let moduleless_error = validate_direct_identity(&moduleless_plan, moduleless_binding, 0)
+            .expect_err("Lean binding module None must be refused");
+        match &moduleless_error {
+            TrustError::Mismatch { expected, found } => {
+                assert!(expected.contains("module name"), "{expected:?}");
+                let found = found.as_deref().expect("found detail");
+                assert!(found.contains("module name"), "{found:?}");
+                assert!(found.contains("M.lean"), "{found:?}");
+                assert_ne!(expected, found);
+            }
+            other => panic!("unexpected moduleless error: {other:?}"),
+        }
+
+        let lake_plan = InvocationPlan {
+            kind: CommandKind::Lean,
+            executable: "tool".into(),
+            args: vec!["env".into(), "lean".into(), "lean/M.lean".into()],
+            working_directory: Some("/project".into()),
+            input_files: vec![
+                "/project/lean/M.lean".into(),
+                "/project/lakefile.lean".into(),
+                "/project/lean-toolchain".into(),
+            ],
+            obligation_id: None,
+            binding: Some(crate::PlanBinding::for_module_with_identity(
+                vec![
+                    module_digest.clone(),
+                    sha256_hex(b"lakefile"),
+                    sha256_hex(b"lean-toolchain"),
+                ],
+                vec![statement],
+                crate::LeanDriver::LakeEnv,
+                "M".into(),
+            )),
+        };
+        let lake_binding = lake_plan.binding.as_ref().expect("binding");
+        assert_eq!(
+            validate_direct_identity(&lake_plan, lake_binding, 0),
+            Ok(())
+        );
+
+        let mut wrong_relative = lake_plan.clone();
+        wrong_relative.args[2] = "lean/Other.lean".into();
+        let wrong_relative_binding = wrong_relative.binding.as_ref().expect("binding");
+        match validate_direct_identity(&wrong_relative, wrong_relative_binding, 0) {
+            Err(TrustError::Mismatch { expected, found }) => {
+                assert!(expected.contains("module name"), "{expected:?}");
+                assert!(expected.contains('M'), "{expected:?}");
+                let found = found.as_deref().expect("found detail");
+                assert!(found.contains("module name"), "{found:?}");
+                assert!(found.contains("/project/lean/M.lean"), "{found:?}");
+                assert!(found.contains("lean/Other.lean"), "{found:?}");
+                assert_ne!(expected, found);
+            }
+            other => panic!("unexpected LakeEnv relative error: {other:?}"),
+        }
+
+        let mut wrong_inputs = lake_plan.clone();
+        wrong_inputs.input_files.swap(1, 2);
+        let wrong_inputs_binding = wrong_inputs.binding.as_ref().expect("binding");
+        match validate_direct_identity(&wrong_inputs, wrong_inputs_binding, 0) {
+            Err(TrustError::Mismatch { expected, found }) => {
+                assert!(expected == "module name M", "{expected:?}");
+                let found = found.as_deref().expect("found detail");
+                assert!(found.contains("/project/lean-toolchain"), "{found:?}");
+                assert!(found.contains("lean/M.lean"), "{found:?}");
+                assert_ne!(expected, found);
+            }
+            other => panic!("unexpected LakeEnv input-order error: {other:?}"),
+        }
     }
 }

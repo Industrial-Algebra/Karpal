@@ -122,6 +122,55 @@ pub struct JsonWorkReport {
     pub objects: Vec<JsonObjectWork>,
 }
 
+/// Streaming transcript-policy flags accumulated from the decoded string
+/// values of one complete diagnostic record. Object keys are excluded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct JsonTranscriptPolicy {
+    /// A decoded string value contained an ASCII-case-insensitive `sorry`.
+    pub admission: bool,
+    /// A decoded string value contained `: error:` anywhere, or `error:` at the
+    /// start of the value or after leading whitespace on one of its decoded
+    /// lines.
+    pub error_marker: bool,
+}
+
+impl JsonTranscriptPolicy {
+    fn observe_value(&mut self, value: &str) {
+        if !self.admission && ascii_contains_case_insensitive(value, b"sorry") {
+            self.admission = true;
+        }
+        if !self.error_marker && decoded_value_has_error_marker(value) {
+            self.error_marker = true;
+        }
+    }
+}
+
+fn ascii_contains_case_insensitive(haystack: &str, needle: &[u8]) -> bool {
+    if needle.is_empty() {
+        return true;
+    }
+    haystack
+        .as_bytes()
+        .windows(needle.len())
+        .any(|window| window.eq_ignore_ascii_case(needle))
+}
+
+fn ascii_starts_with_case_insensitive(text: &str, prefix: &[u8]) -> bool {
+    text.as_bytes()
+        .get(..prefix.len())
+        .is_some_and(|window| window.eq_ignore_ascii_case(prefix))
+}
+
+fn decoded_value_has_error_marker(value: &str) -> bool {
+    if ascii_contains_case_insensitive(value, b": error:") {
+        return true;
+    }
+    value.split(['\n', '\r']).any(|line| {
+        let trimmed = line.trim_start_matches(|ch: char| ch.is_whitespace());
+        ascii_starts_with_case_insensitive(trimmed, b"error:")
+    })
+}
+
 /// Decode a complete JSON string literal (`"…"`) using the same escape rules
 /// as [`decode_json_string_value`]. Any trailing characters after the closing
 /// quote, an unclosed string, or an invalid escape yields `None`.
@@ -221,13 +270,29 @@ pub fn decode_top_level_string_field_with_work(
     key: &str,
 ) -> (Result<Option<String>, JsonRecordError>, JsonWorkReport) {
     let mut parser = Parser::new(record);
-    let result = parser.parse_record(key);
+    let result = parser
+        .parse_record(&[key])
+        .map(|mut values| values.pop().unwrap_or(None));
     (
         result,
         JsonWorkReport {
             objects: parser.work,
         },
     )
+}
+
+/// Decode selected top-level string fields and return the streaming
+/// transcript-policy flags accumulated from every decoded string value only
+/// after the complete record structure validates. Missing fields return
+/// `Ok(None)`; non-string requested fields return `Err(NotDiagnostic)`.
+#[cfg(any(feature = "std", test))]
+pub(crate) fn decode_top_level_string_fields_with_policy(
+    record: &str,
+    keys: &[&str],
+) -> Result<(Vec<Option<String>>, JsonTranscriptPolicy), JsonRecordError> {
+    let mut parser = Parser::new(record);
+    let values = parser.parse_record(keys)?;
+    Ok((values, parser.policy))
 }
 
 fn malformed(reason: &'static str) -> JsonRecordError {
@@ -302,7 +367,7 @@ enum Frame {
         comparisons: Rc<Cell<usize>>,
         depth: usize,
         is_root: bool,
-        value_is_requested: bool,
+        requested_index: Option<usize>,
     },
 }
 
@@ -318,6 +383,7 @@ struct Parser<'a> {
     input: &'a str,
     pos: usize,
     work: Vec<JsonObjectWork>,
+    policy: JsonTranscriptPolicy,
 }
 
 impl<'a> Parser<'a> {
@@ -326,6 +392,7 @@ impl<'a> Parser<'a> {
             input,
             pos: 0,
             work: Vec::new(),
+            policy: JsonTranscriptPolicy::default(),
         }
     }
 
@@ -349,12 +416,16 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn parse_record(&mut self, requested_key: &str) -> Result<Option<String>, JsonRecordError> {
+    fn parse_record(
+        &mut self,
+        requested_keys: &[&str],
+    ) -> Result<Vec<Option<String>>, JsonRecordError> {
         let mut stack: Vec<Frame> = Vec::new();
         let mut root_started = false;
         let mut root_done = false;
         let mut root_is_object = false;
-        let mut requested_value: Option<String> = None;
+        let mut requested_values: Vec<Option<String>> =
+            (0..requested_keys.len()).map(|_| None).collect();
         let mut requested_non_string = false;
 
         loop {
@@ -425,12 +496,12 @@ impl<'a> Parser<'a> {
                 Frame::Object {
                     state,
                     is_root,
-                    value_is_requested,
+                    requested_index,
                     ..
                 } => {
                     let state = *state;
                     let is_root = *is_root;
-                    let value_is_requested = *value_is_requested;
+                    let requested_index = *requested_index;
                     match state {
                         ObjectState::FirstKeyOrEnd => {
                             self.skip_ws();
@@ -442,7 +513,7 @@ impl<'a> Parser<'a> {
                                     }
                                 }
                                 Some('"') => {
-                                    self.parse_object_key(&mut stack, requested_key)?;
+                                    self.parse_object_key(&mut stack, requested_keys)?;
                                 }
                                 Some(_) => return Err(malformed("expected object key")),
                                 None => return Err(JsonRecordError::Incomplete),
@@ -452,7 +523,7 @@ impl<'a> Parser<'a> {
                             self.skip_ws();
                             match self.peek() {
                                 Some('"') => {
-                                    self.parse_object_key(&mut stack, requested_key)?;
+                                    self.parse_object_key(&mut stack, requested_keys)?;
                                 }
                                 Some(_) => return Err(malformed("expected object key")),
                                 None => return Err(JsonRecordError::Incomplete),
@@ -470,15 +541,15 @@ impl<'a> Parser<'a> {
                             }
                         }
                         ObjectState::Value => {
-                            let requested_here = is_root && value_is_requested;
+                            let requested_here = is_root.then_some(requested_index).flatten();
                             match self.parse_value_start(&mut stack, false)? {
                                 ValueStart::Scalar {
                                     is_string,
                                     string_value,
                                 } => {
-                                    if requested_here {
+                                    if let Some(index) = requested_here {
                                         if is_string {
-                                            requested_value = string_value;
+                                            requested_values[index] = string_value;
                                         } else {
                                             requested_non_string = true;
                                         }
@@ -487,7 +558,7 @@ impl<'a> Parser<'a> {
                                     clear_object_requested(&mut stack, top);
                                 }
                                 ValueStart::Opened => {
-                                    if requested_here {
+                                    if requested_here.is_some() {
                                         requested_non_string = true;
                                     }
                                     clear_object_requested(&mut stack, top);
@@ -519,7 +590,7 @@ impl<'a> Parser<'a> {
         if !root_is_object || requested_non_string {
             return Err(JsonRecordError::NotDiagnostic);
         }
-        Ok(requested_value)
+        Ok(requested_values)
     }
 
     fn parse_value_start(
@@ -534,6 +605,7 @@ impl<'a> Parser<'a> {
         match ch {
             '"' => {
                 let value = self.parse_string()?;
+                self.policy.observe_value(&value);
                 Ok(ValueStart::Scalar {
                     is_string: true,
                     string_value: Some(value),
@@ -579,7 +651,7 @@ impl<'a> Parser<'a> {
                     comparisons: Rc::new(Cell::new(0)),
                     depth,
                     is_root,
-                    value_is_requested: false,
+                    requested_index: None,
                 });
                 Ok(ValueStart::Opened)
             }
@@ -601,7 +673,7 @@ impl<'a> Parser<'a> {
     fn parse_object_key(
         &mut self,
         stack: &mut [Frame],
-        requested_key: &str,
+        requested_keys: &[&str],
     ) -> Result<(), JsonRecordError> {
         self.skip_ws();
         if self.peek() != Some('"') {
@@ -614,11 +686,15 @@ impl<'a> Parser<'a> {
             keys,
             comparisons,
             is_root,
-            value_is_requested,
+            requested_index,
             ..
         } = &mut stack[top]
         {
-            *value_is_requested = *is_root && field == requested_key;
+            *requested_index = if *is_root {
+                requested_keys.iter().position(|key| *key == field.as_str())
+            } else {
+                None
+            };
             let key = CountedKey::new(field, Rc::clone(comparisons));
             if !keys.insert(key) {
                 return Err(JsonRecordError::Duplicate);
@@ -648,11 +724,11 @@ impl<'a> Parser<'a> {
                 Frame::Array { state } => *state = ArrayState::CommaOrEnd,
                 Frame::Object {
                     state,
-                    value_is_requested,
+                    requested_index,
                     ..
                 } => {
                     *state = ObjectState::CommaOrEnd;
-                    *value_is_requested = false;
+                    *requested_index = None;
                 }
             }
             false
@@ -814,10 +890,10 @@ fn set_object_state(stack: &mut [Frame], top: usize, state: ObjectState) {
 
 fn clear_object_requested(stack: &mut [Frame], top: usize) {
     if let Frame::Object {
-        value_is_requested, ..
+        requested_index, ..
     } = &mut stack[top]
     {
-        *value_is_requested = false;
+        *requested_index = None;
     }
 }
 
@@ -944,6 +1020,77 @@ mod tests {
         assert_eq!(
             decode_json_string_value(r#"{ "k" : "v" }"#, "k").as_deref(),
             Some("v")
+        );
+    }
+
+    #[test]
+    fn streaming_policy_observes_values_not_keys_and_decodes_escapes() {
+        let (values, policy) = decode_top_level_string_fields_with_policy(
+            r#"{"severity":"info","message":"ok","sorry":"benign","error:":"benign"}"#,
+            &["severity"],
+        )
+        .expect("valid record");
+        assert_eq!(values[0].as_deref(), Some("info"));
+        assert_eq!(policy, JsonTranscriptPolicy::default());
+
+        let (_, policy) = decode_top_level_string_fields_with_policy(
+            r#"{"severity":"warning","message":"ok","data":{"note":"\u0073orry"}}"#,
+            &["severity"],
+        )
+        .expect("valid nested record");
+        assert!(policy.admission);
+        assert!(!policy.error_marker);
+
+        let (_, policy) = decode_top_level_string_fields_with_policy(
+            r#"{"severity":"warning","message":"ok\n  ERROR: failed"}"#,
+            &["severity"],
+        )
+        .expect("valid multiline record");
+        assert!(!policy.admission);
+        assert!(policy.error_marker);
+
+        let (values, policy) = decode_top_level_string_fields_with_policy(
+            r#"{"severity":"info","message":"prefix: ERROR: suffix","aux":"sorry"}"#,
+            &["severity", "message"],
+        )
+        .expect("valid two-field record");
+        assert_eq!(values[0].as_deref(), Some("info"));
+        assert_eq!(values[1].as_deref(), Some("prefix: ERROR: suffix"));
+        assert!(policy.admission);
+        assert!(policy.error_marker);
+    }
+
+    #[test]
+    fn streaming_policy_is_not_returned_for_malformed_records() {
+        assert!(matches!(
+            decode_top_level_string_fields_with_policy(
+                r#"{"severity":"info","message":"sorry","bad":-}"#,
+                &["severity"]
+            ),
+            Err(JsonRecordError::Malformed { .. })
+        ));
+        assert!(matches!(
+            decode_top_level_string_fields_with_policy(
+                r#"[{"severity":"info","message":"error: sorry"}]"#,
+                &["severity"]
+            ),
+            Err(JsonRecordError::NotDiagnostic)
+        ));
+    }
+
+    #[test]
+    fn generic_missing_and_non_string_field_semantics_are_preserved() {
+        assert_eq!(
+            decode_top_level_string_field(r#"{"severity":"info"}"#, "message"),
+            Ok(None)
+        );
+        assert_eq!(
+            decode_top_level_string_field(r#"{"severity":"info","message":"ok"}"#, "absent"),
+            Ok(None)
+        );
+        assert_eq!(
+            decode_top_level_string_field(r#"{"severity":false}"#, "severity"),
+            Err(JsonRecordError::NotDiagnostic)
         );
     }
 }

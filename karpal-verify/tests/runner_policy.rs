@@ -11,11 +11,11 @@ use std::path::Path;
 use std::sync::Mutex;
 
 use karpal_verify::{
-    ArtifactKind, ArtifactLayout, CommandKind, DryRunner, ExecutionResult, ExecutionResultFields,
-    ExecutionStatus, LeanConfig, LocalProcessRunner, Obligation, ObligationBundle,
-    ObligationReport, Origin, SmtConfig, SmtOutput, SmtVerdict, Sort, SymbolDeclaration, Term,
-    TrustError, VerificationReport, VerificationTier, VerifierRunner, dry_run_bundle_artifacts,
-    parse_lean_output, write_bundle_artifacts,
+    ArtifactBatch, ArtifactKind, ArtifactLayout, CommandKind, DryRunner, ExecutionAuthority,
+    ExecutionResult, ExecutionResultFields, ExecutionStatus, LeanConfig, LocalProcessRunner,
+    Obligation, ObligationBundle, ObligationReport, Origin, SmtConfig, SmtOutput, SmtVerdict, Sort,
+    SymbolDeclaration, Term, TrustError, VerificationReport, VerificationTier, VerifierRunner,
+    dry_run_bundle_artifacts, parse_lean_output, write_bundle_artifacts,
 };
 
 #[cfg(unix)]
@@ -497,4 +497,284 @@ fn strict_transcript_candidates_are_untrusted_observed_failures() {
     );
     assert_eq!(valid_json.status, ExecutionStatus::Success);
     assert!(valid_json.is_trusted_success());
+}
+
+#[cfg(unix)]
+fn direct_obligation(name: &str) -> Obligation {
+    Obligation::for_property::<karpal_proof::IsAssociative>(
+        name,
+        Origin::new("crate", "item"),
+        VerificationTier::External,
+        Term::eq(Term::app("k", []), Term::int(1)),
+    )
+    .with_symbol(SymbolDeclaration::constant_defined(
+        "k",
+        Sort::Int,
+        Term::int(1),
+    ))
+}
+
+#[cfg(unix)]
+static NEXT_DIR_ID: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+#[cfg(unix)]
+struct TempDir(std::path::PathBuf);
+
+#[cfg(unix)]
+impl TempDir {
+    fn new(label: &str) -> Self {
+        const MAX_ATTEMPTS: usize = 1024;
+        let base = NEXT_DIR_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let pid = std::process::id();
+        for attempt in 0..MAX_ATTEMPTS {
+            let id = base + attempt;
+            let root = std::env::temp_dir()
+                .join(format!("karpal-verify-runner-policy-{label}-{pid}-{id}"));
+            match std::fs::create_dir(&root) {
+                Ok(()) => return Self(root),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(error) => panic!("direct fixture root {}: {error}", root.display()),
+            }
+        }
+        panic!(
+            "could not claim a unique direct fixture root for {label} after {MAX_ATTEMPTS} attempts"
+        );
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+#[cfg(unix)]
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[cfg(unix)]
+fn direct_batch(root: &Path, bundle: &ObligationBundle, module: &str) -> ArtifactBatch {
+    use std::os::unix::fs::PermissionsExt;
+    let tool = root.join("tool.sh");
+    std::fs::write(
+        &tool,
+        "#!/bin/sh\nset -e\ncase \"$1\" in --version|-version) printf 'fixture 1\\n'; exit 0;; --harness) cat \"$3\" >/dev/null; printf 'VERIFICATION:- SUCCESSFUL\\n'; exit 0;; *) cat \"$1\" >/dev/null; printf 'unsat\\n'; exit 0;; esac\n",
+    )
+    .expect("direct tool write");
+    let mut permissions = std::fs::metadata(&tool).expect("metadata").permissions();
+    permissions.set_mode(0o755);
+    std::fs::set_permissions(&tool, permissions).expect("chmod");
+    let tool = tool.to_str().expect("tool path UTF-8");
+    let mut batch = write_bundle_artifacts(
+        bundle,
+        &ArtifactLayout::new(root.join("artifacts")),
+        module,
+        &SmtConfig::new(tool),
+        &LeanConfig::new(tool),
+    )
+    .expect("direct artifacts");
+    for plan in &mut batch.plans {
+        if plan.kind == CommandKind::Kani {
+            plan.executable = tool.to_string();
+        }
+    }
+    batch
+}
+
+fn assert_position_mismatch(error: TrustError, context: &str) {
+    match error {
+        TrustError::Mismatch { expected, found } => {
+            assert!(
+                expected.to_ascii_lowercase().contains("position"),
+                "{context}: expected detail must name position, got {expected:?}"
+            );
+            assert!(
+                found
+                    .as_deref()
+                    .is_some_and(|value| value.to_ascii_lowercase().contains("position")),
+                "{context}: found detail must name position, got {found:?}"
+            );
+        }
+        other => panic!("{context}: expected position Mismatch, got {other:?}"),
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn direct_certificate_requires_smt_kani_position() {
+    let bundle = ObligationBundle::new("two", Origin::new("crate", "item"))
+        .with(direct_obligation("alpha"))
+        .with(direct_obligation("beta"));
+    let alpha = &bundle.obligations()[0];
+    let beta = &bundle.obligations()[1];
+    let root = TempDir::new("direct-position");
+    let batch = direct_batch(root.path(), &bundle, "M");
+
+    for kind in [CommandKind::Smt, CommandKind::Kani] {
+        let plan0 = batch
+            .plans
+            .iter()
+            .find(|plan| plan.kind == kind && plan.obligation_id == Some(0))
+            .expect("row 0 plan")
+            .clone();
+        let plan1 = batch
+            .plans
+            .iter()
+            .find(|plan| plan.kind == kind && plan.obligation_id == Some(1))
+            .expect("row 1 plan")
+            .clone();
+
+        let control0 = LocalProcessRunner::new().run(&plan0);
+        assert!(control0.is_trusted_success(), "{kind:?} row 0 control");
+        assert!(
+            control0
+                .certificate_for(0, alpha)
+                .expect("matching identity")
+                .is_some(),
+            "{kind:?} row 0 control certifies"
+        );
+        for obligation_id in [Some(9), None] {
+            let mut mutated = plan0.clone();
+            mutated.obligation_id = obligation_id;
+            let result = LocalProcessRunner::new().run(&mutated);
+            assert!(result.is_observed(), "{kind:?} observed");
+            assert_position_mismatch(
+                result
+                    .certificate_for(0, alpha)
+                    .expect_err("wrong obligation id must not certify"),
+                &format!("{kind:?} row 0 obligation_id={obligation_id:?}"),
+            );
+        }
+
+        let control1 = LocalProcessRunner::new().run(&plan1);
+        assert!(control1.is_trusted_success(), "{kind:?} row 1 control");
+        assert!(
+            control1
+                .certificate_for(1, beta)
+                .expect("matching row 1 identity")
+                .is_some(),
+            "{kind:?} nonzero row control certifies"
+        );
+        assert_position_mismatch(
+            control1
+                .certificate_for(0, alpha)
+                .expect_err("row 1 cannot serve row 0"),
+            &format!("{kind:?} nonzero row wrong request"),
+        );
+        for obligation_id in [Some(9), Some(0), None] {
+            let mut mutated = plan1.clone();
+            mutated.obligation_id = obligation_id;
+            let result = LocalProcessRunner::new().run(&mutated);
+            assert!(result.is_observed(), "{kind:?} row 1 observed");
+            assert_position_mismatch(
+                result
+                    .certificate_for(1, beta)
+                    .expect_err("mutated row 1 must not certify"),
+                &format!("{kind:?} row 1 obligation_id={obligation_id:?}"),
+            );
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn receipt_precedence_precedes_identity() {
+    let bundle =
+        ObligationBundle::new("one", Origin::new("crate", "item")).with(direct_obligation("alpha"));
+    let obligation = &bundle.obligations()[0];
+    let root = TempDir::new("receipt-precedence");
+    let batch = direct_batch(root.path(), &bundle, "M");
+    let plan = batch
+        .plans
+        .iter()
+        .find(|plan| plan.kind == CommandKind::Smt && plan.obligation_id == Some(0))
+        .expect("SMT plan")
+        .clone();
+    let mut plan9 = plan.clone();
+    plan9.obligation_id = Some(9);
+    let control = LocalProcessRunner::new().run(&plan);
+    assert!(control.is_trusted_success());
+    let identity_invalid = LocalProcessRunner::new().run(&plan9);
+    assert!(identity_invalid.is_observed());
+    assert!(identity_invalid.is_trusted_success());
+    assert_position_mismatch(
+        identity_invalid
+            .certificate_for(0, obligation)
+            .expect_err("identity-invalid control must require precedence"),
+        "identity invalid baseline",
+    );
+
+    // Private rejection precedes identity.
+    struct ForeignPlanRunner;
+    impl VerifierRunner for ForeignPlanRunner {
+        fn run(&self, plan: &karpal_verify::InvocationPlan) -> ExecutionResult {
+            let mut foreign = plan.clone();
+            foreign.obligation_id = Some(9);
+            LocalProcessRunner::new().run(&foreign)
+        }
+    }
+    let rejected = ForeignPlanRunner
+        .run_all(std::slice::from_ref(&plan))
+        .into_iter()
+        .next()
+        .expect("foreign result");
+    assert_eq!(rejected.rejection_reason(), Some("foreign plan"));
+    assert_eq!(
+        rejected.certificate_for(0, obligation),
+        Err(TrustError::Rejected {
+            reason: "foreign plan".into()
+        })
+    );
+
+    // Unobserved precedes identity.
+    let mut unobserved_fields = control.fields();
+    unobserved_fields.plan = plan9.clone();
+    let unobserved = ExecutionResult::from_fields(unobserved_fields);
+    assert!(!unobserved.is_observed());
+    assert_eq!(
+        unobserved.certificate_for(0, obligation),
+        Err(TrustError::Unobserved)
+    );
+
+    // Execution changed precedes identity.
+    let mut changed = identity_invalid.clone();
+    changed.stdout.push(' ');
+    assert!(!changed.observation_matches());
+    assert_eq!(
+        changed.certificate_for(0, obligation),
+        Err(TrustError::ExecutionChanged)
+    );
+
+    // Unbound precedes identity, using an actual runner outcome for a plan
+    // without an export-derived binding.
+    let mut unbound_plan = plan.clone();
+    unbound_plan.binding = None;
+    unbound_plan.obligation_id = Some(9);
+    let unbound = LocalProcessRunner::new().run(&unbound_plan);
+    assert!(unbound.is_observed());
+    assert!(unbound.observation_matches());
+    assert_eq!(unbound.authority(), ExecutionAuthority::ObservedOnly);
+    assert_eq!(
+        unbound.certificate_for(0, obligation),
+        Err(TrustError::Unbound)
+    );
+
+    // Not checking precedes identity, using an actual observed runner refusal
+    // whose authority is ObservedOnly while its plan retains invalid identity.
+    let missing_path = root.path().join("missing.smt2");
+    let missing_path = missing_path.to_string_lossy().into_owned();
+    let mut not_checking_plan = plan9.clone();
+    not_checking_plan.input_files[0] = missing_path.clone();
+    if let Some(last) = not_checking_plan.args.last_mut() {
+        *last = missing_path;
+    }
+    let not_checking = LocalProcessRunner::new().run(&not_checking_plan);
+    assert!(not_checking.is_observed());
+    assert!(not_checking.observation_matches());
+    assert_eq!(not_checking.authority(), ExecutionAuthority::ObservedOnly);
+    assert_eq!(
+        not_checking.certificate_for(0, obligation),
+        Err(TrustError::NotChecking)
+    );
 }

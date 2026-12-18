@@ -11,7 +11,9 @@ use alloc::{
 #[cfg(feature = "std")]
 use std::string::String;
 
-use crate::{Obligation, ObligationError, hash::sha256_hex};
+#[cfg(any(feature = "std", test))]
+use crate::hash::sha256_hex;
+use crate::{Obligation, ObligationError};
 
 use karpal_proof::Proven;
 
@@ -183,6 +185,7 @@ impl Certificate {
 
 /// Digest of an obligation already validated by the caller (exporters, plan
 /// construction). Prefer [`Obligation::digest`] at public boundaries.
+#[cfg(any(feature = "std", test))]
 pub(crate) fn obligation_digest(obligation: &Obligation) -> String {
     sha256_hex(obligation.canonical().as_bytes())
 }

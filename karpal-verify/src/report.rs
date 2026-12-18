@@ -336,7 +336,7 @@ fn normalize_report_path(path: &std::path::Path) -> Option<std::path::PathBuf> {
     Some(normalized)
 }
 
-fn validate_module_path_and_operand(
+pub(crate) fn validate_module_path_and_operand(
     plan: &crate::InvocationPlan,
     binding: &crate::PlanBinding,
     module_name: &str,
@@ -688,6 +688,7 @@ fn certificate_for_row_with_trust(
             found: Some(format!("{:?}", result.plan.kind)),
         });
     }
+    crate::runner::validate_direct_identity(&result.plan, binding, position)?;
     let expected = obligation.digest().map_err(crate::TrustError::Invalid)?;
     let theorem_index = if binding.position() == Some(position)
         && binding.statement_digests().len() == 1

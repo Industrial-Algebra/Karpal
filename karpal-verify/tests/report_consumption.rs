@@ -118,7 +118,7 @@ fn write_tool(root: &Path, name: &str, body: &str) -> PathBuf {
     fs::write(
         &path,
         format!(
-            "#!/bin/sh\ncase \"$1\" in --version|-version) echo 'fixture 1'; exit 0;; esac\n{body}"
+            "#!/bin/sh\nset -e\ncase \"$1\" in --version|-version) echo 'fixture 1'; exit 0;; esac\n{body}"
         ),
     )
     .expect("tool write");
@@ -134,7 +134,7 @@ fn overwrite_tool(path: &Path, body: &str) {
     fs::write(
         path,
         format!(
-            "#!/bin/sh\ncase \"$1\" in --version|-version) echo 'fixture 1'; exit 0;; esac\n{body}"
+            "#!/bin/sh\nset -e\ncase \"$1\" in --version|-version) echo 'fixture 1'; exit 0;; esac\n{body}"
         ),
     )
     .expect("rewrite tool");
@@ -2708,5 +2708,222 @@ fn module_stored_refusal_origin_is_not_deduplicated_by_reason_text() {
             backend == "lean" && id.is_none() && reason == "execution changed"
         }),
         "shared module execution failure must deduplicate: {entries:?}"
+    );
+}
+
+fn assert_module_name_mismatch(
+    error: TrustError,
+    expected_module: &str,
+    actual_input: &str,
+    actual_operand: &str,
+    context: &str,
+) {
+    match error {
+        TrustError::Mismatch { expected, found } => {
+            assert!(
+                expected.contains("module name"),
+                "{context}: expected classification must remain module name, got {expected:?}"
+            );
+            assert!(
+                expected.contains(expected_module),
+                "{context}: expected detail must name binding module {expected_module:?}, got {expected:?}"
+            );
+            let found = found.expect("{context}: found detail");
+            assert!(
+                found.contains("module name"),
+                "{context}: found classification must remain module name, got {found:?}"
+            );
+            assert!(
+                found.contains(actual_input),
+                "{context}: found detail must name actual input {actual_input:?}, got {found:?}"
+            );
+            assert!(
+                found.contains(actual_operand),
+                "{context}: found detail must name actual operand {actual_operand:?}, got {found:?}"
+            );
+            assert_ne!(
+                expected, found,
+                "{context}: details must not be identical labels"
+            );
+        }
+        other => panic!("{context}: expected module-name Mismatch, got {other:?}"),
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn direct_certificate_requires_lean_module_identity() {
+    let bundle = bundle_with(&["alpha"]);
+    let obligation = &bundle.obligations()[0];
+    let root = TempDir::new("direct-lean-module");
+    let artifacts = fixture_batch(&bundle, root.path(), "M");
+    let lean_index = artifacts
+        .plans
+        .iter()
+        .position(|plan| plan.kind == CommandKind::Lean)
+        .expect("Lean plan");
+    let m_plan = artifacts.plans[lean_index].clone();
+
+    // Original M.lean control certifies direct, slot and module APIs.
+    let m_result = LocalProcessRunner::new().run(&m_plan);
+    assert!(m_result.is_trusted_success());
+    let cert = m_result
+        .certificate_for(0, obligation)
+        .expect("matching Lean module identity")
+        .expect("M.lean control certificate");
+    assert_eq!(cert.backend, "lean4");
+    assert!(cert.witness_ref.ends_with(":0"));
+    assert!(matches!(
+        check_slot(Some(&m_result), CommandKind::Lean, Some(0), obligation),
+        SlotCheck::Certified(_)
+    ));
+    assert!(matches!(
+        module_check(Some(&m_result), &bundle),
+        SlotCheck::Certified(_)
+    ));
+
+    // Copy identical bytes to Other.lean and edit input/final operand before
+    // running. The bound module identity is still M, so direct issuance and
+    // both consumption APIs reject with module name.
+    let module_path = PathBuf::from(&m_plan.input_files[0]);
+    let other_path = module_path.with_file_name("Other.lean");
+    fs::copy(&module_path, &other_path).expect("copy identical module bytes");
+    let mut renamed = m_plan.clone();
+    renamed.input_files[0] = other_path.to_string_lossy().into_owned();
+    *renamed.args.last_mut().expect("final operand") = "Other.lean".into();
+    let renamed_result = LocalProcessRunner::new().run(&renamed);
+    assert!(
+        renamed_result.is_observed() && renamed_result.is_trusted_success(),
+        "copied identical bytes still describe a successful checking invocation"
+    );
+    assert_module_name_mismatch(
+        renamed_result
+            .certificate_for(0, obligation)
+            .expect_err("Other.lean must not receive a direct certificate"),
+        "M",
+        other_path.to_str().expect("Other path UTF-8"),
+        "Other.lean",
+        "Other.lean direct issuance",
+    );
+    assert_eq!(
+        check_slot(
+            Some(&renamed_result),
+            CommandKind::Lean,
+            Some(0),
+            obligation
+        ),
+        SlotCheck::WrongSlot("module name".into())
+    );
+    assert_eq!(
+        module_check(Some(&renamed_result), &bundle),
+        SlotCheck::WrongSlot("module name".into())
+    );
+
+    // Matching-ID Lean controls: both positions are None and the requested
+    // index selects the ordered theorem digest.
+    let two = bundle_with(&["alpha", "beta"]);
+    let two_root = TempDir::new("direct-lean-two");
+    let two_artifacts = fixture_batch(&two, two_root.path(), "M");
+    let two_plan = two_artifacts
+        .plans
+        .iter()
+        .find(|plan| plan.kind == CommandKind::Lean)
+        .expect("two-row Lean plan")
+        .clone();
+    let two_result = LocalProcessRunner::new().run(&two_plan);
+    assert!(two_result.is_trusted_success());
+    assert!(
+        two_result
+            .certificate_for(0, &two.obligations()[0])
+            .expect("alpha row 0")
+            .is_some()
+    );
+    assert!(
+        two_result
+            .certificate_for(1, &two.obligations()[1])
+            .expect("beta row 1")
+            .is_some()
+    );
+    assert!(matches!(
+        two_result.certificate_for(1, &two.obligations()[0]),
+        Err(TrustError::Mismatch { .. })
+    ));
+
+    // A Lean plan whose positions are not both None cannot issue a direct
+    // certificate even when the theorem digest would otherwise match.
+    let mut positional = two_plan.clone();
+    positional.obligation_id = Some(0);
+    let positional_result = LocalProcessRunner::new().run(&positional);
+    assert!(positional_result.is_observed());
+    match positional_result
+        .certificate_for(0, &two.obligations()[0])
+        .expect_err("Lean Some position must be refused")
+    {
+        TrustError::Mismatch { expected, found } => {
+            assert!(expected.to_ascii_lowercase().contains("position"));
+            assert!(
+                found
+                    .as_deref()
+                    .is_some_and(|value| value.to_ascii_lowercase().contains("position"))
+            );
+        }
+        other => panic!("expected position Mismatch, got {other:?}"),
+    }
+    assert_eq!(
+        check_slot(
+            Some(&positional_result),
+            CommandKind::Lean,
+            Some(0),
+            &two.obligations()[0]
+        ),
+        SlotCheck::WrongSlot("position".into())
+    );
+
+    // LakeEnv relative module and three ordered inputs are validated by direct
+    // issuance via the same module path/operand seam.
+    let lake_root = TempDir::new("direct-lean-lake");
+    let lake_tool = write_tool(
+        lake_root.path(),
+        "lake-lean-tool.sh",
+        "cat \"$3\" lakefile.lean lean-toolchain >/dev/null\nexit 0\n",
+    );
+    let lake_tool = lake_tool.to_str().expect("lake tool UTF-8").to_string();
+    let lake_config = LeanConfig {
+        executable: "lean".into(),
+        args: Vec::new(),
+        driver: LeanDriver::LakeEnv,
+        lake_executable: lake_tool.clone(),
+        lake_args: Vec::new(),
+    };
+    let lake_batch = write_bundle_artifacts(
+        &bundle,
+        &ArtifactLayout::new(lake_root.path().join("artifacts")),
+        "M",
+        &SmtConfig::new(&lake_tool),
+        &lake_config,
+    )
+    .expect("lake artifacts");
+    let lake_plan = lake_batch
+        .plans
+        .iter()
+        .find(|plan| plan.kind == CommandKind::Lean)
+        .expect("LakeEnv Lean plan")
+        .clone();
+    assert_eq!(lake_plan.input_files.len(), 3);
+    assert_eq!(lake_plan.args, ["env", "lean", "lean/M.lean"]);
+    let lake_result = LocalProcessRunner::new().run(&lake_plan);
+    assert_eq!(
+        lake_result.status,
+        ExecutionStatus::Success,
+        "stderr: {}",
+        lake_result.stderr
+    );
+    assert!(lake_result.is_trusted_success());
+    assert!(
+        lake_result
+            .certificate_for(0, obligation)
+            .expect("matching LakeEnv identity")
+            .is_some(),
+        "genuine LakeEnv control certifies"
     );
 }
