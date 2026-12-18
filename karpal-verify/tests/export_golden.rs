@@ -140,7 +140,7 @@ fn verification_report_json_files_match_expected_shape() {
 
     assert_eq!(
         report_json
-            .matches("\"kani\":{\"status\":\"unrun\"}")
+            .matches("\"kani\":{\"status\":\"unrun\",\"outcome\":\"unrun\"")
             .count(),
         3,
         "opaque Kani rows must serialize as unrun"
@@ -150,7 +150,7 @@ fn verification_report_json_files_match_expected_shape() {
         "opaque rows must not carry Kani artifact paths"
     );
     assert_eq!(
-        report_markdown.matches("| unrun |").count(),
+        report_markdown.matches("| unrun (trusted=false").count(),
         3,
         "opaque Kani cells must render as unrun"
     );

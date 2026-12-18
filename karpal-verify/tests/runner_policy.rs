@@ -331,6 +331,7 @@ fn report_of(result: Option<ExecutionResult>) -> VerificationReport {
             lean_certificate: None,
         }],
         lean_module: None,
+        additional_failures: Vec::new(),
     }
 }
 

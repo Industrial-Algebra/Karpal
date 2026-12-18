@@ -622,6 +622,7 @@ mod tests {
                 lean_certificate: None,
             }],
             lean_module: None,
+            additional_failures: Vec::new(),
         };
 
         // A status field with no transcript behind it is not external evidence: the

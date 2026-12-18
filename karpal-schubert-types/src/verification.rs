@@ -112,5 +112,6 @@ pub fn verify_schubert() -> VerificationReport {
         root: String::from("karpal-schubert-types"),
         obligations,
         lean_module: None,
+        additional_failures: Vec::new(),
     }
 }

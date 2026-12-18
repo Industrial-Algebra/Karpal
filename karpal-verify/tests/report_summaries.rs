@@ -173,11 +173,11 @@ fn opaque_rows_keep_dry_run_serialization_without_kani() {
     assert_eq!(report.unrun_count(), 1);
     let row_json = report.obligations[0].to_json();
     assert!(
-        row_json.contains("\"kani\":{\"status\":\"unrun\"}"),
+        row_json.contains("\"kani\":{\"status\":\"unrun\",\"outcome\":\"unrun\""),
         "unexpected opaque row json: {row_json}"
     );
     assert!(
-        row_json.contains("\"smt\":{\"status\":\"dryrun\""),
+        row_json.contains("\"smt\":{\"status\":\"dryrun\",\"outcome\":\"dryrun\""),
         "SMT dry-run serialization remains: {row_json}"
     );
     let _ = fs::remove_dir_all(&dir);
@@ -426,12 +426,13 @@ fn a_result_in_the_wrong_backend_slot_fails_that_row() {
     );
     assert_eq!(
         row_json.matches("\"trusted\":false").count(),
-        2,
-        "both row backends must be untrusted: {row_json}"
+        3,
+        "all row backends must be untrusted: {row_json}"
     );
     let report_json = report.to_json();
     assert!(
-        report_json.contains("\"lean\":{\"status\":\"unsat\",\"trusted\":false"),
+        report_json
+            .contains("\"lean\":{\"status\":\"unsat\",\"outcome\":\"failed\",\"trusted\":false"),
         "module must be untrusted: {report_json}"
     );
     assert!(!report.is_success());
@@ -825,7 +826,8 @@ fn renderers_report_only_certified_slots_as_trusted() {
     let row = &report.obligations[0];
     let row_json = row.to_json();
     assert!(
-        row_json.contains("\"smt\":{\"status\":\"failure\",\"trusted\":false")
+        row_json
+            .contains("\"smt\":{\"status\":\"failure\",\"outcome\":\"failed\",\"trusted\":false")
             && row_json.contains("\"reason\":\"not checking\""),
         "unexpected row json: {row_json}"
     );
@@ -837,7 +839,8 @@ fn renderers_report_only_certified_slots_as_trusted() {
     );
     let report_json = report.to_json();
     assert!(
-        report_json.contains("\"smt\":{\"status\":\"failure\",\"trusted\":false")
+        report_json
+            .contains("\"smt\":{\"status\":\"failure\",\"outcome\":\"failed\",\"trusted\":false")
             && report_json.contains("\"reason\":\"not checking\""),
         "unexpected report json: {report_json}"
     );
