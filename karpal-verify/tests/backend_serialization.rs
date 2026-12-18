@@ -110,19 +110,19 @@ fn failed_and_unrun_backends_serialize_differently() {
     let failed_obligation_json = failed.obligations[0].to_json();
     let unrun_obligation_json = unrun.obligations[0].to_json();
     assert!(
-        failed_obligation_json.contains("\"kani\":{\"status\":\"failure\""),
+        failed_obligation_json.contains("\"kani\":{\"status\":\"failure\",\"outcome\":\"failed\""),
         "unexpected obligation json: {failed_obligation_json}"
     );
     assert!(
-        unrun_obligation_json.contains("\"kani\":{\"status\":\"unrun\"}"),
+        unrun_obligation_json.contains("\"kani\":{\"status\":\"unrun\",\"outcome\":\"unrun\",\"trusted\":false,\"reason\":null}"),
         "unexpected obligation json: {unrun_obligation_json}"
     );
     assert_ne!(failed_obligation_json, unrun_obligation_json);
 
     let failed_report_json = failed.to_json();
     let unrun_report_json = unrun.to_json();
-    assert!(failed_report_json.contains("\"kani\":{\"status\":\"failure\""));
-    assert!(unrun_report_json.contains("\"kani\":{\"status\":\"unrun\"}"));
+    assert!(failed_report_json.contains("\"kani\":{\"status\":\"failure\",\"outcome\":\"failed\""));
+    assert!(unrun_report_json.contains("\"kani\":{\"status\":\"unrun\",\"outcome\":\"unrun\""));
     assert_ne!(failed_report_json, unrun_report_json);
 
     let failed_obligation_markdown = failed.obligations[0].to_markdown();
@@ -181,11 +181,12 @@ fn opaque_rows_serialize_kani_as_unrun_without_dropping_other_backends() {
     let report = execute_report(&bundle, &artifacts, &LocalProcessRunner::new());
     let row_json = report.obligations[0].to_json();
     assert!(
-        row_json.contains("\"kani\":{\"status\":\"unrun\"}"),
+        row_json.contains("\"kani\":{\"status\":\"unrun\",\"outcome\":\"unrun\",\"trusted\":false,\"reason\":null}"),
         "unexpected opaque row json: {row_json}"
     );
     assert!(
-        row_json.contains("\"smt\":{\"status\":\"unsat\",\"trusted\":true"),
+        row_json
+            .contains("\"smt\":{\"status\":\"unsat\",\"outcome\":\"certified\",\"trusted\":true"),
         "SMT trust must survive opaque Kani absence: {row_json}"
     );
     let _ = fs::remove_dir_all(&root);

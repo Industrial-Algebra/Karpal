@@ -705,10 +705,11 @@ pub fn write_bundle_artifacts(
         kind: ArtifactKind::Lean,
     });
 
-    plans.push(lean_plan.bound(PlanBinding::for_module_with_driver(
+    plans.push(lean_plan.bound(PlanBinding::for_module_with_identity(
         input_digests,
         theorem_digests,
         lean.driver,
+        lean_export.module_name.clone(),
     )));
 
     Ok(ArtifactBatch {
@@ -831,10 +832,11 @@ pub fn dry_run_bundle_artifacts(
             ));
         }
     };
-    plans.push(lean_plan.bound(PlanBinding::for_module_with_driver(
+    plans.push(lean_plan.bound(PlanBinding::for_module_with_identity(
         input_digests,
         theorem_digests,
         lean.driver,
+        lean_export.module_name.clone(),
     )));
     records.push(ArtifactRecord {
         id: None,

@@ -466,11 +466,10 @@ fn a_statement_mismatch_is_a_wrong_subject_failure() {
         assert!(row.kani_certificate.is_none());
         assert!(row.lean_certificate.is_none());
         let result = row.result.as_ref().expect("row should carry a result");
-        assert!(result.is_observed());
-        assert!(result.observation_matches());
-        assert_eq!(result.status, ExecutionStatus::Unsat);
-        assert_eq!(result.exit_code, Some(0));
-        assert_eq!(result.stderr, "");
+        // Preflight refuses the wrong-statement plan before invocation.
+        assert!(!result.is_observed());
+        assert_eq!(result.status, ExecutionStatus::Failure);
+        assert_eq!(result.exit_code, None);
         assert_eq!(result.rejection_reason(), Some("statement"));
         assert_eq!(
             result.certificate_for(0, false_obligation),
@@ -496,13 +495,8 @@ fn a_result_of_another_kind_in_a_slot_is_a_failure() {
         .iter()
         .position(|plan| plan.kind == CommandKind::Smt && plan.obligation_id == Some(0))
         .expect("SMT slot should exist");
-    let kani_plan = artifacts
-        .plans
-        .iter()
-        .find(|plan| plan.kind == CommandKind::Kani && plan.obligation_id == Some(0))
-        .expect("Kani plan should exist")
-        .clone();
-    artifacts.plans[smt_index] = kani_plan;
+    // Keep the sealed SMT binding but change the current plan kind.
+    artifacts.plans[smt_index].kind = CommandKind::Kani;
 
     let report = execute_report(&bundle, &artifacts, &LocalProcessRunner::new());
     let row = &report.obligations[0];

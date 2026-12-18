@@ -207,6 +207,7 @@ pub struct PlanBinding {
     input_digests: Vec<String>,
     driver: Option<LeanDriver>,
     selector: Option<String>,
+    module: Option<String>,
 }
 
 impl PlanBinding {
@@ -234,6 +235,10 @@ impl PlanBinding {
         self.selector.as_deref()
     }
 
+    pub fn module(&self) -> Option<&str> {
+        self.module.as_deref()
+    }
+
     pub(crate) fn for_statement(
         backend: CommandKind,
         position: usize,
@@ -247,6 +252,7 @@ impl PlanBinding {
             input_digests,
             driver: None,
             selector: None,
+            module: None,
         }
     }
 
@@ -258,6 +264,7 @@ impl PlanBinding {
             input_digests,
             driver: None,
             selector: None,
+            module: None,
         }
     }
 
@@ -282,6 +289,17 @@ impl PlanBinding {
     ) -> Self {
         let mut binding = Self::for_module(input_digests, theorem_digests);
         binding.driver = Some(driver);
+        binding
+    }
+
+    pub(crate) fn for_module_with_identity(
+        input_digests: Vec<String>,
+        theorem_digests: Vec<String>,
+        driver: LeanDriver,
+        module: String,
+    ) -> Self {
+        let mut binding = Self::for_module_with_driver(input_digests, theorem_digests, driver);
+        binding.module = Some(module);
         binding
     }
 }

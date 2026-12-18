@@ -109,6 +109,7 @@ fn control_character_manifest_round_trip_and_cr_origin_refusal() {
             lean_certificate: None,
         }],
         lean_module: None,
+        additional_failures: Vec::new(),
     };
     let report_json: serde_json::Value =
         serde_json::from_str(&report.to_json()).expect("report json should parse");

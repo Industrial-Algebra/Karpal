@@ -206,6 +206,7 @@ fn report_with_row(obligation: &Obligation, result: ExecutionResult) -> Verifica
         root: "target/receipt".into(),
         obligations: vec![report_row(0, &obligation.name, obligation, Some(result))],
         lean_module: None,
+        additional_failures: Vec::new(),
     }
 }
 
@@ -1018,7 +1019,11 @@ fn changed_observed_failure_cannot_become_dry() {
         !slot_report.is_success(),
         "changed Kani/Lean failures fail the aggregate"
     );
-    assert_eq!(slot_report.success_count(), 1);
+    assert_eq!(
+        slot_report.success_count(),
+        0,
+        "row outcomes are disjoint: a failed backend makes the row failed"
+    );
     assert!(
         slot_report.obligations[0]
             .result
@@ -1748,9 +1753,9 @@ fn foreign_and_wrong_subject_reasons_survive_rechecks() {
             .any(|failure| { failure.reason == "execution changed" })
     );
 
-    // evaluate_slot preserves original observed fields and attaches the
-    // private WrongSubject reason; a real local checking result avoids the
-    // authority gate so statement mismatch is reached.
+    // Preflight refuses the wrong-statement plan before invocation: the row
+    // is an unobserved failure carrying the public refusal reason and no exit
+    // code, while its original plan is preserved.
     let true_bundle = one_bundle("law");
     let origin = Origin::new("karpal-verify-tests", "law");
     let false_bundle = ObligationBundle::new("law", origin.clone()).with(defined_associativity(
@@ -1783,14 +1788,10 @@ fn foreign_and_wrong_subject_reasons_survive_rechecks() {
         .result
         .as_ref()
         .expect("wrong-subject row");
-    assert!(wrong_row.is_observed());
-    assert!(
-        wrong_row.observation_matches(),
-        "evaluate_slot preserves receipt"
-    );
-    assert_eq!(wrong_row.status, ExecutionStatus::Unsat);
-    assert_eq!(wrong_row.exit_code, Some(0));
-    assert_eq!(wrong_row.stderr, "");
+    // Preflight refuses the wrong-statement plan before invocation.
+    assert!(!wrong_row.is_observed());
+    assert_eq!(wrong_row.status, ExecutionStatus::Failure);
+    assert_eq!(wrong_row.exit_code, None);
     assert_eq!(wrong_row.plan, real_plan);
     assert_eq!(wrong_row.rejection_reason(), Some("statement"));
     assert_eq!(
@@ -1853,6 +1854,7 @@ fn amari_promotion_uses_requested_position_and_obligation() {
             report_row(1, "b", &obligation_b, Some(result_b.clone())),
         ],
         lean_module: None,
+        additional_failures: Vec::new(),
     };
     let matching = karpal_verify::three_tier_report(&bundle, &[], Some(&external));
     assert_eq!(
@@ -2022,6 +2024,7 @@ fn amari_promotion_uses_requested_position_and_obligation() {
         root: "target/same".into(),
         obligations: vec![report_row(0, "same", &true_ob, Some(true_result.clone()))],
         lean_module: None,
+        additional_failures: Vec::new(),
     };
     let candidate_verified =
         karpal_verify::three_tier_report(&true_bundle, &[], Some(&same_name_report));
@@ -2053,6 +2056,7 @@ fn amari_promotion_uses_requested_position_and_obligation() {
         root: "target/same-changed".into(),
         obligations: vec![report_row(0, "same", &true_ob, Some(changed_receipt))],
         lean_module: None,
+        additional_failures: Vec::new(),
     };
     let changed = karpal_verify::three_tier_report(&true_bundle, &[], Some(&changed_report));
     assert_eq!(changed.obligations[0].external_success, Some(false));

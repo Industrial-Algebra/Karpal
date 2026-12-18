@@ -21,6 +21,8 @@ pub const DEFAULT_REPORT_STEM: &str = "verification-report";
 pub struct ReportFiles {
     pub json_path: String,
     pub markdown_path: String,
+    /// Construction-time diagnostics sidecar written when the report was
+    /// produced; this is a snapshot, not a claimed live view of later edits.
     pub lean_diagnostics_json_path: Option<String>,
     pub lean_manifest_path: Option<String>,
     pub three_tier_json_path: Option<String>,
@@ -432,6 +434,9 @@ fn write_lean_manifest_with_report_links(
     fs::write(manifest_path, manifest.to_json())
 }
 
+/// Render the Lean diagnostics sidecar as a construction-time snapshot of the
+/// stored report diagnostics; it is not a claimed live view after transcript
+/// mutation (use the report renderers for current diagnostics).
 fn render_lean_diagnostics_json(report: &VerificationReport) -> String {
     let module = match &report.lean_module {
         Some(module) => module,
