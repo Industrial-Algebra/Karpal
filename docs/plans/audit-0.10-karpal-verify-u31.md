@@ -8,7 +8,7 @@ R2 incorporates independent contract review: aborts are distinct from named test
 
 - #34: U17 reports 8 named test failures, E0282 and one survivor; U19 has 3 named failures, 4 aborts and E0046; U20 defines ten, not eleven, with 8 named failures, one survivor and a two-hit `ring_right_in` anchor miss. U21 has 7 named failures and two survivors, and its former paired-equivalence claim is retracted. Retain runnable corrections with named-test/abort/compile/anchor classifications kept separate.
 - #36: the U23 map stops at 181 lines and retains obsolete `statement_digest` builders. At base, the crate-wide raw `pub`-line diff has 295 lines (238 additions + 57 removals); the production-source-only scope has 276 (219 additions + 57 removals), with 19 test/fixture lines classified separately. Regenerate against the complete final diff, including multiline signatures, enum variants/payloads, trait implementations and re-export members.
-- #37: the identical owned-move example `if let Term::Var(name) = Term::var("x") { println!("{name}") }` compiles at `2453b82d0eac9125e8d84b4a8eeaed97ad152477` (exit 0) and fails E0509 at base (exit 101). A borrowed-field control compiles and runs at HEAD. Mark the `Drop` source break and document borrowing, cloning the borrowed field, or `std::mem::take` on a mutable field; do not imply a new production API or require cloning the whole term.
+- #37: the identical owned-move example `if let Term::Var(name) = Term::var("x") { println!("{name}") }` compiles at `2453b82d0eac9125e8d84b4a8eeaed97ad152477` (exit 0) and fails E0509 at final/current HEAD (exit 101). A borrowed-field control compiles and runs at HEAD. Mark the `Drop` source break and document borrowing, cloning the borrowed field, or `std::mem::take` on a mutable field; do not imply a new production API or require cloning the whole term.
 - Every U24–U30 public API change has a current CHANGELOG entry and map row. The existing CHANGELOG stops at U21, so this is substantive reconciliation, not a count-only edit.
 
 ## Pinned historical mutation oracle
@@ -88,7 +88,7 @@ Unexpected production changes stop U31 and require a separate unit and refreshed
 ## Tests and evidence
 
 1. Orchestrator runs every retained historical replay/focused correction and saves exit lines, per-mutant logs and exact totals/classifications.
-2. Compile the identical owned-`Term` move at `2453b82d` (0) and base (101/E0509); compile and run the borrowed-field control at HEAD. Record both sides; the intentional E0509 is not a suite failure.
+2. Compile the identical owned-`Term` move at `2453b82d` (0) and final/current HEAD (101/E0509); compile and run the borrowed-field control at HEAD. Record both sides; the intentional E0509 is not a suite failure.
 3. Run the API differential checker and record both extraction scopes, occurrence keys and empty unmatched set.
 4. Implementer gates with fresh `target/gates/u31-<attempt>` logs and producer-owned exits: `cargo test --workspace`, `cargo test -p karpal-verify`, `cargo test -p karpal-verify --doc`, `cargo clippy -p karpal-verify --all-targets --all-features -- -D warnings`, `cargo fmt --all --check`, and `cargo build --no-default-features -p karpal-verify`.
 5. Orchestrator additionally runs the full integrated R5 matrix: default, Amari, three repeated runner suites, alloc-only lib, both no-default/all-feature clippy scopes, Schubert lib clippy, no-default build, docs and workspace tests. Pin `RUSTUP_TOOLCHAIN=nightly-2026-12-11` on every cargo command.
