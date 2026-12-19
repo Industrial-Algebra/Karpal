@@ -20,18 +20,18 @@ The first U36 implementation did not converge: its checker attempted to reject a
 
 ## Canonical evidence model
 
-Create `docs/plans/u36-mutations/evidence.json` as the single structured authority containing:
+Create `docs/plans/u36-mutations/evidence.json` as the **single canonical manifest and top-level evidence index**. It uses fixed identifiers, enums, exact ranges/mappings and SHA-256-pinned relative paths to referenced evidence; it does not duplicate per-case evidence into a second mutable JSON document.
 
-- schema version, incremental base/head and historical base/head;
-- exact extraction counts, rows, retained paths and SHA-256 pins;
-- declaration totals and continuation-mutation oracle reference;
-- both exact parse-status input/output mappings and migration semantics;
-- structured U32–U35 behavior/migration records;
-- mutation source snapshot paths and per-unit totals: U32 **9**, U33 **11**, U34 **13**, U35 **30**, total **63 named kills / 0 compile failures / 0 survivors**;
-- U35 exact required mappings and category totals **20 operation-only / 9 allocation / 1 output-oracle**, with per-case evidence distinguishing zero-allocation-failure cases;
-- historical U19 **3 named / 5 individually filtered SIGABRT / 0 compile**, and the U31 oracle pin.
+The manifest references:
 
-Retain portable source ledgers under `docs/plans/u36-mutations/source-results/{u32,u33,u34,u35}.json`, copied from the accepted orchestrator ledgers. Validate actual source verdicts, required mappings, controls, evidence and totals against `evidence.json`; do not merely compare against hardcoded Markdown strings.
+- historical and incremental extraction records, their exact ranges/counts and retained SHA-256 pins;
+- the complete-declaration oracle record and its 147/147 zero-change result plus continuation-mutation control;
+- both exact parse-status input/output mappings and their structured migration identifier;
+- fixed U32–U35 behavior/migration record identifiers and destinations;
+- portable source ledgers under `docs/plans/u36-mutations/source-results/{u32,u33,u34,u35}.json`, copied byte-for-byte from the accepted orchestrator ledgers;
+- the historical U31 oracle and historical U19 record.
+
+Referenced artifacts are authoritative for their own detailed contents. The checker follows manifest references and validates actual source verdicts, required mappings, controls, evidence, case identities, category membership and totals against the immutable inventory below. It must not merely compare two mutable summaries or parse hardcoded Markdown strings. Expected aggregates are **63 named kills / 0 compile failures / 0 survivors** and U35 **20 operation-only / 9 allocation / 1 output-oracle**, recomputed from referenced evidence.
 
 ## Immutable evidence inventory (binding completeness oracle)
 
@@ -42,7 +42,7 @@ Completeness is defined independently of the new canonical JSON. The accepted so
 - U34 `/tmp/verify-u34-mutations-v1/results.json`, SHA-256 `c036b16188c5cc3ef255e97ed9453edfa426aab3d654a4c4f3f0c24b0da5f6e1`: `theorem_map_validation_removed`, `theorem_map_only_length_checked`, `theorem_map_spans_not_checked`, `row_identity_guard_bypassed`, `row_witness_guard_bypassed`, `mapping_validation_cached`, `row_diagnostic_guard_bypassed`, `module_theorem_failure_guard_bypassed`, `observed_binding_anchor_bypassed`, `execution_digest_contradiction_ignored`, `missing_digest_guard_removed`, `dry_public_digest_allows_attribution`, `missing_result_witness_fallback`.
 - U35 `/tmp/verify-u35-mutations-v1/results.json`, SHA-256 `5ebd42ec2a84f702a4c3d20c916ec6746b697fe447bcbd9cbffa96a5be4e4609`: all 30 case identities in that immutable ledger. Required mappings are exactly `cycle_adjacency_deep_string_clone → classic:deep`, `cycle_adjacency_shallow_reference_clone → classic:shallow_refs`, `definition_ready_set_rescanned → classic:scan_set`, `kani_reserved_set_cloned_per_definition → classic:zero_only`, `kani_reserved_set_cloned_only_for_nonempty_parameters → classic:param_only`, `kani_output_changed → kani_output_changed`. Matched controls are exactly `orchestrator full matrix 14/14 exit 0`, `allocation_work 6 passed / 1 ignored`, `library work controls 3 passed`.
 
-`evidence.json` must enumerate every case identity from these immutable inventories, not just totals or records shared with another mutable JSON file. Each source snapshot must be byte-identical to its pinned ledger. U32–U34 matched controls are the green lib/focused controls in their source ledgers.
+`evidence.json` must reference every immutable source ledger and required record identifier without duplicating per-case evidence. Each source snapshot must be byte-identical to its pinned ledger. The checker and generator read every case identity from those referenced snapshots, not from a second manifest copy. U32–U34 matched controls are the green lib/focused controls in their source ledgers.
 
 Required behavior/migration record identifiers are fixed: **B01** inert SMT metadata and direction-safe Kani text; **B02** streaming decoded-value JSON policy and direct position/module identity after receipt precedence; **B03** canonical theorem/row attribution anchored to original evidence, no persistent cache, dry/transcript separation and valid-prefix precedence; **B04** borrowed deterministic validation/Kani scopes with exact output/error behavior and counted-work bounds; **B05** the two exact parse-status behavior mappings and migration. Additive API identity is exactly A01 `JsonTranscriptPolicy`, A02 `admission`, A03 `error_marker`, with I03 its six derives and no root re-export.
 
@@ -50,8 +50,8 @@ Required behavior/migration record identifiers are fixed: **B01** inert SMT meta
 
 Create:
 
-- `docs/plans/u36-mutations/render_evidence.py` — reads `evidence.json` and deterministically generates `audit-0.10-karpal-verify-u36-api-map.md` and `audit-0.10-karpal-verify-u36-mutation-ledger.md`.
-- `docs/plans/u36-mutations/check_u36_evidence.py` — validates canonical JSON schema/types, fixed identifiers, enums and exact structured values against the immutable inventory above, actual source snapshots, retained extraction JSON, declaration/behavior evidence references and exact totals; regenerates both Markdown files into a temporary directory and requires byte-identical output. Explanatory prose is never machine-interpreted. Both generated documents must present every required record from their respective immutable inventories; independent reviewers check presentation completeness separately from byte stability. Stale-output probes mean only generated-byte mismatch, not prose interpretation.
+- `docs/plans/u36-mutations/render_evidence.py` — reads the manifest and its referenced artifacts and deterministically generates `audit-0.10-karpal-verify-u36-api-map.md` and `audit-0.10-karpal-verify-u36-mutation-ledger.md`.
+- `docs/plans/u36-mutations/check_u36_evidence.py` — validates manifest schema/types, fixed identifiers, enums and exact structured values against the immutable inventory above, then follows references to validate source snapshots, retained extraction JSON and declaration/behavior evidence with recomputed totals. It regenerates both Markdown files into a temporary directory and requires byte-identical output. Explanatory prose is never machine-interpreted. Both generated documents must present every required record from their respective immutable inventories, sourced through the manifest references; independent reviewers check presentation completeness separately from byte stability. Stale-output probes mean only generated-byte mismatch, not prose interpretation.
 - `docs/plans/u36-mutations/negative_probes.py` — mutates canonical JSON, source-result JSON and generator output mismatches. Wrong verdicts, categories, counts, mappings, missing snapshots, unexpected API rows and stale generated files must fail closed. It must not mutate or parse Markdown prose.
 
 Keep/adapt the fresh-clone `extract_api.py`, `behavior_oracle.py` and `declaration_oracle.py`. Do not retain `check_u36_map.py` or any Markdown parser/checker from R1.
@@ -86,7 +86,7 @@ Fresh `target/gates/u36-r2-<attempt>` producer-owned logs run:
 11. `cargo build --no-default-features -p karpal-verify`.
 12. Historical `docs/plans/u31-mutations/check_u23_map.py`, `extract_api.py`, `term_move_check.py` and `negative_probes.py` with their pinned base/head and byte oracle.
 13. New `extract_api.py`, `behavior_oracle.py`, `declaration_oracle.py`, `check_u36_evidence.py` and JSON/generator `negative_probes.py`.
-14. Alloc-only Clippy in gate 7 is called out separately in the report; the former `trust.rs:186 obligation_digest` warning must remain fixed.
+14. Separately reported alloc-only Clippy: `cargo clippy -p karpal-verify --lib --no-default-features --features alloc -- -D warnings`. Gate 7 intentionally remains the no-default/no-alloc configuration; gate 14 enables `alloc` with `std` disabled and must cover the former `trust.rs:186 obligation_digest` warning.
 
 If canonical JSON evidence itself cannot be validated without another parser loop, stop rather than adding a new prose checker.
 
