@@ -3,14 +3,20 @@
 
 #[cfg(not(feature = "std"))]
 use alloc::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     format,
     string::{String, ToString},
     vec,
     vec::Vec,
 };
 #[cfg(feature = "std")]
-use std::{collections::BTreeMap, format, string::String, vec, vec::Vec};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    format,
+    string::String,
+    vec,
+    vec::Vec,
+};
 
 use crate::{
     Obligation, ObligationBundle, ObligationError,
@@ -59,6 +65,13 @@ pub(crate) fn render_validated_obligation(
         render_metadata_comment("origin", &obligation.summary()),
         "(set-logic ALL)".to_string(),
     ];
+
+    let mut seen_sort_names = BTreeSet::new();
+    let mut named_sorts = Vec::new();
+    collect_named_sorts(obligation, &mut seen_sort_names, &mut named_sorts);
+    for name in named_sorts {
+        lines.push(format!("(declare-sort {} 0)", render_named_sort(name)));
+    }
 
     for declaration in &obligation.declarations {
         match declaration {
@@ -245,6 +258,33 @@ fn check_identifier_collisions(obligation: &Obligation) -> Result<(), Obligation
     Ok(())
 }
 
+fn collect_named_sorts<'a>(
+    obligation: &'a Obligation,
+    seen: &mut BTreeSet<&'a str>,
+    named: &mut Vec<&'a str>,
+) {
+    for declaration in &obligation.declarations {
+        match declaration {
+            Declaration::Variable { sort, .. } => record_named_sort(seen, named, sort),
+            Declaration::Symbol(symbol) => {
+                for parameter in &symbol.parameters {
+                    record_named_sort(seen, named, &parameter.sort);
+                }
+                record_named_sort(seen, named, &symbol.result);
+            }
+        }
+    }
+}
+
+fn record_named_sort<'a>(seen: &mut BTreeSet<&'a str>, named: &mut Vec<&'a str>, sort: &'a Sort) {
+    if let Sort::Named(name) = sort {
+        let name = name.as_str();
+        if seen.insert(name) {
+            named.push(name);
+        }
+    }
+}
+
 fn render_identifier(name: &str) -> String {
     if is_plain_identifier(name) {
         name.to_string()
@@ -253,12 +293,27 @@ fn render_identifier(name: &str) -> String {
     }
 }
 
+fn allocated_named_sort_name(name: &str) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut allocated = String::with_capacity("karpal_sort__".len() + name.len() * 2);
+    allocated.push_str("karpal_sort__");
+    for byte in name.as_bytes() {
+        allocated.push(HEX[(byte >> 4) as usize] as char);
+        allocated.push(HEX[(byte & 0x0f) as usize] as char);
+    }
+    allocated
+}
+
+fn render_named_sort(name: &str) -> String {
+    allocated_named_sort_name(name)
+}
+
 fn render_sort(sort: &Sort) -> String {
     match sort {
         Sort::Bool => "Bool".to_string(),
         Sort::Int => "Int".to_string(),
         Sort::Real => "Real".to_string(),
-        Sort::Named(name) => render_identifier(name),
+        Sort::Named(name) => render_named_sort(name),
     }
 }
 
