@@ -43,8 +43,9 @@ fn lean_provider_executes_direct_smoke_module() {
     )
     .expect("Lean smoke module should be written");
 
-    let plan = InvocationPlan::lean(&LeanConfig::default(), &module);
-    let result = LocalProcessRunner.run(&plan);
+    let plan = InvocationPlan::lean(&LeanConfig::default(), &module)
+        .expect("UTF-8 fixture path should build a plan");
+    let result = LocalProcessRunner::new().run(&plan);
 
     assert_eq!(result.status, ExecutionStatus::Success, "{result:#?}");
     assert_eq!(result.exit_code, Some(0), "{result:#?}");
@@ -63,14 +64,15 @@ fn kani_provider_executes_generated_bool_harness() {
         VerificationTier::External,
         Term::bool(true),
     );
-    let harness = export_kani_harness(&obligation);
+    let harness = export_kani_harness(&obligation).expect("valid obligation should export");
 
     let dir = smoke_dir("kani_provider");
     let harness_path = dir.join(format!("{}.rs", harness.harness_name));
     fs::write(&harness_path, harness.source).expect("Kani smoke harness should be written");
 
-    let plan = InvocationPlan::kani(&KaniConfig::default(), &harness_path, &harness.harness_name);
-    let result = LocalProcessRunner.run(&plan);
+    let plan = InvocationPlan::kani(&KaniConfig::default(), &harness_path, &harness.harness_name)
+        .expect("UTF-8 fixture path should build a plan");
+    let result = LocalProcessRunner::new().run(&plan);
 
     assert_eq!(result.status, ExecutionStatus::Success, "{result:#?}");
     assert_eq!(result.exit_code, Some(0), "{result:#?}");

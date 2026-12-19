@@ -64,9 +64,10 @@ fn smt_export_for_group_left_inverse_matches_expected_shape() {
         "group_left_inverse",
         Origin::new("karpal-algebra", "Group for i32"),
         &sig,
-    );
+    )
+    .expect("roles should resolve");
 
-    let rendered = export_smt_obligation(&obligation);
+    let rendered = export_smt_obligation(&obligation).expect("valid obligation should export");
 
     assert_eq!(rendered, golden(GoldenFixture::GroupLeftInverseSmt));
 }
@@ -78,9 +79,11 @@ fn lean_export_for_semiring_left_distributivity_matches_expected_shape() {
         "left/distributivity",
         Origin::new("karpal-algebra", "Semiring for i32"),
         &sig,
-    );
+    )
+    .expect("roles should resolve");
 
-    let rendered = export_lean_module("KarpalVerify", &[obligation]);
+    let rendered =
+        export_lean_module("KarpalVerify", &[obligation]).expect("valid obligation should export");
 
     assert_eq!(rendered, golden(GoldenFixture::LeftDistributivityLean));
 }
@@ -93,7 +96,8 @@ fn lean_manifest_json_matches_expected_shape() {
         Sort::Int,
         "combine",
     );
-    let export = karpal_verify::Lean4::export("KarpalVerify", &[obligation]);
+    let export = karpal_verify::Lean4::export("KarpalVerify", &[obligation])
+        .expect("valid obligation should export");
     let project = LeanProject::for_export(&export);
     let manifest = LeanManifest::from_export(&export, &project).with_report_files(
         LeanManifestReportFiles::new("target/verify/report.json", "target/verify/report.md")
@@ -110,11 +114,12 @@ fn verification_report_json_files_match_expected_shape() {
     let _ = fs::remove_dir_all(root);
 
     let sig = AlgebraicSignature::monoid(Sort::Int, "combine", "e");
-    let bundle = ObligationBundle::monoid(
+    let bundle = ObligationBundle::monoid_in(
         "sum_monoid",
         Origin::new("karpal-core", "Monoid for Sum<i32>"),
         &sig,
-    );
+    )
+    .expect("roles should resolve");
     let output = VerificationSession::new(bundle, ArtifactLayout::new(root), "KarpalVerify")
         .with_report_stem("summary")
         .verify_with_ci_outputs(&DryRunner)
@@ -133,6 +138,22 @@ fn verification_report_json_files_match_expected_shape() {
     )
     .expect("lean diagnostics json should be readable");
 
+    assert_eq!(
+        report_json
+            .matches("\"kani\":{\"status\":\"unrun\",\"outcome\":\"unrun\"")
+            .count(),
+        3,
+        "opaque Kani rows must serialize as unrun"
+    );
+    assert!(
+        !report_json.contains("/kani/"),
+        "opaque rows must not carry Kani artifact paths"
+    );
+    assert_eq!(
+        report_markdown.matches("| unrun (trusted=false").count(),
+        3,
+        "opaque Kani cells must render as unrun"
+    );
     assert_eq!(report_json, golden(GoldenFixture::VerificationReportJson));
     assert_eq!(
         report_markdown,
@@ -151,11 +172,12 @@ fn three_tier_report_sidecars_match_expected_shape() {
     let _ = fs::remove_dir_all(root);
 
     let sig = AlgebraicSignature::monoid(Sort::Int, "combine", "e");
-    let bundle = ObligationBundle::monoid(
+    let bundle = ObligationBundle::monoid_in(
         "sum_monoid",
         Origin::new("karpal-core", "Monoid for Sum<i32>"),
         &sig,
-    );
+    )
+    .expect("roles should resolve");
     let statistical = verify_rare_event(
         &bundle.obligations()[0],
         &StatisticalBound::new(0.05).with_samples(128),

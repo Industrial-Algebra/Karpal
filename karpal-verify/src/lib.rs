@@ -1,6 +1,12 @@
 // Copyright (C) 2026 Industrial Algebra
 // SPDX-License-Identifier: Apache-2.0
 
+//! Backend-agnostic proof obligations and exporters for external provers.
+//!
+//! [`Sort::Int`] denotes mathematical integers, unbounded; Lean and SMT encode
+//! them so; Kani and the reference evaluator evaluate in `i64` and treat
+//! overflow as unevaluable, never as a value.
+
 #![cfg_attr(not(feature = "std"), no_std)]
 
 #[cfg(all(not(feature = "std"), feature = "alloc"))]
@@ -18,6 +24,10 @@ pub mod command;
 pub mod export;
 #[cfg(any(feature = "std", feature = "alloc"))]
 pub mod gpu;
+#[cfg(any(feature = "std", feature = "alloc"))]
+pub mod hash;
+#[cfg(any(feature = "std", feature = "alloc"))]
+pub mod json;
 #[cfg(any(feature = "std", feature = "alloc"))]
 pub mod kani;
 #[cfg(any(feature = "std", feature = "alloc"))]
@@ -51,14 +61,18 @@ pub use amari::{
 pub use amari_flynn::{ensures_expected, prob_ensures, prob_requires};
 #[cfg(feature = "std")]
 pub use artifact::{
-    ArtifactBatch, ArtifactLayout, ArtifactRecord, LEAN_MANIFEST_SCHEMA_VERSION, LeanManifest,
-    LeanManifestAlias, LeanManifestPrelude, LeanManifestProject, LeanManifestReportFiles,
-    LeanManifestTheorem, dry_run_bundle_artifacts, write_bundle_artifacts,
+    ArtifactBatch, ArtifactError, ArtifactKind, ArtifactLayout, ArtifactRecord,
+    LEAN_MANIFEST_SCHEMA_VERSION, LeanManifest, LeanManifestAlias, LeanManifestPrelude,
+    LeanManifestProject, LeanManifestReportFiles, LeanManifestTheorem, dry_run_bundle_artifacts,
+    write_bundle_artifacts,
 };
 #[cfg(any(feature = "std", feature = "alloc"))]
 pub use bundle::ObligationBundle;
 #[cfg(feature = "std")]
-pub use command::{CommandKind, InvocationPlan, KaniConfig, LeanConfig, LeanDriver, SmtConfig};
+pub use command::{
+    CommandKind, InvocationError, InvocationPlan, KaniConfig, LeanConfig, LeanDriver, PlanBinding,
+    SmtConfig,
+};
 #[cfg(any(feature = "std", feature = "alloc"))]
 pub use export::{
     export_lean_bundle, export_lean_bundle_structured, export_lean_bundle_structured_with_prelude,
@@ -70,6 +84,8 @@ pub use gpu::{
     IsNumericallyCorrect, IsWorkgroupSizeDivisible,
 };
 #[cfg(any(feature = "std", feature = "alloc"))]
+pub use json::escape_string as escape_json_string;
+#[cfg(any(feature = "std", feature = "alloc"))]
 pub use kani::{Kani, KaniHarness, export_kani_bundle, export_kani_harness};
 #[cfg(feature = "derive")]
 pub use karpal_verify_derive::export_obligations;
@@ -79,19 +95,23 @@ pub use lean::{
     export_module as export_lean_module, export_module_with_prelude, export_with_prelude,
 };
 #[cfg(any(feature = "std", feature = "alloc"))]
-pub use obligation::{Declaration, Obligation, Origin, ProofDialect, Sort, Term, VerificationTier};
+pub use obligation::{
+    ArithOp, Declaration, HasIdentity, LeftAnnihilates, LeftDistributes, Obligation,
+    ObligationError, Origin, Parameter, ProofDialect, RightAnnihilates, RightDistributes, Sort,
+    SymbolDeclaration, Term, VerificationTier,
+};
 #[cfg(any(feature = "std", feature = "alloc"))]
 pub use proof_bridge::{ProofBridge, ProofEvidence};
 #[cfg(feature = "std")]
 pub use report::{
-    ModuleReport, ObligationReport, VERIFICATION_REPORT_SCHEMA_VERSION, VerificationReport,
-    dry_run_report, execute_report,
+    BackendFailure, ModuleReport, ObligationReport, SlotCheck, VERIFICATION_REPORT_SCHEMA_VERSION,
+    VerificationReport, check_slot, dry_run_report, execute_report, module_check,
 };
 #[cfg(feature = "std")]
 pub use runner::{
-    DryRunner, ExecutionResult, ExecutionStatus, LeanDiagnostic, LeanOutput, LocalProcessRunner,
-    SmtOutput, VerificationPolicy, VerifierRunner, parse_lean_output, parse_smt_output,
-    parse_smt_status,
+    DryRunner, ExecutionAuthority, ExecutionResult, ExecutionResultFields, ExecutionStatus,
+    LeanDiagnostic, LeanOutput, LocalProcessRunner, OUTPUT_CAP, SmtOutput, SmtVerdict,
+    VerificationPolicy, VerifierRunner, parse_lean_output, parse_smt_output, parse_smt_status,
 };
 #[cfg(feature = "std")]
 pub use session::{
@@ -99,11 +119,13 @@ pub use session::{
     VerificationSession, verify_bundle, verify_bundle_with_ci_outputs,
 };
 #[cfg(any(feature = "std", feature = "alloc"))]
-pub use signature::{AlgebraicSignature, BinarySymbol, ConstantSymbol, UnarySymbol};
+pub use signature::{
+    AlgebraicSignature, BinarySymbol, ConstantSymbol, SignatureError, UnarySymbol,
+};
 #[cfg(any(feature = "std", feature = "alloc"))]
 pub use smt::{SmtLib2, export_obligation as export_smt_obligation};
 #[cfg(any(feature = "std", feature = "alloc"))]
 pub use trust::{
     Certificate, Certified, ExternalTrust, KaniCertificate, LeanCertificate, ProofTestCertificate,
-    SmtCertificate, VerificationBackend,
+    SmtCertificate, TrustError, VerificationBackend,
 };

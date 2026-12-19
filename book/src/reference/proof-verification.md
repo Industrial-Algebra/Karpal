@@ -114,21 +114,23 @@ The IR includes:
 
 - `Obligation` for named proof goals
 - `Origin` for provenance
-- `Declaration`, `Sort`, and `Term` for signatures and formulas
+- `Declaration`, `Sort`, `SymbolDeclaration`, and `Term` for signatures and formulas: symbols are declared, variables are quantified
 - `VerificationTier` and `ProofDialect` for classification metadata
 
 ### Algebraic signatures and bundles
 
-`AlgebraicSignature` registers semantic roles like `combine`, `identity`, `inverse`, `add`, `mul`, `meet`, and `join`. `ObligationBundle` then groups the relevant laws for a structure such as a semigroup, monoid, group, semiring, or lattice.
+`ObligationBundle` groups the laws of a structure such as a semigroup, monoid, group, semiring, or lattice. Its constructors take the carrier sort and the structure's symbols directly; the `*_in` forms (`monoid_in`, `group_in`, …) take an `AlgebraicSignature` that registers semantic roles like `combine`, `identity`, `inverse`, `add`, `mul`, `meet`, and `join`, and return `MissingRole` when a role is absent instead of panicking. Symbols are *declared* — operations and constants of the signature, optionally with a defining term — and only the law's own variables are universally quantified.
 
 ``` rust
-use karpal_verify::{AlgebraicSignature, ObligationBundle, Origin, Sort};
+use karpal_verify::{ObligationBundle, Origin, Sort};
 
-let sig = AlgebraicSignature::group(Sort::Int, "combine", "e", "inv");
 let bundle = ObligationBundle::group(
     "sum_group",
     Origin::new("karpal-algebra", "Group for i32"),
-    &sig,
+    Sort::Int,
+    "combine",
+    "e",
+    "inv",
 );
 assert_eq!(bundle.obligations().len(), 5);
 ```
@@ -141,15 +143,14 @@ The same obligation bundle can be exported to different backends:
 - **Lean 4** via `Lean4`, `export_lean_bundle(...)`, and the structured Lean export APIs
 
 ``` rust
-use karpal_verify::{
-    export_lean_bundle, export_smt_bundle, AlgebraicSignature, ObligationBundle, Origin, Sort,
-};
+use karpal_verify::{export_lean_bundle, export_smt_bundle, ObligationBundle, Origin, Sort};
 
 // The same bundle as above, built here so the example stands on its own.
 let bundle = ObligationBundle::semigroup(
     "sum_semigroup",
     Origin::new("karpal-core", "Semigroup for Sum<i32>"),
-    &AlgebraicSignature::semigroup(Sort::Int, "combine"),
+    Sort::Int,
+    "combine",
 );
 
 let smt_scripts = export_smt_bundle(&bundle);
@@ -205,15 +206,15 @@ The reporting layer attaches results, artifact paths, and optional certificates 
 
 ``` rust
 use karpal_verify::{
-    verify_bundle, AlgebraicSignature, ArtifactLayout, DryRunner, LeanConfig,
-    ObligationBundle, Origin, SmtConfig, Sort,
+    verify_bundle, ArtifactLayout, DryRunner, LeanConfig, ObligationBundle, Origin, SmtConfig,
+    Sort,
 };
 
-let sig = AlgebraicSignature::semigroup(Sort::Int, "combine");
 let bundle = ObligationBundle::semigroup(
     "sum_semigroup",
     Origin::new("karpal-core", "Semigroup for Sum<i32>"),
-    &sig,
+    Sort::Int,
+    "combine",
 );
 let report = verify_bundle(
     &bundle,

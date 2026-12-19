@@ -9,8 +9,8 @@
 //! emptiness).
 
 use karpal_verify::{
-    CommandKind, ExecutionResult, ExecutionStatus, InvocationPlan, Obligation, ObligationBundle,
-    ObligationReport, Origin, ProofBridge, ProofEvidence, ProofTestCertificate, Term,
+    CommandKind, ExecutionResult, ExecutionResultFields, ExecutionStatus, InvocationPlan,
+    Obligation, ObligationBundle, ObligationReport, Origin, ProofBridge, ProofEvidence, Term,
     VerificationReport,
 };
 
@@ -64,22 +64,30 @@ pub fn verify_schubert() -> VerificationReport {
     let obligations: Vec<ObligationReport> = bundle
         .obligations()
         .iter()
-        .map(|obligation| {
-            let cert =
-                ProofBridge::certificate::<ProofTestCertificate>(obligation, evidence.clone());
+        .enumerate()
+        .map(|(index, obligation)| {
+            let cert = ProofBridge::certificate(obligation, evidence.clone())
+                .unwrap_or_else(|error| panic!("schubert obligation must be valid: {error}"));
             ObligationReport {
+                obligation_id: index,
+                obligation: obligation.clone(),
                 obligation_name: obligation.name.clone(),
                 summary: obligation.summary(),
                 artifact_path: None,
                 lean_theorem_ref: None,
                 lean_diagnostics: Vec::new(),
-                result: Some(ExecutionResult {
+                result: Some(ExecutionResult::from_fields(ExecutionResultFields {
                     plan: InvocationPlan {
                         kind: CommandKind::Smt,
                         executable: "schubert-verify".into(),
                         args: Vec::new(),
                         working_directory: None,
                         input_files: Vec::new(),
+                        obligation_id: Some(index),
+                        // Unbound on purpose: this result is synthetic, so it
+                        // carries no binding and `is_trusted_success` is false
+                        // for it.
+                        binding: None,
                     },
                     status: ExecutionStatus::Success,
                     stdout: String::new(),
@@ -88,7 +96,9 @@ pub fn verify_schubert() -> VerificationReport {
                     backend_version: None,
                     smt_output: None,
                     lean_output: None,
-                }),
+                    artifact_digest_at_execution: None,
+                    output_truncated: false,
+                })),
                 certificate: Some(cert),
                 kani_result: None,
                 kani_certificate: None,
@@ -102,5 +112,6 @@ pub fn verify_schubert() -> VerificationReport {
         root: String::from("karpal-schubert-types"),
         obligations,
         lean_module: None,
+        additional_failures: Vec::new(),
     }
 }
