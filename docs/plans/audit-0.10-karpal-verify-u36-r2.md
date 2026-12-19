@@ -33,12 +33,25 @@ Create `docs/plans/u36-mutations/evidence.json` as the single structured authori
 
 Retain portable source ledgers under `docs/plans/u36-mutations/source-results/{u32,u33,u34,u35}.json`, copied from the accepted orchestrator ledgers. Validate actual source verdicts, required mappings, controls, evidence and totals against `evidence.json`; do not merely compare against hardcoded Markdown strings.
 
+## Immutable evidence inventory (binding completeness oracle)
+
+Completeness is defined independently of the new canonical JSON. The accepted source ledgers and their required inventories are:
+
+- U32 `/tmp/verify-u32-mutations-v2/results.json`, SHA-256 `bf786a2daab9ce71a93afb23376e819248130b1944142216ad22e081305f8d08`: `smt_comment_sanitizer_removed`, `smt_comment_only_newline_sanitized`, `smt_property_field_bypassed`, `smt_origin_crate_field_bypassed`, `smt_origin_item_field_bypassed`, `kani_direction_escape_removed`, `kani_comment_sanitizer_removed`, `kani_assertion_message_lost`, `rust_string_ordinary_escaping_regressed`.
+- U33 `/tmp/verify-u33-mutations-v1/results.json`, SHA-256 `573c5f3c3401a1edfaee5e6b726a07edab6cd916d7a1b8b2139666520a1a0e8a`: `json_policy_admission_ignored`, `json_policy_ignores_nested_or_escaped_values`, `json_policy_counts_every_value_separately`, `json_already_error_duplicated`, `json_keys_counted_as_values`, `json_malformed_partial_policy_committed`, `direct_position_checks_only_unequal_some_ids`, `direct_lean_positions_not_required_none`, `direct_module_path_not_checked`, `module_mismatch_details_generic`, `identity_checked_before_receipt`.
+- U34 `/tmp/verify-u34-mutations-v1/results.json`, SHA-256 `c036b16188c5cc3ef255e97ed9453edfa426aab3d654a4c4f3f0c24b0da5f6e1`: `theorem_map_validation_removed`, `theorem_map_only_length_checked`, `theorem_map_spans_not_checked`, `row_identity_guard_bypassed`, `row_witness_guard_bypassed`, `mapping_validation_cached`, `row_diagnostic_guard_bypassed`, `module_theorem_failure_guard_bypassed`, `observed_binding_anchor_bypassed`, `execution_digest_contradiction_ignored`, `missing_digest_guard_removed`, `dry_public_digest_allows_attribution`, `missing_result_witness_fallback`.
+- U35 `/tmp/verify-u35-mutations-v1/results.json`, SHA-256 `5ebd42ec2a84f702a4c3d20c916ec6746b697fe447bcbd9cbffa96a5be4e4609`: all 30 case identities in that immutable ledger. Required mappings are exactly `cycle_adjacency_deep_string_clone → classic:deep`, `cycle_adjacency_shallow_reference_clone → classic:shallow_refs`, `definition_ready_set_rescanned → classic:scan_set`, `kani_reserved_set_cloned_per_definition → classic:zero_only`, `kani_reserved_set_cloned_only_for_nonempty_parameters → classic:param_only`, `kani_output_changed → kani_output_changed`. Matched controls are exactly `orchestrator full matrix 14/14 exit 0`, `allocation_work 6 passed / 1 ignored`, `library work controls 3 passed`.
+
+`evidence.json` must enumerate every case identity from these immutable inventories, not just totals or records shared with another mutable JSON file. Each source snapshot must be byte-identical to its pinned ledger. U32–U34 matched controls are the green lib/focused controls in their source ledgers.
+
+Required behavior/migration record identifiers are fixed: **B01** inert SMT metadata and direction-safe Kani text; **B02** streaming decoded-value JSON policy and direct position/module identity after receipt precedence; **B03** canonical theorem/row attribution anchored to original evidence, no persistent cache, dry/transcript separation and valid-prefix precedence; **B04** borrowed deterministic validation/Kani scopes with exact output/error behavior and counted-work bounds; **B05** the two exact parse-status behavior mappings and migration. Additive API identity is exactly A01 `JsonTranscriptPolicy`, A02 `admission`, A03 `error_marker`, with I03 its six derives and no root re-export.
+
 ## Generator and checker
 
 Create:
 
 - `docs/plans/u36-mutations/render_evidence.py` — reads `evidence.json` and deterministically generates `audit-0.10-karpal-verify-u36-api-map.md` and `audit-0.10-karpal-verify-u36-mutation-ledger.md`.
-- `docs/plans/u36-mutations/check_u36_evidence.py` — validates canonical JSON schema/types/required values, actual source snapshots, retained extraction JSON, declaration/behavior evidence references and exact totals; regenerates both Markdown files into a temporary directory and requires byte-identical output.
+- `docs/plans/u36-mutations/check_u36_evidence.py` — validates canonical JSON schema/types, fixed identifiers, enums and exact structured values against the immutable inventory above, actual source snapshots, retained extraction JSON, declaration/behavior evidence references and exact totals; regenerates both Markdown files into a temporary directory and requires byte-identical output. Explanatory prose is never machine-interpreted. Both generated documents must present every required record from their respective immutable inventories; independent reviewers check presentation completeness separately from byte stability. Stale-output probes mean only generated-byte mismatch, not prose interpretation.
 - `docs/plans/u36-mutations/negative_probes.py` — mutates canonical JSON, source-result JSON and generator output mismatches. Wrong verdicts, categories, counts, mappings, missing snapshots, unexpected API rows and stale generated files must fail closed. It must not mutate or parse Markdown prose.
 
 Keep/adapt the fresh-clone `extract_api.py`, `behavior_oracle.py` and `declaration_oracle.py`. Do not retain `check_u36_map.py` or any Markdown parser/checker from R1.
@@ -52,10 +65,29 @@ Keep/adapt the fresh-clone `extract_api.py`, `behavior_oracle.py` and `declarati
 
 U34 wording is “no persistent cache; validation shared within each operation.”
 
-## Acceptance and stop condition
+## Acceptance, historical scope and gates
 
-Independent spec and quality reviews validate the canonical model, source evidence, generator byte stability and all oracles. Findings must identify a violation of this contract; requests to make arbitrary Markdown authoritative are out of scope. Do not add Markdown parsing back.
+Historical U31 scope is exactly `2453b82d0eac9125e8d84b4a8eeaed97ad152477..4312216c1cf855edad54e21ec7da8353e7b9418e`; incremental U36 scope is exactly `4312216c1cf855edad54e21ec7da8353e7b9418e..1fac76f21098c0d5ca2c0cceb94a5f1dbb7dddc2`; `1fac76f` is the final code HEAD. R6 #7 acceptance explicitly requires both exact parser mappings, P245/P251 reclassification from `not-a-change` to behavior-only breaking in the historical map, the U31 typo correction and the CHANGELOG migration entry.
 
-Fresh `target/gates/u36-r2-<attempt>` logs run the final integrated matrix, historical U31 checks, new extraction/behavior/declaration oracles, canonical checker and JSON/generator negative probes, plus alloc-only Clippy.
+Independent spec and quality reviews validate the canonical model, immutable inventory completeness, source evidence, generated-document presentation, generator byte stability and all oracles. Findings must identify a violation of this contract; requests to make arbitrary Markdown authoritative are out of scope. Do not add Markdown parsing back.
+
+Fresh `target/gates/u36-r2-<attempt>` producer-owned logs run:
+
+1. `cargo test -p karpal-verify`.
+2. Runner suites `snapshots`, `deadlines`, `runner_policy` three times.
+3. `cargo test -p karpal-verify --features amari`.
+4. `cargo test -p karpal-verify --no-default-features --features alloc --lib`.
+5. `cargo test -p karpal-verify --doc`.
+6. `cargo clippy -p karpal-verify --all-targets --all-features -- -D warnings`.
+7. `cargo clippy -p karpal-verify --lib --no-default-features -- -D warnings`.
+8. `cargo fmt --all --check`.
+9. `cargo test --workspace`.
+10. `cargo clippy -p karpal-schubert-types --lib -- -D warnings`.
+11. `cargo build --no-default-features -p karpal-verify`.
+12. Historical `docs/plans/u31-mutations/check_u23_map.py`, `extract_api.py`, `term_move_check.py` and `negative_probes.py` with their pinned base/head and byte oracle.
+13. New `extract_api.py`, `behavior_oracle.py`, `declaration_oracle.py`, `check_u36_evidence.py` and JSON/generator `negative_probes.py`.
+14. Alloc-only Clippy in gate 7 is called out separately in the report; the former `trust.rs:186 obligation_digest` warning must remain fixed.
+
+If canonical JSON evidence itself cannot be validated without another parser loop, stop rather than adding a new prose checker.
 
 Implementer runs NO git commands in the governing worktree and leaves it dirty; isolated fresh-clone scripts may do git reads. Orchestrator owns independent reviews, integrated merge gates, commit/merge/push, R6 fix-round record and R7 contract/dispatch. If canonical JSON evidence itself cannot be validated without another parser loop, stop rather than adding a new prose checker.
