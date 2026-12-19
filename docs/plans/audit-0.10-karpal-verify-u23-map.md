@@ -9,7 +9,7 @@ Extraction command/scope: `git diff --unified=0 2453b82d0eac9125e8d84b4a8eeaed97
 - Raw `pub`-line diff: **295 = 238 additions + 57 removals** (20 files).
 - Production-source-only scope: **276 = 219 additions + 57 removals** (17 files).
 - Test/fixture scope classified separately (not public API): **19 = 19 additions + 0 removals** (3 files under `karpal-verify/tests`).
-- Production classification: **addition 138**, **breaking 126**, **not-a-change 12**.
+- Production classification: **addition 138**, **breaking 128**, **not-a-change 10** (R6 #7 reclassifies P245/P251 from not-a-change to breaking; extraction counts remain raw 295 / production 276 / fixture 19).
 - Test/fixture classification: **test-fixture-non-api 19**.
 
 Rows are keyed by **file / side / occurrence** (occurrence is counted per file and per side), not by text, because identical field lines repeat. Every row maps exactly once to a current `[Unreleased]` CHANGELOG bullet key or an explicit `not-a-change` reason; `check_u23_map.py` resolves each destination in `CHANGELOG.md`.
@@ -262,13 +262,13 @@ Rows are keyed by **file / side / occurrence** (occurrence is counted per file a
 | P242 | `karpal-verify/src/runner.rs` | `+` | 38 | `+    pub fn new() -> Self {` | addition | `LocalProcessRunner` is no longer a unit struct |
 | P243 | `karpal-verify/src/runner.rs` | `+` | 39 | `+    pub fn with_deadline(mut self, per_process: core::time::Duration) -> Self {` | addition | `LocalProcessRunner` is no longer a unit struct |
 | P244 | `karpal-verify/src/runner.rs` | `-` | 3 | `-pub fn parse_smt_output(stdout: &str) -> SmtOutput {` | breaking | `parse_smt_output` takes a second `stderr` parameter |
-| P245 | `karpal-verify/src/runner.rs` | `-` | 4 | `-pub fn parse_smt_status(stdout: &str) -> Option<ExecutionStatus> {` | not-a-change | not-a-change: parse_smt_status signature unchanged; moved by the parse_smt_output hunk |
+| P245 | `karpal-verify/src/runner.rs` | `-` | 4 | `-pub fn parse_smt_status(stdout: &str) -> Option<ExecutionStatus> {` | breaking | `parse_smt_status` behavior-only migration (U36): `parse_smt_status("sat\nunsat")` base `Some(Unsat)` -> final HEAD `Some(Sat)`; `parse_smt_status("unsupported")` base `None` -> final HEAD `Some(Unknown)` |
 | P246 | `karpal-verify/src/runner.rs` | `-` | 5 | `-    pub fn error_count(&self) -> usize {` | breaking | strict bounded JSON/Lean/SMT transcript grammars and module-aware attribution |
 | P247 | `karpal-verify/src/runner.rs` | `-` | 6 | `-    pub fn theorem_diagnostics<'a>(&'a self, theorem: &LeanTheorem) -> Vec<&'a LeanDiagnostic> {` | breaking | strict bounded JSON/Lean/SMT transcript grammars and module-aware attribution |
 | P248 | `karpal-verify/src/runner.rs` | `-` | 7 | `-    pub fn has_theorem_failure(&self, theorem: &LeanTheorem) -> bool {` | breaking | strict bounded JSON/Lean/SMT transcript grammars and module-aware attribution |
 | P249 | `karpal-verify/src/runner.rs` | `-` | 8 | `-pub fn parse_lean_output(stdout: &str, stderr: &str) -> LeanOutput {` | breaking | strict bounded JSON/Lean/SMT transcript grammars and module-aware attribution |
 | P250 | `karpal-verify/src/runner.rs` | `+` | 40 | `+pub fn parse_smt_output(stdout: &str, stderr: &str) -> SmtOutput {` | breaking | `parse_smt_output` takes a second `stderr` parameter |
-| P251 | `karpal-verify/src/runner.rs` | `+` | 41 | `+pub fn parse_smt_status(stdout: &str) -> Option<ExecutionStatus> {` | not-a-change | not-a-change: parse_smt_status signature unchanged; moved by the parse_smt_output hunk |
+| P251 | `karpal-verify/src/runner.rs` | `+` | 41 | `+pub fn parse_smt_status(stdout: &str) -> Option<ExecutionStatus> {` | breaking | `parse_smt_status` behavior-only migration (U36): `parse_smt_status("sat\nunsat")` base `Some(Unsat)` -> final HEAD `Some(Sat)`; `parse_smt_status("unsupported")` base `None` -> final HEAD `Some(Unknown)` |
 | P252 | `karpal-verify/src/runner.rs` | `+` | 42 | `+    pub fn error_count(&self) -> usize {` | breaking | Lean JSON diagnostic lines must be complete top-level records (U17) |
 | P253 | `karpal-verify/src/runner.rs` | `+` | 43 | `+    pub fn malformed_count(&self) -> usize {` | addition | Lean JSON diagnostic lines must be complete top-level records (U17) |
 | P254 | `karpal-verify/src/runner.rs` | `+` | 44 | `+    pub fn theorem_diagnostics<'a>(&'a self, theorem: &LeanTheorem) -> Vec<&'a LeanDiagnostic> {` | breaking | strict bounded JSON/Lean/SMT transcript grammars and module-aware attribution |

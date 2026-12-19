@@ -1,0 +1,240 @@
+{
+  "matched_controls": [
+    "orchestrator full matrix 14/14 exit 0",
+    "allocation_work 6 passed / 1 ignored",
+    "library work controls 3 passed"
+  ],
+  "required_mutants": {
+    "cycle_adjacency_deep_string_clone": "classic:deep",
+    "cycle_adjacency_shallow_reference_clone": "classic:shallow_refs",
+    "definition_ready_set_rescanned": "classic:scan_set",
+    "kani_reserved_set_cloned_per_definition": "classic:zero_only",
+    "kani_reserved_set_cloned_only_for_nonempty_parameters": "classic:param_only",
+    "kani_output_changed": "kani_output_changed"
+  },
+  "cases": [
+    {
+      "name": "classic:shallow",
+      "verdict": "kill",
+      "evidence": {
+        "o": 101,
+        "a": 0
+      }
+    },
+    {
+      "name": "classic:shallow_refs",
+      "verdict": "kill",
+      "evidence": {
+        "o": 101,
+        "a": 0
+      }
+    },
+    {
+      "name": "classic:deep",
+      "verdict": "kill",
+      "evidence": {
+        "o": 101,
+        "a": 101
+      }
+    },
+    {
+      "name": "classic:clone",
+      "verdict": "kill",
+      "evidence": {
+        "o": 101
+      }
+    },
+    {
+      "name": "classic:scan",
+      "verdict": "kill",
+      "evidence": {
+        "o": 101,
+        "a": 0
+      }
+    },
+    {
+      "name": "classic:scan_keep",
+      "verdict": "kill",
+      "evidence": {
+        "o": 101,
+        "a": 0
+      }
+    },
+    {
+      "name": "classic:scan_set",
+      "verdict": "kill",
+      "evidence": {
+        "o": 101,
+        "a": 0
+      }
+    },
+    {
+      "name": "classic:no_alloc",
+      "verdict": "kill",
+      "evidence": {
+        "a": 101
+      }
+    },
+    {
+      "name": "classic:no_reserved",
+      "verdict": "kill",
+      "evidence": {
+        "a": 101
+      }
+    },
+    {
+      "name": "classic:no_candidate",
+      "verdict": "kill",
+      "evidence": {
+        "o": 101
+      }
+    },
+    {
+      "name": "classic:no_dfs_visit",
+      "verdict": "kill",
+      "evidence": {
+        "o": 101
+      }
+    },
+    {
+      "name": "classic:no_decrement",
+      "verdict": "kill",
+      "evidence": {
+        "o": 101
+      }
+    },
+    {
+      "name": "classic:no_clone",
+      "verdict": "kill",
+      "evidence": {
+        "o": 101
+      }
+    },
+    {
+      "name": "classic:no_emit_read",
+      "verdict": "kill",
+      "evidence": {
+        "o": 101
+      }
+    },
+    {
+      "name": "classic:param_only",
+      "verdict": "kill",
+      "evidence": {
+        "a": 101
+      }
+    },
+    {
+      "name": "classic:zero_only",
+      "verdict": "kill",
+      "evidence": {
+        "a": 101
+      }
+    },
+    {
+      "name": "classic:base",
+      "verdict": "kill",
+      "evidence": {
+        "a": 101
+      }
+    },
+    {
+      "name": "extra:dead_alloc",
+      "verdict": "kill",
+      "evidence": {
+        "a": 101
+      }
+    },
+    {
+      "name": "extra:dead_alloc_zeroed",
+      "verdict": "kill",
+      "evidence": {
+        "a": 101
+      }
+    },
+    {
+      "name": "extra:dead_realloc",
+      "verdict": "kill",
+      "evidence": {
+        "a": 101
+      }
+    },
+    {
+      "name": "extra:dead_pop",
+      "verdict": "kill",
+      "evidence": {
+        "o": 101
+      }
+    },
+    {
+      "name": "extra:dead_remove",
+      "verdict": "kill",
+      "evidence": {
+        "o": 101
+      }
+    },
+    {
+      "name": "extra:dead_take",
+      "verdict": "kill",
+      "evidence": {
+        "o": 101
+      }
+    },
+    {
+      "name": "extra:dead_contains",
+      "verdict": "kill",
+      "evidence": {
+        "o": 101
+      }
+    },
+    {
+      "name": "extra:dead_iter",
+      "verdict": "kill",
+      "evidence": {
+        "o": 101
+      }
+    },
+    {
+      "name": "extra:dead_sum",
+      "verdict": "kill",
+      "evidence": {
+        "o": 101
+      }
+    },
+    {
+      "name": "extra:scan_contains",
+      "verdict": "kill",
+      "evidence": {
+        "o": 101,
+        "a": 0
+      }
+    },
+    {
+      "name": "extra:scan_iter",
+      "verdict": "kill",
+      "evidence": {
+        "o": 101,
+        "a": 0
+      }
+    },
+    {
+      "name": "extra:dead_remaining",
+      "verdict": "kill",
+      "evidence": {
+        "o": 101
+      }
+    },
+    {
+      "name": "kani_output_changed",
+      "verdict": "kill",
+      "evidence": {
+        "allocation_work": 101
+      }
+    }
+  ],
+  "totals": {
+    "named_kills": 30,
+    "compile_failures": 0,
+    "survivors": 0
+  }
+}

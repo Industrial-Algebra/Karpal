@@ -1,0 +1,30 @@
+{
+  "function": "parse_smt_status",
+  "signature": "parse_smt_status(stdout: &str) -> Option<ExecutionStatus>",
+  "signature_unchanged": true,
+  "inputs": {
+    "multi": "sat\nunsat",
+    "unsupported": "unsupported"
+  },
+  "base": {
+    "revision": "2453b82d0eac9125e8d84b4a8eeaed97ad152477",
+    "outputs": {
+      "multi": "Some(Unsat)",
+      "unsupported": "None"
+    }
+  },
+  "historical_map_head": {
+    "revision": "4312216c1cf855edad54e21ec7da8353e7b9418e",
+    "outputs": {
+      "multi": "Some(Sat)",
+      "unsupported": "Some(Unknown)"
+    }
+  },
+  "final": {
+    "revision": "1fac76f21098c0d5ca2c0cceb94a5f1dbb7dddc2",
+    "outputs": {
+      "multi": "Some(Sat)",
+      "unsupported": "Some(Unknown)"
+    }
+  }
+}

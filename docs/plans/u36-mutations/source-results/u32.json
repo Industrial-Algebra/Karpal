@@ -1,0 +1,62 @@
+[
+  {
+    "name": "control-text",
+    "rc": 0,
+    "verdict": "control"
+  },
+  {
+    "name": "control-amari",
+    "rc": 0,
+    "verdict": "control"
+  },
+  {
+    "name": "control-kani",
+    "rc": 0,
+    "verdict": "control"
+  },
+  {
+    "name": "smt_comment_sanitizer_removed",
+    "rc": 101,
+    "verdict": "kill"
+  },
+  {
+    "name": "smt_comment_only_newline_sanitized",
+    "rc": 101,
+    "verdict": "kill"
+  },
+  {
+    "name": "smt_property_field_bypassed",
+    "rc": 101,
+    "verdict": "kill"
+  },
+  {
+    "name": "smt_origin_crate_field_bypassed",
+    "rc": 101,
+    "verdict": "kill"
+  },
+  {
+    "name": "smt_origin_item_field_bypassed",
+    "rc": 101,
+    "verdict": "kill"
+  },
+  {
+    "name": "kani_direction_escape_removed",
+    "rc": 101,
+    "verdict": "kill"
+  },
+  {
+    "name": "kani_comment_sanitizer_removed",
+    "rc": 101,
+    "verdict": "kill"
+  },
+  {
+    "name": "kani_assertion_message_lost",
+    "rc": 101,
+    "verdict": "kill"
+  },
+  {
+    "name": "rust_string_ordinary_escaping_regressed",
+    "rc": 101,
+    "verdict": "kill"
+  }
+]
