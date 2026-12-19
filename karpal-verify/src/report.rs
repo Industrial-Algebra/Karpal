@@ -131,9 +131,9 @@ fn metadata_subject_check(certificate: &Certificate, row: &ObligationReport) -> 
 fn dry_metadata_matches(
     module: &ModuleReport,
     result: &ExecutionResult,
-    row: &ObligationReport,
     position: usize,
     certificate: &Certificate,
+    theorem: Option<&LeanTheorem>,
 ) -> bool {
     if certificate.backend != <crate::LeanCertificate as crate::VerificationBackend>::NAME {
         return false;
@@ -144,21 +144,13 @@ fn dry_metadata_matches(
         crate::VerificationPolicy::for_kind(CommandKind::Lean).witness_suffix,
         position
     );
-    let theorem = module.theorems.get(position).or_else(|| {
-        module
-            .theorems
-            .iter()
-            .find(|theorem| theorem.obligation_name == row.obligation_name)
-    });
+    let Some(theorem) = theorem else {
+        return false;
+    };
     let witness_ok = certificate.witness_ref == expected_witness
-        || theorem.is_some_and(|theorem| {
-            certificate.witness_ref == theorem.witness_ref(&module.module_name)
-                || certificate.witness_ref
-                    == crate::LeanCertificate::witness_ref(
-                        &module.module_name,
-                        &theorem.theorem_name,
-                    )
-        });
+        || certificate.witness_ref == theorem.witness_ref(&module.module_name)
+        || certificate.witness_ref
+            == crate::LeanCertificate::witness_ref(&module.module_name, &theorem.theorem_name);
     if !witness_ok {
         return false;
     }
@@ -654,6 +646,22 @@ fn parse_current_lean_output(result: &ExecutionResult) -> Option<LeanOutput> {
     #[cfg(test)]
     LEAN_PARSE_CALLS.with(|calls| calls.set(calls.get() + 1));
     result.parsed_lean_output()
+}
+
+/// Transcript-derived attribution requires execution evidence independent of
+/// the transcript itself. An observation receipt suffices. For non-dry
+/// unobserved results, a matching execution artifact digest also suffices.
+/// Unobserved dry runs keep canonical mapping/witness validation, but their
+/// stdout/stderr never drives row or module theorem-failure attribution:
+/// the public digest field is not evidence of a dry execution.
+fn transcript_attribution_allowed(result: Option<&ExecutionResult>) -> bool {
+    matches!(
+        result,
+        Some(result)
+            if result.is_observed()
+                || (result.status != ExecutionStatus::DryRun
+                    && result.artifact_digest_at_execution.is_some())
+    )
 }
 
 /// Mirror `ExecutionResult::certificate_for` with a trust decision computed
@@ -1852,16 +1860,7 @@ pub fn execute_report(
         .iter()
         .map(|theorem| theorem.witness_ref(&module_name))
         .collect::<Vec<_>>();
-    let theorem_failures = module_output
-        .as_ref()
-        .map(|output| {
-            retained_theorems
-                .iter()
-                .filter(|theorem| output.has_theorem_failure_in_module(&module_name, theorem))
-                .map(|theorem| theorem.witness_ref(&module_name))
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
+    let theorem_failures = Vec::new();
     let prelude_source = canonical_export
         .as_ref()
         .map(|export| &export.prelude)
@@ -1911,16 +1910,6 @@ pub fn execute_report(
             .map(|record| record.path.clone());
         let smt_result = smt_results[id].take();
         let kani_result = kani_results[id].take();
-        let lean_theorem = retained_theorems.get(id);
-        let lean_theorem_ref = lean_theorem.map(|theorem| theorem.witness_ref(&module_name));
-        let lean_diagnostics = match (lean_theorem, module_output.as_ref()) {
-            (Some(theorem), Some(output)) => output
-                .theorem_diagnostics_in_module(&module_name, theorem)
-                .into_iter()
-                .map(|diagnostic| diagnostic.message.clone())
-                .collect(),
-            _ => Vec::new(),
-        };
         let smt_certificate = certificate_from_check(
             check_slot(smt_result.as_ref(), CommandKind::Smt, Some(id), obligation),
             artifact_path.clone(),
@@ -1940,8 +1929,8 @@ pub fn execute_report(
             obligation_name: obligation.name.clone(),
             summary: obligation.summary(),
             artifact_path,
-            lean_theorem_ref,
-            lean_diagnostics,
+            lean_theorem_ref: None,
+            lean_diagnostics: Vec::new(),
             result: smt_result,
             certificate: smt_certificate,
             kani_result,
@@ -1958,12 +1947,80 @@ pub fn execute_report(
         additional_failures,
     };
 
+    // Construction-time snapshot attribution must use the same canonical
+    // mapping guard as rendering, so foreign/opposite-order plans cannot
+    // misattribute stored diagnostics or the CI sidecar. Validate once here
+    // and share that operation-local result with the evaluation below.
+    let construction_mapping = report.lean_module.as_ref().map(|module| {
+        report.validate_theorem_mapping_with_row_refs(module, module.result.as_ref(), false)
+    });
+    match &construction_mapping {
+        Some(MappingValidation::Valid(export)) => {
+            let module_name = report
+                .lean_module
+                .as_ref()
+                .map(|module| module.module_name.clone())
+                .unwrap_or_default();
+            let transcript_allowed = transcript_attribution_allowed(
+                report
+                    .lean_module
+                    .as_ref()
+                    .and_then(|module| module.result.as_ref()),
+            );
+            let canonical = &export.theorems;
+            for (position, row) in report.obligations.iter_mut().enumerate() {
+                let theorem = canonical.get(position);
+                row.lean_theorem_ref = theorem.map(|theorem| theorem.witness_ref(&module_name));
+                row.lean_diagnostics = if transcript_allowed {
+                    match (theorem, module_output.as_ref()) {
+                        (Some(theorem), Some(output)) => output
+                            .theorem_diagnostics_in_module(&module_name, theorem)
+                            .into_iter()
+                            .map(|diagnostic| diagnostic.message.clone())
+                            .collect(),
+                        _ => Vec::new(),
+                    }
+                } else {
+                    Vec::new()
+                };
+            }
+            if let Some(module) = report.lean_module.as_mut() {
+                module.theorem_failures = if transcript_allowed {
+                    module_output
+                        .as_ref()
+                        .map(|output| {
+                            canonical
+                                .iter()
+                                .filter(|theorem| {
+                                    output.has_theorem_failure_in_module(&module_name, theorem)
+                                })
+                                .map(|theorem| theorem.witness_ref(&module_name))
+                                .collect()
+                        })
+                        .unwrap_or_default()
+                } else {
+                    Vec::new()
+                };
+            }
+        }
+        Some(MappingValidation::Invalid) => {
+            for row in &mut report.obligations {
+                row.lean_theorem_ref = None;
+                row.lean_diagnostics.clear();
+            }
+            if let Some(module) = report.lean_module.as_mut() {
+                module.theorem_failures.clear();
+            }
+        }
+        Some(MappingValidation::NotApplicable) | None => {}
+    }
+
     let (module_check, lean_certificates) = {
-        let evaluation = report.evaluate();
+        let evaluation = report.evaluate_with_mapping(construction_mapping);
         let module_check = report
             .lean_module
             .is_some()
-            .then(|| evaluation.module.check.0.clone());
+            .then(|| evaluation.module_check.0.clone());
         let lean_certificates: Vec<Option<Certificate>> = evaluation
             .rows
             .iter()
@@ -2010,17 +2067,46 @@ fn module_trusted_success(
     }
 }
 
+enum MappingValidation {
+    NotApplicable,
+    Valid(crate::LeanExport),
+    Invalid,
+}
+
+impl MappingValidation {
+    fn is_invalid(&self) -> bool {
+        matches!(self, Self::Invalid)
+    }
+
+    fn theorems(&self) -> Option<&[LeanTheorem]> {
+        match self {
+            Self::Valid(export) => Some(export.theorems.as_slice()),
+            Self::NotApplicable | Self::Invalid => None,
+        }
+    }
+}
+
 struct ModuleEvaluation<'a> {
+    report: &'a VerificationReport,
     module: Option<&'a ModuleReport>,
     result: Option<&'a ExecutionResult>,
     parsed_output: OnceCell<Option<LeanOutput>>,
     trusted_success: OnceCell<bool>,
     binding_validation: Option<Result<String, String>>,
-    check: (SlotCheck, LeanOrigin),
+    mapping: OnceCell<MappingValidation>,
+    base_check: (SlotCheck, LeanOrigin),
 }
 
 impl<'a> ModuleEvaluation<'a> {
     fn new(report: &'a VerificationReport) -> Self {
+        Self::build(report, None)
+    }
+
+    fn with_mapping(report: &'a VerificationReport, mapping: MappingValidation) -> Self {
+        Self::build(report, Some(mapping))
+    }
+
+    fn build(report: &'a VerificationReport, precomputed: Option<MappingValidation>) -> Self {
         let module = report.lean_module.as_ref();
         let result = module.and_then(|module| module.result.as_ref());
         let parsed_output = OnceCell::new();
@@ -2034,16 +2120,41 @@ impl<'a> ModuleEvaluation<'a> {
                 module.export_failure.as_deref(),
             )
         });
-        let check = report.module_check_detailed_with_trust(|| {
-            *trusted_success.get_or_init(|| module_trusted_success(result, &parsed_output))
-        });
+        let base_check = match (module, result) {
+            (Some(module), Some(result)) => {
+                let expected = report
+                    .obligations
+                    .iter()
+                    .map(|row| row.obligation.digest())
+                    .collect::<Result<Vec<_>, _>>();
+                module_check_core_with_trust(
+                    Some(result),
+                    expected,
+                    Some(module.module_name.as_str()),
+                    module.artifact_path.clone(),
+                    module.source_digest.as_deref(),
+                    module.export_failure.as_deref(),
+                    || {
+                        *trusted_success
+                            .get_or_init(|| module_trusted_success(Some(result), &parsed_output))
+                    },
+                )
+            }
+            _ => (SlotCheck::Absent, LeanOrigin::None),
+        };
+        let mapping = OnceCell::new();
+        if let Some(precomputed) = precomputed {
+            let _ = mapping.set(precomputed);
+        }
         Self {
+            report,
             module,
             result,
             parsed_output,
             trusted_success,
             binding_validation,
-            check,
+            mapping,
+            base_check,
         }
     }
 
@@ -2057,9 +2168,68 @@ impl<'a> ModuleEvaluation<'a> {
             .trusted_success
             .get_or_init(|| module_trusted_success(self.result, &self.parsed_output))
     }
+
+    fn mapping(&self) -> &MappingValidation {
+        self.mapping.get_or_init(|| match self.module {
+            Some(module) => self.report.validate_theorem_mapping(module, self.result),
+            None => MappingValidation::NotApplicable,
+        })
+    }
+
+    fn mapping_refusal_active(&self) -> bool {
+        if self.result.is_none() {
+            return false;
+        }
+        let (check, _) = &self.base_check;
+        if is_failed_check(check) || !matches!(check, SlotCheck::Certified(_) | SlotCheck::DryRun) {
+            return false;
+        }
+        self.mapping().is_invalid()
+    }
+
+    fn check_with_mapping(&self) -> ((SlotCheck, LeanOrigin), bool) {
+        let Some(module) = self.module else {
+            return ((SlotCheck::Absent, LeanOrigin::None), false);
+        };
+        let stored_failure = |reason: &str| {
+            if reason == "unbound" {
+                (SlotCheck::Unbound, LeanOrigin::StoredRefusal)
+            } else {
+                (
+                    SlotCheck::WrongSlot(reason.to_string()),
+                    LeanOrigin::StoredRefusal,
+                )
+            }
+        };
+        if self.result.is_some() {
+            let (check, origin) = self.base_check.clone();
+            if is_failed_check(&check) {
+                return ((check, origin), false);
+            }
+            let mapping_refusal_active = self.mapping_refusal_active();
+            if mapping_refusal_active {
+                return (
+                    (
+                        SlotCheck::WrongSlot("theorem mapping".into()),
+                        LeanOrigin::ModuleIdentity,
+                    ),
+                    true,
+                );
+            }
+            if let Some(reason) = &module.module_failure {
+                return (stored_failure(reason), false);
+            }
+            return ((check, origin), false);
+        }
+        if let Some(reason) = &module.module_failure {
+            return (stored_failure(reason), false);
+        }
+        ((SlotCheck::Absent, LeanOrigin::None), false)
+    }
 }
 
 struct RowEvaluation<'a> {
+    position: usize,
     row: &'a ObligationReport,
     smt_check: SlotCheck,
     kani_check: SlotCheck,
@@ -2075,6 +2245,7 @@ struct RowEvaluation<'a> {
 struct ReportEvaluation<'a> {
     report: &'a VerificationReport,
     module: ModuleEvaluation<'a>,
+    module_check: (SlotCheck, LeanOrigin),
     rows: Vec<RowEvaluation<'a>>,
     executed_count: usize,
     success_count: usize,
@@ -2085,7 +2256,7 @@ struct ReportEvaluation<'a> {
 impl ReportEvaluation<'_> {
     fn is_success(&self) -> bool {
         let module_failed = matches!(
-            &self.module.check.0,
+            &self.module_check.0,
             SlotCheck::WrongSlot(_) | SlotCheck::Unbound | SlotCheck::Failed | SlotCheck::Untrusted
         );
         self.success_count >= 1
@@ -2147,7 +2318,7 @@ impl ReportEvaluation<'_> {
             });
         }
         if let Some(module) = self.module.module {
-            let (module_check, module_origin) = &self.module.check;
+            let (module_check, module_origin) = &self.module_check;
             if let Some(reason) = failure_reason(module_check) {
                 let dedup = *module_origin != LeanOrigin::ModuleStatementGlobal
                     && entries.iter().any(|entry| {
@@ -2204,16 +2375,24 @@ impl ReportEvaluation<'_> {
         let Some(module) = self.module.module else {
             return row_eval.row.lean_diagnostics.clone();
         };
+        let Some(result) = self.module.result else {
+            return Vec::new();
+        };
+        if !transcript_attribution_allowed(Some(result)) {
+            return Vec::new();
+        }
+        let mapping = self.module.mapping();
+        if mapping.is_invalid() {
+            return Vec::new();
+        }
         let Some(output) = self.module.parsed_output().as_ref() else {
             return Vec::new();
         };
-        let theorem = module.theorems.get(row_eval.row.obligation_id).or_else(|| {
-            module
-                .theorems
-                .iter()
-                .find(|theorem| theorem.obligation_name == row_eval.row.obligation_name)
-        });
-        theorem
+        let Some(theorems) = mapping.theorems() else {
+            return Vec::new();
+        };
+        theorems
+            .get(row_eval.position)
             .map(|theorem| {
                 output
                     .theorem_diagnostics_in_module(&module.module_name, theorem)
@@ -2228,15 +2407,40 @@ impl ReportEvaluation<'_> {
         let Some(module) = self.module.module else {
             return Vec::new();
         };
+        let Some(result) = self.module.result else {
+            return Vec::new();
+        };
+        if !transcript_attribution_allowed(Some(result)) {
+            return Vec::new();
+        }
+        let mapping = self.module.mapping();
+        if mapping.is_invalid() {
+            return Vec::new();
+        }
         let Some(output) = self.module.parsed_output().as_ref() else {
             return Vec::new();
         };
-        module
-            .theorems
+        let Some(theorems) = mapping.theorems() else {
+            return Vec::new();
+        };
+        theorems
             .iter()
             .filter(|theorem| output.has_theorem_failure_in_module(&module.module_name, theorem))
             .map(|theorem| theorem.witness_ref(&module.module_name))
             .collect()
+    }
+
+    fn row_theorem_ref(&self, row_eval: &RowEvaluation<'_>) -> Option<String> {
+        let Some(module) = self.module.module else {
+            return row_eval.row.lean_theorem_ref.clone();
+        };
+        match self.module.mapping() {
+            MappingValidation::Valid(export) => export
+                .theorems
+                .get(row_eval.position)
+                .map(|theorem| theorem.witness_ref(&module.module_name)),
+            MappingValidation::Invalid | MappingValidation::NotApplicable => None,
+        }
     }
 
     fn unrepresented_global_refusals(&self) -> Vec<BackendFailure> {
@@ -2258,7 +2462,7 @@ impl ReportEvaluation<'_> {
             .cloned()
             .collect();
         if let Some(module) = self.module.module {
-            let (_, module_origin) = &self.module.check;
+            let (_, module_origin) = &self.module_check;
             if self.module.result.is_some()
                 && let Some(stored) = &module.module_failure
                 && *module_origin != LeanOrigin::StoredRefusal
@@ -2278,6 +2482,119 @@ impl ReportEvaluation<'_> {
 impl VerificationReport {
     pub fn obligation_count(&self) -> usize {
         self.obligations.len()
+    }
+
+    fn validate_theorem_mapping(
+        &self,
+        module: &ModuleReport,
+        result: Option<&ExecutionResult>,
+    ) -> MappingValidation {
+        self.validate_theorem_mapping_with_row_refs(module, result, true)
+    }
+
+    fn validate_theorem_mapping_with_row_refs(
+        &self,
+        module: &ModuleReport,
+        result: Option<&ExecutionResult>,
+        check_row_refs: bool,
+    ) -> MappingValidation {
+        let binding_anchor = if let Some(result) = result {
+            if result.rejection_reason().is_some() {
+                return MappingValidation::Invalid;
+            }
+            // Anchor to the original observed plan, not a transplanted
+            // public plan/binding. `for_requested_plan` rejects a public plan
+            // that differs from the receipt's original plan.
+            if result
+                .clone()
+                .for_requested_plan(&result.plan)
+                .rejection_reason()
+                .is_some()
+            {
+                return MappingValidation::Invalid;
+            }
+            if result.plan.kind != CommandKind::Lean {
+                return MappingValidation::Invalid;
+            }
+            let Some(binding) = &result.plan.binding else {
+                return MappingValidation::Invalid;
+            };
+            if binding.backend() != CommandKind::Lean
+                || binding.module() != Some(module.module_name.as_str())
+            {
+                return MappingValidation::Invalid;
+            }
+            Some(binding)
+        } else {
+            None
+        };
+        if result.is_some_and(|result| {
+            !result.is_observed()
+                && result.status != ExecutionStatus::DryRun
+                && result.artifact_digest_at_execution.is_none()
+        }) {
+            return MappingValidation::Invalid;
+        }
+        let mut bundle = ObligationBundle::new(
+            "theorem-mapping",
+            crate::Origin::new("karpal-verify", "theorem mapping"),
+        );
+        for row in &self.obligations {
+            bundle.push(row.obligation.clone());
+        }
+        let Ok(export) = crate::export_lean_bundle_structured(&module.module_name, &bundle) else {
+            return MappingValidation::Invalid;
+        };
+        let mut digests = Vec::with_capacity(self.obligations.len());
+        for row in &self.obligations {
+            let Ok(digest) = row.obligation.digest() else {
+                return MappingValidation::Invalid;
+            };
+            digests.push(digest);
+        }
+        let source_digest = sha256_hex(export.source.as_bytes());
+        if module.source_digest.as_deref() != Some(source_digest.as_str()) {
+            return MappingValidation::Invalid;
+        }
+        if let Some(actual) =
+            result.and_then(|result| result.artifact_digest_at_execution.as_deref())
+            && actual != source_digest.as_str()
+        {
+            return MappingValidation::Invalid;
+        }
+        if let Some(binding) = binding_anchor {
+            if binding.statement_digests() != digests.as_slice() {
+                return MappingValidation::Invalid;
+            }
+            if binding.input_digests().first().map(String::as_str) != Some(source_digest.as_str()) {
+                return MappingValidation::Invalid;
+            }
+        }
+        if module.theorems != export.theorems {
+            return MappingValidation::Invalid;
+        }
+        let expected_refs = export
+            .theorems
+            .iter()
+            .map(|theorem| theorem.witness_ref(&module.module_name))
+            .collect::<Vec<_>>();
+        if module.theorem_refs != expected_refs {
+            return MappingValidation::Invalid;
+        }
+        for (position, row) in self.obligations.iter().enumerate() {
+            let Some(theorem) = export.theorems.get(position) else {
+                return MappingValidation::Invalid;
+            };
+            if row.obligation_id != position
+                || row.obligation_name != theorem.obligation_name
+                || (check_row_refs
+                    && row.lean_theorem_ref.as_deref()
+                        != Some(theorem.witness_ref(&module.module_name).as_str()))
+            {
+                return MappingValidation::Invalid;
+            }
+        }
+        MappingValidation::Valid(export)
     }
 
     fn row_lean_refusal(&self, row: &ObligationReport) -> Option<String> {
@@ -2379,12 +2696,6 @@ impl VerificationReport {
                 LeanOrigin::RowStatement,
             );
         };
-        if row.obligation_id != position {
-            return (
-                SlotCheck::WrongSlot("position".into()),
-                LeanOrigin::RowStatement,
-            );
-        }
         match certificate_for_row_with_trust(
             result,
             position,
@@ -2425,6 +2736,25 @@ impl VerificationReport {
                 }
                 match certificate {
                     Some(certificate) => {
+                        let mapping_invalid = module_eval.mapping_refusal_active();
+                        if row.obligation_id != position {
+                            if mapping_invalid {
+                                return (
+                                    SlotCheck::WrongSlot("theorem mapping".into()),
+                                    LeanOrigin::ModuleIdentity,
+                                );
+                            }
+                            return (
+                                SlotCheck::WrongSlot("position".into()),
+                                LeanOrigin::RowStatement,
+                            );
+                        }
+                        if mapping_invalid {
+                            return (
+                                SlotCheck::WrongSlot("theorem mapping".into()),
+                                LeanOrigin::ModuleIdentity,
+                            );
+                        }
                         if module.module_failure.is_some() {
                             (SlotCheck::Absent, LeanOrigin::None)
                         } else {
@@ -2460,10 +2790,22 @@ impl VerificationReport {
             return (base, origin);
         }
         let Some(metadata) = &row.lean_certificate else {
+            if matches!(base, SlotCheck::DryRun) && module_eval.mapping_refusal_active() {
+                return (
+                    SlotCheck::WrongSlot("theorem mapping".into()),
+                    LeanOrigin::ModuleIdentity,
+                );
+            }
             return (base, origin);
         };
         if let Err(reason) = metadata_subject_check(metadata, row) {
             return (SlotCheck::WrongSlot(reason), LeanOrigin::MetadataStatement);
+        }
+        if matches!(base, SlotCheck::DryRun) && module_eval.mapping_refusal_active() {
+            return (
+                SlotCheck::WrongSlot("theorem mapping".into()),
+                LeanOrigin::ModuleIdentity,
+            );
         }
         if is_failed_check(&base) {
             return (base, origin);
@@ -2488,7 +2830,11 @@ impl VerificationReport {
                         LeanOrigin::ModuleIdentity,
                     );
                 }
-                if dry_metadata_matches(module, result, row, position, metadata) {
+                let theorem = module_eval
+                    .mapping()
+                    .theorems()
+                    .and_then(|theorems| theorems.get(position));
+                if dry_metadata_matches(module, result, position, metadata, theorem) {
                     (SlotCheck::DryRun, LeanOrigin::None)
                 } else {
                     (
@@ -2532,60 +2878,25 @@ impl VerificationReport {
         self.lean_check_with_origin(obligation).0
     }
 
-    fn module_check_detailed_with_trust<F: FnOnce() -> bool>(
-        &self,
-        trusted_success: F,
-    ) -> (SlotCheck, LeanOrigin) {
-        let Some(module) = &self.lean_module else {
-            return (SlotCheck::Absent, LeanOrigin::None);
-        };
-        let stored_failure = |reason: &str| {
-            if reason == "unbound" {
-                (SlotCheck::Unbound, LeanOrigin::StoredRefusal)
-            } else {
-                (
-                    SlotCheck::WrongSlot(reason.to_string()),
-                    LeanOrigin::StoredRefusal,
-                )
-            }
-        };
-        if module.result.is_some() {
-            let expected = self
-                .obligations
-                .iter()
-                .map(|row| row.obligation.digest())
-                .collect::<Result<Vec<_>, _>>();
-            let (check, origin) = module_check_core_with_trust(
-                module.result.as_ref(),
-                expected,
-                Some(&module.module_name),
-                module.artifact_path.clone(),
-                module.source_digest.as_deref(),
-                module.export_failure.as_deref(),
-                trusted_success,
-            );
-            if is_failed_check(&check) {
-                return (check, origin);
-            }
-            if let Some(reason) = &module.module_failure {
-                return stored_failure(reason);
-            }
-            return (check, origin);
-        }
-        if let Some(reason) = &module.module_failure {
-            return stored_failure(reason);
-        }
-        (SlotCheck::Absent, LeanOrigin::None)
+    fn evaluate(&self) -> ReportEvaluation<'_> {
+        self.evaluate_with_module(ModuleEvaluation::new(self))
     }
 
-    fn evaluate(&self) -> ReportEvaluation<'_> {
-        let module = ModuleEvaluation::new(self);
+    fn evaluate_with_mapping(&self, mapping: Option<MappingValidation>) -> ReportEvaluation<'_> {
+        let module = match mapping {
+            Some(mapping) => ModuleEvaluation::with_mapping(self, mapping),
+            None => ModuleEvaluation::new(self),
+        };
+        self.evaluate_with_module(module)
+    }
+
+    fn evaluate_with_module<'a>(&'a self, module: ModuleEvaluation<'a>) -> ReportEvaluation<'a> {
         let mut rows = Vec::with_capacity(self.obligations.len());
         let mut executed_count = 0usize;
         let mut success_count = 0usize;
         let mut failure_count = 0usize;
         let mut unrun_count = 0usize;
-        for row in &self.obligations {
+        for (position, row) in self.obligations.iter().enumerate() {
             let smt_check = row.smt_check();
             let kani_check = row.kani_check();
             let (contextual_lean_check, contextual_lean_origin) =
@@ -2624,6 +2935,7 @@ impl VerificationReport {
                 RowOutcome::DryRun | RowOutcome::Unrun => unrun_count += 1,
             }
             rows.push(RowEvaluation {
+                position,
                 row,
                 smt_check,
                 kani_check,
@@ -2636,9 +2948,11 @@ impl VerificationReport {
                 outcome,
             });
         }
+        let (module_check, _) = module.check_with_mapping();
         ReportEvaluation {
             report: self,
             module,
+            module_check,
             rows,
             executed_count,
             success_count,
@@ -2681,7 +2995,7 @@ impl VerificationReport {
 
     /// Check the Lean module slot against the report's ordered obligations.
     pub fn module_check(&self) -> SlotCheck {
-        ModuleEvaluation::new(self).check.0
+        ModuleEvaluation::new(self).check_with_mapping().0.0
     }
 
     /// An aggregate success requires at least one certified row, no failed or
@@ -2707,7 +3021,7 @@ impl VerificationReport {
         }
 
         let evaluation = self.evaluate();
-        let module_check = &evaluation.module.check.0;
+        let module_check = &evaluation.module_check.0;
         let module_element = match &self.lean_module {
             Some(module) => render_backend_json(
                 module.result.as_ref(),
@@ -2741,6 +3055,7 @@ impl VerificationReport {
             }
             let obligation = row_eval.row;
             let diagnostics = evaluation.row_diagnostics(row_eval);
+            let theorem_ref = evaluation.row_theorem_ref(row_eval);
             let _ = write!(
                 out,
                 "{{\"id\":{},\"name\":\"{}\",\"summary\":\"{}\",\"status\":\"{}\",\"outcome\":\"{}\",\"artifact_path\":{},\"lean_theorem_ref\":{},\"lean_diagnostic_count\":{},\"lean_diagnostics\":{},\"certificate\":{},\"kani_certificate\":{},\"lean_certificate\":{},\"smt\":{},\"kani\":{},\"lean\":{}}}",
@@ -2757,8 +3072,7 @@ impl VerificationReport {
                     .as_ref()
                     .map(|p| format!("\"{}\"", crate::json::escape_string(p)))
                     .unwrap_or_else(|| "null".into()),
-                obligation
-                    .lean_theorem_ref
+                theorem_ref
                     .as_ref()
                     .map(|r| format!("\"{}\"", crate::json::escape_string(r)))
                     .unwrap_or_else(|| "null".into()),
@@ -2828,7 +3142,7 @@ impl VerificationReport {
     #[cfg(feature = "std")]
     pub fn to_markdown(&self) -> String {
         let evaluation = self.evaluate();
-        let module_check = &evaluation.module.check.0;
+        let module_check = &evaluation.module_check.0;
         let mut out = String::new();
         let _ = writeln!(out, "# Verification Report");
         let _ = writeln!(out);
@@ -2854,6 +3168,7 @@ impl VerificationReport {
         for row_eval in &evaluation.rows {
             let obligation = row_eval.row;
             let diagnostics = evaluation.row_diagnostics(row_eval);
+            let theorem_ref = evaluation.row_theorem_ref(row_eval);
             let certificate_backend = |check: &SlotCheck| match check {
                 SlotCheck::Certified(certificate) => certificate.backend.to_string(),
                 _ => "-".into(),
@@ -2877,8 +3192,7 @@ impl VerificationReport {
                     .as_deref()
                     .map(markdown_escape_text)
                     .unwrap_or_else(|| "-".into()),
-                obligation
-                    .lean_theorem_ref
+                theorem_ref
                     .as_deref()
                     .map(markdown_escape_text)
                     .unwrap_or_else(|| "-".into()),
