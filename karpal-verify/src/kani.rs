@@ -173,16 +173,34 @@ fn allocate_ident(base: &str, used: &mut BTreeSet<String>) -> String {
     chosen
 }
 
+fn allocate_ident_scoped(
+    base: &str,
+    reserved: &BTreeSet<String>,
+    local: &mut BTreeSet<String>,
+) -> String {
+    let mut chosen = base.to_string();
+    let mut suffix = 1usize;
+    while reserved.contains(&chosen) || !local.insert(chosen.clone()) {
+        chosen = format!("{base}_{suffix}");
+        suffix += 1;
+    }
+    chosen
+}
+
 fn render_parameters(
     symbol: &crate::obligation::SymbolDeclaration,
     reserved: &BTreeSet<String>,
 ) -> Result<(String, BTreeMap<String, String>), ObligationError> {
-    let mut used = reserved.clone();
+    let mut local = BTreeSet::new();
     let mut env = BTreeMap::new();
     let mut rendered = Vec::new();
     for parameter in &symbol.parameters {
         let ty = kani_type(&parameter.sort)?;
-        let ident = allocate_ident(&guarded_ident(sanitize_ident(&parameter.name)), &mut used);
+        let ident = allocate_ident_scoped(
+            &guarded_ident(sanitize_ident(&parameter.name)),
+            reserved,
+            &mut local,
+        );
         env.insert(parameter.name.clone(), ident.clone());
         rendered.push(format!("{ident}: {ty}"));
     }
@@ -242,10 +260,14 @@ fn render_kani_harness(
         ));
     }
     let mut variable_names = BTreeMap::new();
-    let mut used_variables = reserved_values;
+    let mut used_variables = BTreeSet::new();
     for declaration in &obligation.declarations {
         if let Declaration::Variable { name, .. } = declaration {
-            let ident = allocate_ident(&guarded_ident(sanitize_ident(name)), &mut used_variables);
+            let ident = allocate_ident_scoped(
+                &guarded_ident(sanitize_ident(name)),
+                &reserved_values,
+                &mut used_variables,
+            );
             variable_names.insert(name.clone(), ident);
         }
     }
