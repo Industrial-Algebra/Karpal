@@ -29,6 +29,224 @@ use core::hash::Hash;
 
 use crate::signature::{AlgebraicSignature, SignatureError};
 
+#[allow(dead_code)]
+mod work_counters {
+    #[cfg(all(test, feature = "std"))]
+    use std::cell::Cell;
+
+    #[cfg(all(test, feature = "std"))]
+    thread_local! {
+        static CANDIDATE_INSPECTIONS: Cell<usize> = const { Cell::new(0) };
+        static FRONTIER_INSPECTIONS: Cell<usize> = const { Cell::new(0) };
+        static ADJACENCY_COPIED: Cell<usize> = const { Cell::new(0) };
+        static ADJACENCY_VISITED: Cell<usize> = const { Cell::new(0) };
+    }
+
+    #[cfg(all(test, feature = "std"))]
+    pub(super) fn reset() {
+        CANDIDATE_INSPECTIONS.with(|count| count.set(0));
+        FRONTIER_INSPECTIONS.with(|count| count.set(0));
+        ADJACENCY_COPIED.with(|count| count.set(0));
+        ADJACENCY_VISITED.with(|count| count.set(0));
+    }
+
+    #[cfg(not(all(test, feature = "std")))]
+    pub(super) fn reset() {}
+
+    #[cfg(all(test, feature = "std"))]
+    pub(super) fn add_candidate_inspections(count: usize) {
+        CANDIDATE_INSPECTIONS.with(|value| value.set(value.get() + count));
+    }
+
+    #[cfg(not(all(test, feature = "std")))]
+    pub(super) fn add_candidate_inspections(_count: usize) {}
+
+    #[cfg(all(test, feature = "std"))]
+    pub(super) fn add_frontier_inspections(count: usize) {
+        FRONTIER_INSPECTIONS.with(|value| value.set(value.get() + count));
+    }
+
+    #[cfg(not(all(test, feature = "std")))]
+    pub(super) fn add_frontier_inspections(_count: usize) {}
+
+    #[cfg(all(test, feature = "std"))]
+    pub(super) fn add_adjacency_copied(count: usize) {
+        ADJACENCY_COPIED.with(|value| value.set(value.get() + count));
+    }
+
+    #[cfg(not(all(test, feature = "std")))]
+    pub(super) fn add_adjacency_copied(_count: usize) {}
+
+    #[cfg(all(test, feature = "std"))]
+    pub(super) fn add_adjacency_visited(count: usize) {
+        ADJACENCY_VISITED.with(|value| value.set(value.get() + count));
+    }
+
+    #[cfg(not(all(test, feature = "std")))]
+    pub(super) fn add_adjacency_visited(_count: usize) {}
+
+    #[cfg(all(test, feature = "std"))]
+    pub(super) fn candidate_state_inspections() -> usize {
+        CANDIDATE_INSPECTIONS.with(Cell::get)
+    }
+
+    #[cfg(not(all(test, feature = "std")))]
+    pub(super) fn candidate_state_inspections() -> usize {
+        0
+    }
+
+    #[cfg(all(test, feature = "std"))]
+    pub(super) fn frontier_inspections() -> usize {
+        FRONTIER_INSPECTIONS.with(Cell::get)
+    }
+
+    #[cfg(not(all(test, feature = "std")))]
+    pub(super) fn frontier_inspections() -> usize {
+        0
+    }
+
+    pub(super) fn candidate_inspections() -> usize {
+        candidate_state_inspections() + frontier_inspections()
+    }
+
+    #[cfg(all(test, feature = "std"))]
+    pub(super) fn adjacency_copied() -> usize {
+        ADJACENCY_COPIED.with(Cell::get)
+    }
+
+    #[cfg(not(all(test, feature = "std")))]
+    pub(super) fn adjacency_copied() -> usize {
+        0
+    }
+
+    #[cfg(all(test, feature = "std"))]
+    pub(super) fn adjacency_visited() -> usize {
+        ADJACENCY_VISITED.with(Cell::get)
+    }
+
+    #[cfg(not(all(test, feature = "std")))]
+    pub(super) fn adjacency_visited() -> usize {
+        0
+    }
+
+    pub(super) fn adjacency_entries() -> usize {
+        adjacency_copied() + adjacency_visited()
+    }
+}
+
+mod candidate_state {
+    #[cfg(not(feature = "std"))]
+    use alloc::vec::Vec;
+    #[cfg(feature = "std")]
+    use std::vec::Vec;
+
+    use super::work_counters;
+
+    pub(super) struct CandidateState {
+        emitted: Vec<bool>,
+        remaining: Vec<usize>,
+    }
+
+    impl CandidateState {
+        pub(super) fn new(count: usize) -> Self {
+            Self {
+                emitted: (0..count).map(|_| false).collect(),
+                remaining: (0..count).map(|_| 0).collect(),
+            }
+        }
+
+        pub(super) fn set_remaining(&mut self, index: usize, value: usize) {
+            self.remaining[index] = value;
+        }
+
+        pub(super) fn remaining(&self, index: usize) -> usize {
+            work_counters::add_candidate_inspections(1);
+            self.remaining[index]
+        }
+
+        pub(super) fn decrement_remaining(&mut self, index: usize) -> usize {
+            work_counters::add_candidate_inspections(1);
+            self.remaining[index] -= 1;
+            self.remaining[index]
+        }
+
+        pub(super) fn emit(&mut self, index: usize) {
+            self.emitted[index] = true;
+        }
+
+        pub(super) fn is_emitted(&self, index: usize) -> bool {
+            work_counters::add_candidate_inspections(1);
+            self.emitted[index]
+        }
+    }
+}
+
+#[allow(dead_code)]
+mod ready_frontier {
+    #[cfg(not(feature = "std"))]
+    use alloc::collections::{BTreeSet, btree_set};
+    #[cfg(feature = "std")]
+    use std::collections::{BTreeSet, btree_set};
+
+    use super::work_counters;
+
+    pub(super) struct ReadyFrontier {
+        candidates: BTreeSet<usize>,
+    }
+
+    impl ReadyFrontier {
+        pub(super) fn new() -> Self {
+            Self {
+                candidates: BTreeSet::new(),
+            }
+        }
+
+        pub(super) fn insert(&mut self, candidate: usize) -> bool {
+            self.candidates.insert(candidate)
+        }
+
+        pub(super) fn pop_first(&mut self) -> Option<usize> {
+            work_counters::add_frontier_inspections(1);
+            self.candidates.pop_first()
+        }
+
+        pub(super) fn remove(&mut self, candidate: &usize) -> bool {
+            work_counters::add_frontier_inspections(1);
+            self.candidates.remove(candidate)
+        }
+
+        pub(super) fn take(&mut self, candidate: &usize) -> Option<usize> {
+            work_counters::add_frontier_inspections(1);
+            self.candidates.take(candidate)
+        }
+
+        pub(super) fn contains(&self, candidate: &usize) -> bool {
+            work_counters::add_frontier_inspections(1);
+            self.candidates.contains(candidate)
+        }
+
+        pub(super) fn iter(&self) -> ReadyIter<'_> {
+            ReadyIter {
+                inner: self.candidates.iter(),
+            }
+        }
+    }
+
+    pub(super) struct ReadyIter<'a> {
+        inner: btree_set::Iter<'a, usize>,
+    }
+
+    impl<'a> Iterator for ReadyIter<'a> {
+        type Item = &'a usize;
+
+        fn next(&mut self) -> Option<Self::Item> {
+            self.inner.next().inspect(|_| {
+                work_counters::add_frontier_inspections(1);
+            })
+        }
+    }
+}
+
 /// The law stated by [`Obligation::left_identity`]: `e ∘ a = a`.
 pub struct HasLeftIdentity;
 impl Property for HasLeftIdentity {
@@ -919,46 +1137,55 @@ impl Obligation {
             if let Some(body) = &symbol.body {
                 collect_app_functions(body, &mut referenced);
             }
-            referenced.sort();
-            referenced.dedup();
             let mut indices: Vec<usize> = referenced
                 .into_iter()
-                .filter_map(|name| index_by_name.get(name.as_str()).copied())
+                .filter_map(|name| index_by_name.get(name).copied())
                 .collect();
             indices.sort_unstable();
             indices.dedup();
             dependencies.push(indices);
         }
         let count = defined.len();
-        let mut emitted = vec![false; count];
         let mut order = Vec::with_capacity(count);
-        for _ in 0..count {
-            let next = (0..count).find(|&candidate| {
-                !emitted[candidate]
-                    && dependencies[candidate]
-                        .iter()
-                        .all(|&dependency| emitted[dependency])
-            });
-            match next {
-                Some(candidate) => {
-                    emitted[candidate] = true;
-                    order.push(defined[candidate].1);
-                }
-                None => {
-                    let symbols: BTreeMap<String, &SymbolDeclaration> = self
-                        .symbols()
-                        .map(|symbol| (symbol.name.clone(), symbol))
-                        .collect();
-                    check_definition_cycles(&symbols)?;
-                    let names = defined
-                        .iter()
-                        .enumerate()
-                        .filter(|(position, _)| !emitted[*position])
-                        .map(|(_, (_, symbol))| symbol.name.clone())
-                        .collect();
-                    return Err(ObligationError::DefinitionCycle { names });
+        let mut state = candidate_state::CandidateState::new(count);
+        let mut dependents: Vec<Vec<usize>> = vec![Vec::new(); count];
+        for (candidate, deps) in dependencies.iter().enumerate() {
+            state.set_remaining(candidate, deps.len());
+            for &dependency in deps {
+                work_counters::add_adjacency_visited(1);
+                dependents[dependency].push(candidate);
+            }
+        }
+        let mut ready = ready_frontier::ReadyFrontier::new();
+        for candidate in 0..count {
+            if state.remaining(candidate) == 0 {
+                ready.insert(candidate);
+            }
+        }
+        while let Some(candidate) = ready.pop_first() {
+            state.emit(candidate);
+            order.push(defined[candidate].1);
+            for &dependent in &dependents[candidate] {
+                work_counters::add_adjacency_visited(1);
+                let pending = state.decrement_remaining(dependent);
+                if pending == 0 {
+                    ready.insert(dependent);
                 }
             }
+        }
+        if order.len() != count {
+            let symbols: BTreeMap<String, &SymbolDeclaration> = self
+                .symbols()
+                .map(|symbol| (symbol.name.clone(), symbol))
+                .collect();
+            check_definition_cycles(&symbols)?;
+            let names = defined
+                .iter()
+                .enumerate()
+                .filter(|(position, _)| !state.is_emitted(*position))
+                .map(|(_, (_, symbol))| symbol.name.clone())
+                .collect();
+            return Err(ObligationError::DefinitionCycle { names });
         }
         Ok(order)
     }
@@ -1900,13 +2127,13 @@ fn count_term_nodes(term: &Term) -> usize {
     count
 }
 
-fn collect_app_functions(term: &Term, out: &mut Vec<String>) {
+fn collect_app_functions<'a>(term: &'a Term, out: &mut Vec<&'a str>) {
     let mut stack = vec![term];
     while let Some(current) = stack.pop() {
         match current {
             Term::Var(_) | Term::Bool(_) | Term::Int(_) => {}
             Term::App { function, args } => {
-                out.push(function.clone());
+                out.push(function.as_str());
                 stack.extend(args.iter());
             }
             Term::Arith { args, .. } => stack.extend(args.iter()),
@@ -1920,10 +2147,92 @@ fn collect_app_functions(term: &Term, out: &mut Vec<String>) {
     }
 }
 
+mod adjacency {
+    #[cfg(not(feature = "std"))]
+    use alloc::vec::Vec;
+    use core::{fmt, slice};
+    #[cfg(feature = "std")]
+    use std::vec::Vec;
+
+    use super::work_counters;
+
+    pub(super) struct Entry<'a> {
+        name: &'a str,
+    }
+
+    impl<'a> Entry<'a> {
+        pub(super) fn name(&self) -> &'a str {
+            self.name
+        }
+    }
+
+    impl Clone for Entry<'_> {
+        fn clone(&self) -> Self {
+            work_counters::add_adjacency_copied(1);
+            Self { name: self.name }
+        }
+    }
+
+    impl fmt::Display for Entry<'_> {
+        fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+            work_counters::add_adjacency_copied(1);
+            formatter.write_str(self.name)
+        }
+    }
+
+    pub(super) struct Iter<'list, 'a> {
+        inner: slice::Iter<'list, Entry<'a>>,
+    }
+
+    impl<'list, 'a> Iterator for Iter<'list, 'a> {
+        type Item = &'list Entry<'a>;
+
+        fn next(&mut self) -> Option<Self::Item> {
+            self.inner.next().inspect(|_| {
+                work_counters::add_adjacency_visited(1);
+            })
+        }
+    }
+
+    #[derive(Default)]
+    pub(super) struct AdjacencyList<'a> {
+        entries: Vec<Entry<'a>>,
+    }
+
+    impl<'a> AdjacencyList<'a> {
+        pub(super) fn new(entries: Vec<&'a str>) -> Self {
+            Self {
+                entries: entries.into_iter().map(|name| Entry { name }).collect(),
+            }
+        }
+
+        pub(super) fn get(&self, index: usize) -> Option<&Entry<'a>> {
+            self.entries.get(index).inspect(|_| {
+                work_counters::add_adjacency_visited(1);
+            })
+        }
+
+        #[allow(dead_code)]
+        pub(super) fn iter(&self) -> Iter<'_, 'a> {
+            Iter {
+                inner: self.entries.iter(),
+            }
+        }
+    }
+
+    impl Clone for AdjacencyList<'_> {
+        fn clone(&self) -> Self {
+            Self {
+                entries: self.entries.clone(),
+            }
+        }
+    }
+}
+
 fn check_definition_cycles(
     symbols: &BTreeMap<String, &SymbolDeclaration>,
 ) -> Result<(), ObligationError> {
-    let mut edges: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut edges: BTreeMap<&str, adjacency::AdjacencyList<'_>> = BTreeMap::new();
     for (name, symbol) in symbols {
         if symbol.body.is_some() {
             let mut referenced = Vec::new();
@@ -1932,42 +2241,47 @@ fn check_definition_cycles(
             }
             referenced.retain(|target| {
                 symbols
-                    .get(target)
+                    .get(*target)
                     .is_some_and(|declaration| declaration.body.is_some())
             });
             referenced.sort();
             referenced.dedup();
-            edges.insert(name.clone(), referenced);
+            edges.insert(name.as_str(), adjacency::AdjacencyList::new(referenced));
         }
     }
 
-    let mut color: BTreeMap<String, u8> = BTreeMap::new();
-    for start in edges.keys() {
+    let mut color: BTreeMap<&str, u8> = BTreeMap::new();
+    for start in edges.keys().copied() {
         if color.get(start).copied().unwrap_or(0) != 0 {
             continue;
         }
-        color.insert(start.clone(), 1);
-        let mut path: Vec<String> = vec![start.clone()];
-        let mut stack: Vec<(String, usize)> = vec![(start.clone(), 0)];
+        color.insert(start, 1);
+        let mut path: Vec<&str> = vec![start];
+        let mut stack: Vec<(&str, usize)> = vec![(start, 0)];
         while let Some((name, next_index)) = stack.last_mut() {
-            let name = name.clone();
+            let name = *name;
             let next_index = *next_index;
-            let children = edges.get(&name).cloned().unwrap_or_default();
-            if next_index < children.len() {
+            let child = edges
+                .get(name)
+                .and_then(|children| children.get(next_index));
+            if let Some(child) = child {
                 if let Some(frame) = stack.last_mut() {
                     frame.1 += 1;
                 }
-                let child = children[next_index].clone();
-                match color.get(&child).copied().unwrap_or(0) {
+                let child = child.name();
+                match color.get(child).copied().unwrap_or(0) {
                     1 => {
-                        let position = path.iter().position(|item| item == &child).unwrap_or(0);
-                        let mut names: Vec<String> = path[position..].to_vec();
+                        let position = path.iter().position(|item| *item == child).unwrap_or(0);
+                        let mut names: Vec<String> = path[position..]
+                            .iter()
+                            .map(|item| (*item).to_string())
+                            .collect();
                         names.sort();
                         return Err(ObligationError::DefinitionCycle { names });
                     }
                     0 => {
-                        color.insert(child.clone(), 1);
-                        path.push(child.clone());
+                        color.insert(child, 1);
+                        path.push(child);
                         stack.push((child, 0));
                     }
                     _ => {}
@@ -2480,5 +2794,448 @@ mod tests {
                 names: vec!["j".to_string(), "k".to_string()],
             })
         );
+    }
+
+    #[cfg(feature = "std")]
+    struct WorkRow {
+        path: &'static str,
+        n: usize,
+        candidate: usize,
+        candidate_state: usize,
+        frontier: usize,
+        adjacency: usize,
+        copied: usize,
+        visited: usize,
+    }
+
+    #[cfg(feature = "std")]
+    fn work_bound(n: usize, factor: usize) -> usize {
+        let ceil_log = (usize::BITS - n.leading_zeros()) as usize;
+        factor * n * ceil_log + 1024
+    }
+
+    #[cfg(feature = "std")]
+    fn plain_work_obligation(n: usize) -> Obligation {
+        let declarations = (0..n)
+            .map(|index| {
+                Declaration::Symbol(SymbolDeclaration::constant_defined(
+                    format!("v{index}"),
+                    Sort::Bool,
+                    Term::bool(true),
+                ))
+            })
+            .collect();
+        Obligation {
+            name: "law".to_string(),
+            property: "p",
+            declarations,
+            assumptions: Vec::new(),
+            conclusion: Term::bool(true),
+            origin: Origin::new("karpal-verify-tests", "allocation_work"),
+            tier: VerificationTier::External,
+        }
+    }
+
+    #[cfg(feature = "std")]
+    fn wide_work_obligation(n: usize) -> Obligation {
+        let mut obligation = plain_work_obligation(n);
+        let body = Term::And(
+            (0..n)
+                .map(|index| Term::app(format!("v{index}"), []))
+                .collect(),
+        );
+        obligation
+            .declarations
+            .push(Declaration::Symbol(SymbolDeclaration::constant_defined(
+                "wide",
+                Sort::Bool,
+                body,
+            )));
+        obligation
+    }
+
+    #[cfg(feature = "std")]
+    fn parameterized_work_obligation(n: usize) -> Obligation {
+        let declarations = (0..n)
+            .map(|index| {
+                Declaration::Symbol(SymbolDeclaration::function_defined(
+                    format!("f{index}"),
+                    vec![Parameter {
+                        name: "x".to_string(),
+                        sort: Sort::Int,
+                    }],
+                    Sort::Int,
+                    Term::var("x"),
+                ))
+            })
+            .collect();
+        Obligation {
+            name: "law".to_string(),
+            property: "p",
+            declarations,
+            assumptions: Vec::new(),
+            conclusion: Term::bool(true),
+            origin: Origin::new("karpal-verify-tests", "allocation_work"),
+            tier: VerificationTier::External,
+        }
+    }
+
+    #[cfg(feature = "std")]
+    fn capture_work_row(path: &'static str, n: usize, run: impl FnOnce()) -> WorkRow {
+        work_counters::reset();
+        run();
+        let candidate_state = work_counters::candidate_state_inspections();
+        let frontier = work_counters::frontier_inspections();
+        WorkRow {
+            path,
+            n,
+            candidate: work_counters::candidate_inspections(),
+            candidate_state,
+            frontier,
+            adjacency: work_counters::adjacency_entries(),
+            copied: work_counters::adjacency_copied(),
+            visited: work_counters::adjacency_visited(),
+        }
+    }
+
+    #[cfg(feature = "std")]
+    fn required_candidate_work(path: &str, n: usize) -> usize {
+        match path {
+            "plain_order" | "kani_ops" | "parameterized_order" | "parameterized_kani_ops" => n,
+            "wide_order" => 2 * n + 1,
+            _ => 0,
+        }
+    }
+
+    #[cfg(feature = "std")]
+    fn required_frontier_work(path: &str, n: usize) -> usize {
+        match path {
+            "plain_order" | "kani_ops" | "parameterized_order" | "parameterized_kani_ops" => n,
+            "wide_order" => n + 1,
+            _ => 0,
+        }
+    }
+
+    #[cfg(feature = "std")]
+    fn required_adjacency_work(path: &str, n: usize) -> usize {
+        match path {
+            "wide_validate" => n,
+            "wide_order" => 2 * n,
+            _ => 0,
+        }
+    }
+
+    #[cfg(feature = "std")]
+    fn required_visited_work(path: &str, n: usize) -> usize {
+        required_adjacency_work(path, n)
+    }
+
+    #[cfg(feature = "std")]
+    fn print_and_assert_work_rows(rows: &[WorkRow]) {
+        for row in rows {
+            println!(
+                "U35-OPS|path={}|n={}|candidate={}|candidate_state={}|frontier={}|adjacency={}|copied={}|visited={}|bound_candidate={}|bound_adjacency={}",
+                row.path,
+                row.n,
+                row.candidate,
+                row.candidate_state,
+                row.frontier,
+                row.adjacency,
+                row.copied,
+                row.visited,
+                work_bound(row.n, 32),
+                work_bound(row.n, 8),
+            );
+        }
+        for row in rows {
+            let candidate_bound = work_bound(row.n, 32);
+            let adjacency_bound = work_bound(row.n, 8);
+            let required_candidate = required_candidate_work(row.path, row.n);
+            let required_frontier = required_frontier_work(row.path, row.n);
+            let required_adjacency = required_adjacency_work(row.path, row.n);
+            let required_visited = required_visited_work(row.path, row.n);
+            assert_eq!(
+                row.candidate,
+                row.candidate_state + row.frontier,
+                "{} n={} candidate_inspections must equal candidate_state plus frontier",
+                row.path,
+                row.n
+            );
+            assert!(
+                row.candidate_state >= required_candidate,
+                "{} n={} candidate_state_inspections={} below required {}",
+                row.path,
+                row.n,
+                row.candidate_state,
+                required_candidate
+            );
+            assert!(
+                row.frontier >= required_frontier,
+                "{} n={} frontier_inspections={} below required {}",
+                row.path,
+                row.n,
+                row.frontier,
+                required_frontier
+            );
+            assert!(
+                row.candidate >= required_candidate + required_frontier,
+                "{} n={} candidate_inspections={} below required {}",
+                row.path,
+                row.n,
+                row.candidate,
+                required_candidate + required_frontier
+            );
+            assert!(
+                row.adjacency >= required_adjacency,
+                "{} n={} adjacency_entries={} below required {}",
+                row.path,
+                row.n,
+                row.adjacency,
+                required_adjacency
+            );
+            assert!(
+                row.visited >= required_visited,
+                "{} n={} visited={} below required {}",
+                row.path,
+                row.n,
+                row.visited,
+                required_visited
+            );
+            assert_eq!(
+                row.adjacency,
+                row.copied + row.visited,
+                "{} n={} adjacency_entries must equal copied plus visited",
+                row.path,
+                row.n
+            );
+            assert!(
+                row.candidate <= candidate_bound,
+                "{} n={} candidate_inspections={} exceeds {}",
+                row.path,
+                row.n,
+                row.candidate,
+                candidate_bound
+            );
+            assert!(
+                row.adjacency <= adjacency_bound,
+                "{} n={} adjacency_entries={} exceeds {}",
+                row.path,
+                row.n,
+                row.adjacency,
+                adjacency_bound
+            );
+            assert_eq!(
+                row.copied, 0,
+                "{} n={} copied {} adjacency entries; a borrowed traversal must copy none",
+                row.path, row.n, row.copied
+            );
+        }
+    }
+
+    #[cfg(feature = "std")]
+    #[test]
+    fn validation_and_kani_work_is_bounded_by_n_log_n() {
+        let mut rows = Vec::new();
+        for n in [128usize, 512, 2048] {
+            let plain = plain_work_obligation(n);
+            rows.push(capture_work_row("plain_validate", n, || {
+                assert_eq!(plain.validate(), Ok(()));
+            }));
+            let wide = wide_work_obligation(n);
+            rows.push(capture_work_row("wide_validate", n, || {
+                assert_eq!(wide.validate(), Ok(()));
+            }));
+            rows.push(capture_work_row("plain_order", n, || {
+                let ordered = plain
+                    .definitions_in_order()
+                    .expect("plain definitions order");
+                assert_eq!(ordered.len(), n);
+            }));
+            rows.push(capture_work_row("wide_order", n, || {
+                let ordered = wide.definitions_in_order().expect("wide definitions order");
+                assert_eq!(ordered.len(), n + 1);
+            }));
+            rows.push(capture_work_row("kani_ops", n, || {
+                let harness =
+                    crate::export_kani_harness(&plain).expect("plain Kani export succeeds");
+                assert!(!harness.source.is_empty());
+            }));
+        }
+        print_and_assert_work_rows(&rows);
+    }
+
+    #[cfg(feature = "std")]
+    #[test]
+    fn parameterized_definition_work_is_bounded() {
+        let mut rows = Vec::new();
+        for n in [128usize, 512, 2048] {
+            let parameterized = parameterized_work_obligation(n);
+            rows.push(capture_work_row("parameterized_order", n, || {
+                let ordered = parameterized
+                    .definitions_in_order()
+                    .expect("parameterized definitions order");
+                assert_eq!(ordered.len(), n);
+            }));
+            rows.push(capture_work_row("parameterized_kani_ops", n, || {
+                let harness = crate::export_kani_harness(&parameterized)
+                    .expect("parameterized Kani export succeeds");
+                assert!(!harness.source.is_empty());
+            }));
+        }
+        print_and_assert_work_rows(&rows);
+    }
+
+    #[cfg(feature = "std")]
+    #[test]
+    fn candidate_state_and_ready_frontier_probes_work_is_bounded_exactly() {
+        work_counters::reset();
+        let mut state = super::candidate_state::CandidateState::new(2);
+        state.set_remaining(0, 2);
+        assert_eq!(work_counters::candidate_state_inspections(), 0);
+        assert_eq!(state.remaining(0), 2);
+        assert_eq!(
+            work_counters::candidate_state_inspections(),
+            1,
+            "remaining must record exactly one candidate-state probe"
+        );
+        assert_eq!(state.decrement_remaining(0), 1);
+        assert_eq!(
+            work_counters::candidate_state_inspections(),
+            2,
+            "decrement_remaining must record exactly one candidate-state probe"
+        );
+        state.emit(1);
+        assert_eq!(
+            work_counters::candidate_state_inspections(),
+            2,
+            "emit is a mutation, not a candidate-state probe"
+        );
+        assert!(!state.is_emitted(0));
+        assert_eq!(
+            work_counters::candidate_state_inspections(),
+            3,
+            "is_emitted must record exactly one candidate-state probe"
+        );
+        assert!(state.is_emitted(1));
+        assert_eq!(work_counters::candidate_state_inspections(), 4);
+
+        work_counters::reset();
+        let mut frontier = super::ready_frontier::ReadyFrontier::new();
+        for candidate in 0..4 {
+            frontier.insert(candidate);
+        }
+        assert_eq!(work_counters::frontier_inspections(), 0);
+        assert!(frontier.contains(&2));
+        assert_eq!(
+            work_counters::frontier_inspections(),
+            1,
+            "contains must record exactly one frontier probe"
+        );
+        assert_eq!(frontier.pop_first(), Some(0));
+        assert_eq!(
+            work_counters::frontier_inspections(),
+            2,
+            "pop_first must record exactly one frontier probe"
+        );
+        assert!(frontier.remove(&1));
+        assert_eq!(
+            work_counters::frontier_inspections(),
+            3,
+            "remove hit must record exactly one frontier probe"
+        );
+        assert!(!frontier.remove(&1));
+        assert_eq!(
+            work_counters::frontier_inspections(),
+            4,
+            "remove miss must record exactly one frontier probe"
+        );
+        assert_eq!(frontier.take(&2), Some(2));
+        assert_eq!(
+            work_counters::frontier_inspections(),
+            5,
+            "take hit must record exactly one frontier probe"
+        );
+        assert_eq!(frontier.take(&2), None);
+        assert_eq!(
+            work_counters::frontier_inspections(),
+            6,
+            "take miss must record exactly one frontier probe"
+        );
+
+        work_counters::reset();
+        let mut frontier = super::ready_frontier::ReadyFrontier::new();
+        for candidate in 0..4 {
+            frontier.insert(candidate);
+        }
+        assert_eq!(frontier.iter().find(|&&candidate| candidate == 2), Some(&2));
+        assert_eq!(
+            work_counters::frontier_inspections(),
+            3,
+            "iter().find must count each probed frontier candidate"
+        );
+        assert_eq!(
+            frontier
+                .iter()
+                .find_map(|&candidate| (candidate == 3).then_some(candidate)),
+            Some(3)
+        );
+        assert_eq!(
+            work_counters::frontier_inspections(),
+            7,
+            "iter().find_map must count each probed frontier candidate"
+        );
+
+        work_counters::reset();
+        let state = super::candidate_state::CandidateState::new(1);
+        assert!(!state.is_emitted(0));
+        let mut frontier = super::ready_frontier::ReadyFrontier::new();
+        frontier.insert(0);
+        assert_eq!(frontier.pop_first(), Some(0));
+        assert_eq!(work_counters::candidate_state_inspections(), 1);
+        assert_eq!(work_counters::frontier_inspections(), 1);
+        assert_eq!(
+            work_counters::candidate_inspections(),
+            2,
+            "total candidate inspections must add state and frontier counters"
+        );
+    }
+
+    #[cfg(feature = "std")]
+    #[test]
+    fn adjacency_copies_are_counted_per_element() {
+        let list = super::adjacency::AdjacencyList::new(vec!["a", "b", "c"]);
+
+        work_counters::reset();
+        let shallow_entries: Vec<_> = list.iter().cloned().collect();
+        let shallow: Vec<&str> = shallow_entries.iter().map(|entry| entry.name()).collect();
+        assert_eq!(shallow, vec!["a", "b", "c"]);
+        assert_eq!(
+            work_counters::adjacency_copied(),
+            3,
+            "shallow reference copies must count each element"
+        );
+        assert_eq!(
+            work_counters::adjacency_visited(),
+            3,
+            "iterating entries must count each visited adjacency element"
+        );
+
+        work_counters::reset();
+        let deep: Vec<String> = list.iter().map(|entry| entry.to_string()).collect();
+        assert_eq!(
+            deep,
+            vec!["a".to_string(), "b".to_string(), "c".to_string()]
+        );
+        assert_eq!(
+            work_counters::adjacency_copied(),
+            3,
+            "deep string copies must count each element"
+        );
+
+        work_counters::reset();
+        let cloned = list.clone();
+        assert_eq!(work_counters::adjacency_copied(), 3);
+        assert_eq!(cloned.get(1).map(|entry| entry.name()), Some("b"));
+        assert_eq!(work_counters::adjacency_visited(), 1);
     }
 }
