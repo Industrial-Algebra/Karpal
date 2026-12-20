@@ -6,7 +6,7 @@ use crate::{
     ExecutionResult, ExecutionStatus, LeanOutput, LeanTheorem, Obligation, ObligationBundle,
     VerifierRunner,
     hash::sha256_hex,
-    runner::{ExecutionAuthority, ExecutionRejection, ExecutionResultFields},
+    runner::{DiagnosticSource, ExecutionAuthority, ExecutionRejection, ExecutionResultFields},
 };
 use core::cell::OnceCell;
 
@@ -1967,6 +1967,26 @@ pub fn execute_report(
                     .as_ref()
                     .and_then(|module| module.result.as_ref()),
             );
+            let (source_execution_digest, source_bound_digest) = report
+                .lean_module
+                .as_ref()
+                .and_then(|module| module.result.as_ref())
+                .map(|result| {
+                    (
+                        result.artifact_digest_at_execution.clone(),
+                        result
+                            .plan
+                            .binding
+                            .as_ref()
+                            .and_then(|binding| binding.input_digests().first().cloned()),
+                    )
+                })
+                .unwrap_or((None, None));
+            let source = DiagnosticSource::from_digests(
+                Some(module_name.as_str()),
+                source_execution_digest.as_deref(),
+                source_bound_digest.as_deref(),
+            );
             let canonical = &export.theorems;
             for (position, row) in report.obligations.iter_mut().enumerate() {
                 let theorem = canonical.get(position);
@@ -1974,7 +1994,7 @@ pub fn execute_report(
                 row.lean_diagnostics = if transcript_allowed {
                     match (theorem, module_output.as_ref()) {
                         (Some(theorem), Some(output)) => output
-                            .theorem_diagnostics_in_module(&module_name, theorem)
+                            .theorem_diagnostics_for_source(source, theorem)
                             .into_iter()
                             .map(|diagnostic| diagnostic.message.clone())
                             .collect(),
@@ -1992,7 +2012,7 @@ pub fn execute_report(
                             canonical
                                 .iter()
                                 .filter(|theorem| {
-                                    output.has_theorem_failure_in_module(&module_name, theorem)
+                                    output.has_theorem_failure_for_source(source, theorem)
                                 })
                                 .map(|theorem| theorem.witness_ref(&module_name))
                                 .collect()
@@ -2161,6 +2181,13 @@ impl<'a> ModuleEvaluation<'a> {
     fn parsed_output(&self) -> &Option<LeanOutput> {
         self.parsed_output
             .get_or_init(|| self.result.and_then(parse_current_lean_output))
+    }
+
+    fn diagnostic_source(&self) -> DiagnosticSource<'a> {
+        DiagnosticSource::from_result(
+            self.module.map(|module| module.module_name.as_str()),
+            self.result,
+        )
     }
 
     fn trusted_success(&self) -> bool {
@@ -2372,9 +2399,9 @@ impl ReportEvaluation<'_> {
     }
 
     fn row_diagnostics(&self, row_eval: &RowEvaluation<'_>) -> Vec<String> {
-        let Some(module) = self.module.module else {
+        if self.module.module.is_none() {
             return row_eval.row.lean_diagnostics.clone();
-        };
+        }
         let Some(result) = self.module.result else {
             return Vec::new();
         };
@@ -2391,11 +2418,12 @@ impl ReportEvaluation<'_> {
         let Some(theorems) = mapping.theorems() else {
             return Vec::new();
         };
+        let source = self.module.diagnostic_source();
         theorems
             .get(row_eval.position)
             .map(|theorem| {
                 output
-                    .theorem_diagnostics_in_module(&module.module_name, theorem)
+                    .theorem_diagnostics_for_source(source, theorem)
                     .into_iter()
                     .map(|diagnostic| diagnostic.message.clone())
                     .collect()
@@ -2423,9 +2451,10 @@ impl ReportEvaluation<'_> {
         let Some(theorems) = mapping.theorems() else {
             return Vec::new();
         };
+        let source = self.module.diagnostic_source();
         theorems
             .iter()
-            .filter(|theorem| output.has_theorem_failure_in_module(&module.module_name, theorem))
+            .filter(|theorem| output.has_theorem_failure_for_source(source, theorem))
             .map(|theorem| theorem.witness_ref(&module.module_name))
             .collect()
     }

@@ -2669,6 +2669,176 @@ pub fn parse_smt_status(stdout: &str) -> Option<ExecutionStatus> {
     parse_smt_output(stdout, "").status
 }
 
+/// Accepted source identity for physical-line Lean diagnostic attribution.
+///
+/// Direct module paths are matched by Lean file identity. Snapshot aliases
+/// must carry a filename token that is a prefix of the actual execution
+/// artifact digest or the bound input digest; a bare `snapshot-*` name fails
+/// closed.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct DiagnosticSource<'a> {
+    module_name: Option<&'a str>,
+    execution_digest: Option<&'a str>,
+    bound_digest: Option<&'a str>,
+}
+
+impl<'a> DiagnosticSource<'a> {
+    pub(crate) fn from_result(
+        module_name: Option<&'a str>,
+        result: Option<&'a ExecutionResult>,
+    ) -> Self {
+        let execution_digest =
+            result.and_then(|result| result.artifact_digest_at_execution.as_deref());
+        let bound_digest = result.and_then(|result| {
+            result
+                .plan
+                .binding
+                .as_ref()
+                .and_then(|binding| binding.input_digests().first())
+                .map(String::as_str)
+        });
+        Self {
+            module_name,
+            execution_digest,
+            bound_digest,
+        }
+    }
+
+    pub(crate) fn from_digests(
+        module_name: Option<&'a str>,
+        execution_digest: Option<&'a str>,
+        bound_digest: Option<&'a str>,
+    ) -> Self {
+        Self {
+            module_name,
+            execution_digest,
+            bound_digest,
+        }
+    }
+
+    pub(crate) fn module(module_name: &'a str) -> Self {
+        Self {
+            module_name: Some(module_name),
+            execution_digest: None,
+            bound_digest: None,
+        }
+    }
+
+    pub(crate) fn legacy() -> Self {
+        Self {
+            module_name: None,
+            execution_digest: None,
+            bound_digest: None,
+        }
+    }
+
+    fn accepts(self, file: Option<&str>) -> bool {
+        let Some(file) = file else {
+            return false;
+        };
+        let file = strip_diagnostic_brackets(file);
+        if is_directory_shaped_path(file) {
+            return false;
+        }
+        if self.module_name.is_none()
+            && self.execution_digest.is_none()
+            && self.bound_digest.is_none()
+        {
+            // Legacy context-free helpers cannot establish source identity;
+            // physical-line-only attribution therefore fails closed.
+            return false;
+        }
+        if direct_lean_module_file_matches(file, self.module_name) {
+            return true;
+        }
+        snapshot_alias_matches(file, self.execution_digest, self.bound_digest)
+    }
+}
+
+fn strip_diagnostic_brackets(file: &str) -> &str {
+    file.strip_prefix('[')
+        .and_then(|inner| inner.strip_suffix(']'))
+        .unwrap_or(file)
+}
+
+fn is_directory_shaped_path(file: &str) -> bool {
+    file.is_empty()
+        || file.ends_with('/')
+        || file
+            .rsplit('/')
+            .next()
+            .is_some_and(|segment| segment == "." || segment == "..")
+}
+
+fn direct_lean_module_file_matches(file: &str, module_name: Option<&str>) -> bool {
+    let Some(module_name) = module_name else {
+        return false;
+    };
+    let path = Path::new(file);
+    if path.extension().and_then(|extension| extension.to_str()) != Some("lean") {
+        return false;
+    }
+    let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) else {
+        return false;
+    };
+    stem == module_name
+}
+
+fn split_numeric_snapshot_component(value: &str) -> Option<&str> {
+    let (component, rest) = value.split_once('-')?;
+    if component.is_empty() || !component.chars().all(|ch| ch.is_ascii_digit()) {
+        return None;
+    }
+    Some(rest)
+}
+
+fn snapshot_alias_digest_prefix(stem: &str) -> Option<&str> {
+    let rest = if let Some(rest) = stem.strip_prefix("snapshot-") {
+        rest
+    } else {
+        let rest = stem.strip_prefix("karpal-verify-snapshot-")?;
+        let rest = split_numeric_snapshot_component(rest)?;
+        let rest = split_numeric_snapshot_component(rest)?;
+        split_numeric_snapshot_component(rest)?
+    };
+    let (hex, nonce) = match rest.split_once('-') {
+        Some((hex, nonce)) => (hex, Some(nonce)),
+        None => (rest, None),
+    };
+    if let Some(nonce) = nonce
+        && (nonce.is_empty() || !nonce.chars().all(|ch| ch.is_ascii_digit()))
+    {
+        return None;
+    }
+    if hex.len() < 8 || !hex.chars().all(|ch| ch.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(hex)
+}
+
+fn snapshot_alias_matches(
+    file: &str,
+    execution_digest: Option<&str>,
+    bound_digest: Option<&str>,
+) -> bool {
+    let path = Path::new(file);
+    if path.extension().and_then(|extension| extension.to_str()) != Some("lean") {
+        return false;
+    }
+    let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) else {
+        return false;
+    };
+    let Some(prefix) = snapshot_alias_digest_prefix(stem) else {
+        return false;
+    };
+    let digest_matches = |digest: &str| {
+        digest
+            .to_ascii_lowercase()
+            .starts_with(&prefix.to_ascii_lowercase())
+    };
+    execution_digest.is_some_and(digest_matches) || bound_digest.is_some_and(digest_matches)
+}
+
 impl LeanOutput {
     /// Number of error diagnostics plus malformed JSON records; a malformed
     /// `{`-line counts as an error.
@@ -2686,13 +2856,25 @@ impl LeanOutput {
         self.malformed_lines.len()
     }
 
-    /// Context-free legacy attribution (no module qualification): matches
-    /// unqualified names and physical spans only. Use
-    /// [`Self::theorem_diagnostics_in_module`] for qualified witnesses.
+    /// Context-free legacy theorem attribution using explicit theorem hits and
+    /// unqualified names. Physical-line-only attribution is refused because a
+    /// context-free helper cannot establish source identity; this behavior is
+    /// recorded for U40. Use [`Self::theorem_diagnostics_in_module`] for
+    /// qualified witnesses and module source identity.
     pub fn theorem_diagnostics<'a>(&'a self, theorem: &LeanTheorem) -> Vec<&'a LeanDiagnostic> {
+        self.theorem_diagnostics_for_source(DiagnosticSource::legacy(), theorem)
+    }
+
+    pub(crate) fn theorem_diagnostics_for_source<'a>(
+        &'a self,
+        source: DiagnosticSource<'_>,
+        theorem: &LeanTheorem,
+    ) -> Vec<&'a LeanDiagnostic> {
         self.diagnostics
             .iter()
-            .filter(|diagnostic| diagnostic_matches_theorem(diagnostic, None, theorem))
+            .filter(|diagnostic| {
+                diagnostic_matches_theorem(diagnostic, source.module_name, theorem, source)
+            })
             .collect()
     }
 
@@ -2704,29 +2886,32 @@ impl LeanOutput {
         module_name: &str,
         theorem: &LeanTheorem,
     ) -> Vec<&'a LeanDiagnostic> {
-        self.diagnostics
-            .iter()
-            .filter(|diagnostic| diagnostic_matches_theorem(diagnostic, Some(module_name), theorem))
-            .collect()
+        self.theorem_diagnostics_for_source(DiagnosticSource::module(module_name), theorem)
     }
 
-    /// Context-free legacy failure attribution; see
+    /// Context-free legacy failure attribution using explicit theorem hits and
+    /// unqualified names. Physical-line-only attribution fails closed without
+    /// source identity (recorded for U40); see
     /// [`Self::has_theorem_failure_in_module`] for module-aware consumption.
     pub fn has_theorem_failure(&self, theorem: &LeanTheorem) -> bool {
-        self.aggregate_hit_matches_theorem(None, theorem)
-            || self
-                .diagnostics
-                .iter()
-                .any(|diagnostic| diagnostic_matches_theorem(diagnostic, None, theorem))
+        self.has_theorem_failure_for_source(DiagnosticSource::legacy(), theorem)
+    }
+
+    pub(crate) fn has_theorem_failure_for_source(
+        &self,
+        source: DiagnosticSource<'_>,
+        theorem: &LeanTheorem,
+    ) -> bool {
+        self.aggregate_hit_matches_theorem(source.module_name, theorem)
+            || self.diagnostics.iter().any(|diagnostic| {
+                diagnostic_matches_theorem(diagnostic, source.module_name, theorem, source)
+            })
     }
 
     /// Module-aware theorem-failure attribution seam over all parser-level
     /// hits and diagnostics.
     pub fn has_theorem_failure_in_module(&self, module_name: &str, theorem: &LeanTheorem) -> bool {
-        self.aggregate_hit_matches_theorem(Some(module_name), theorem)
-            || self.diagnostics.iter().any(|diagnostic| {
-                diagnostic_matches_theorem(diagnostic, Some(module_name), theorem)
-            })
+        self.has_theorem_failure_for_source(DiagnosticSource::module(module_name), theorem)
     }
 
     fn aggregate_hit_matches_theorem(
@@ -2782,6 +2967,7 @@ fn diagnostic_matches_theorem(
     diagnostic: &LeanDiagnostic,
     module_name: Option<&str>,
     theorem: &LeanTheorem,
+    source: DiagnosticSource<'_>,
 ) -> bool {
     if let Some(line) = diagnostic.line
         && !theorem.contains_line(line)
@@ -2797,6 +2983,8 @@ fn diagnostic_matches_theorem(
     diagnostic
         .line
         .is_some_and(|line| theorem.contains_line(line))
+        && diagnostic.column.is_some()
+        && source.accepts(diagnostic.file.as_deref())
 }
 
 #[cfg(test)]
@@ -2903,27 +3091,40 @@ pub fn parse_lean_output(stdout: &str, stderr: &str) -> LeanOutput {
             continue;
         }
         if first == '[' {
-            if let Some(diagnostic) = parse_bracket_diagnostic_line(line) {
+            if let Some(parsed) = parse_bracket_diagnostic_line(line) {
                 let lower = line.to_ascii_lowercase();
                 if lower.contains("sorry") {
                     sorry_count += 1;
                 }
-                theorem_hits.extend(diagnostic.theorem_hits.iter().cloned());
                 let has_error_marker = lower.contains(": error:") || lower.starts_with("error:");
-                let diagnostic_is_error = diagnostic.severity == "error";
-                if has_error_marker && !diagnostic_is_error {
-                    let synthetic = LeanDiagnostic {
-                        file: diagnostic.file.clone(),
-                        line: diagnostic.line,
-                        column: diagnostic.column,
-                        severity: "error".into(),
-                        message: line.trim().to_string(),
-                        theorem_hits: diagnostic.theorem_hits.clone(),
-                    };
-                    diagnostics.push(diagnostic);
-                    diagnostics.push(synthetic);
-                } else {
-                    diagnostics.push(diagnostic);
+                match parsed {
+                    ParsedLeanDiagnosticLine::Unique(diagnostic) => {
+                        theorem_hits.extend(diagnostic.theorem_hits.iter().cloned());
+                        let diagnostic_is_error = diagnostic.severity == "error";
+                        if has_error_marker && !diagnostic_is_error {
+                            let synthetic = LeanDiagnostic {
+                                file: diagnostic.file.clone(),
+                                line: diagnostic.line,
+                                column: diagnostic.column,
+                                severity: "error".into(),
+                                message: line.trim().to_string(),
+                                theorem_hits: diagnostic.theorem_hits.clone(),
+                            };
+                            diagnostics.push(diagnostic);
+                            diagnostics.push(synthetic);
+                        } else {
+                            diagnostics.push(diagnostic);
+                        }
+                    }
+                    ParsedLeanDiagnosticLine::Ambiguous { severity, message } => {
+                        record_ambiguous_raw_diagnostic(
+                            severity,
+                            message,
+                            line.trim(),
+                            has_error_marker,
+                            &mut diagnostics,
+                        );
+                    }
                 }
             } else {
                 // Every nonmatching bracket candidate goes through the same
@@ -2955,24 +3156,37 @@ pub fn parse_lean_output(stdout: &str, stderr: &str) -> LeanOutput {
         }
         let has_error_marker = lower.contains(": error:") || lower.starts_with("error:");
 
-        if let Some(diagnostic) = parse_lean_diagnostic_line(trimmed) {
-            theorem_hits.extend(diagnostic.theorem_hits.iter().cloned());
-            let diagnostic_is_error = diagnostic.severity == "error";
-            if has_error_marker && !diagnostic_is_error {
-                let synthetic = LeanDiagnostic {
-                    file: diagnostic.file.clone(),
-                    line: diagnostic.line,
-                    column: diagnostic.column,
-                    severity: "error".into(),
-                    message: trimmed.to_string(),
-                    theorem_hits: diagnostic.theorem_hits.clone(),
-                };
-                diagnostics.push(diagnostic);
-                diagnostics.push(synthetic);
-            } else {
-                diagnostics.push(diagnostic);
+        match parse_lean_diagnostic_line(line, trimmed, has_error_marker) {
+            Some(ParsedLeanDiagnosticLine::Unique(diagnostic)) => {
+                theorem_hits.extend(diagnostic.theorem_hits.iter().cloned());
+                let diagnostic_is_error = diagnostic.severity == "error";
+                if has_error_marker && !diagnostic_is_error {
+                    let synthetic = LeanDiagnostic {
+                        file: diagnostic.file.clone(),
+                        line: diagnostic.line,
+                        column: diagnostic.column,
+                        severity: "error".into(),
+                        message: trimmed.to_string(),
+                        theorem_hits: diagnostic.theorem_hits.clone(),
+                    };
+                    diagnostics.push(diagnostic);
+                    diagnostics.push(synthetic);
+                } else {
+                    diagnostics.push(diagnostic);
+                }
+                continue;
             }
-            continue;
+            Some(ParsedLeanDiagnosticLine::Ambiguous { severity, message }) => {
+                record_ambiguous_raw_diagnostic(
+                    severity,
+                    message,
+                    trimmed,
+                    has_error_marker,
+                    &mut diagnostics,
+                );
+                continue;
+            }
+            None => {}
         }
 
         let hits = extract_theorem_hits(trimmed);
@@ -3000,7 +3214,507 @@ pub fn parse_lean_output(stdout: &str, stderr: &str) -> LeanOutput {
     }
 }
 
-fn parse_bracket_diagnostic_line(line: &str) -> Option<LeanDiagnostic> {
+enum ParsedLeanDiagnosticLine {
+    Unique(LeanDiagnostic),
+    Ambiguous { severity: String, message: String },
+}
+
+struct LeanDiagnosticCandidate<'a> {
+    position: usize,
+    file: &'a str,
+    line: usize,
+    column: usize,
+    severity: &'a str,
+    message: &'a str,
+}
+
+/// Extract the untrimmed message remainder when `after_severity` begins a
+/// complete severity/message boundary. Legacy severities may separate the
+/// message with an empty colon tail, any whitespace, or end-of-line; a colon
+/// followed directly by a non-whitespace token (for example
+/// `error:no space`) or an identifier continuation (for example `errors/`)
+/// is not a complete boundary.
+fn complete_message_after_severity_indexed(
+    after_severity: &str,
+    coded_close: Option<usize>,
+) -> Option<&str> {
+    if after_severity.is_empty() {
+        return Some("");
+    }
+    let first = after_severity.chars().next()?;
+    if first == ':' {
+        let after_colons = after_severity.trim_start_matches(':');
+        if after_colons.is_empty() || after_colons.chars().next().is_some_and(char::is_whitespace) {
+            return Some(after_colons);
+        }
+        return None;
+    }
+    if first.is_whitespace() {
+        return Some(after_severity);
+    }
+    if matches!(first, '(' | '[') {
+        let close_index = coded_close?;
+        let tail = &after_severity[close_index + 1..];
+        let tail = tail.strip_prefix(':').unwrap_or(tail);
+        if tail.is_empty() || tail.chars().next().is_some_and(char::is_whitespace) {
+            return Some(tail);
+        }
+    }
+    None
+}
+
+fn complete_message_after_severity(after_severity: &str) -> Option<&str> {
+    let coded_close = match after_severity.chars().next() {
+        Some('(') => after_severity.find(')'),
+        Some('[') => after_severity.find(']'),
+        _ => None,
+    };
+    complete_message_after_severity_indexed(after_severity, coded_close)
+}
+
+/// A bracketed filename is excluded only when it is followed by the actual
+/// bracket-location grammar. An unmatched `[` in ordinary message text does
+/// not hide later diagnostic boundaries.
+struct DelimiterIndex(Vec<usize>);
+
+impl DelimiterIndex {
+    fn new(text: &str, needle: u8) -> Self {
+        Self::with_predicate(text, |byte| byte == needle)
+    }
+
+    fn with_predicate(text: &str, mut matches: impl FnMut(u8) -> bool) -> Self {
+        Self(
+            text.as_bytes()
+                .iter()
+                .enumerate()
+                .filter_map(|(index, byte)| matches(*byte).then_some(index))
+                .collect(),
+        )
+    }
+
+    fn runs(text: &str, needle: u8) -> Self {
+        let bytes = text.as_bytes();
+        let mut ends = Vec::new();
+        let mut index = 0usize;
+        while index < bytes.len() {
+            if bytes[index] != needle {
+                index += 1;
+                continue;
+            }
+            while index < bytes.len() && bytes[index] == needle {
+                index += 1;
+            }
+            ends.push(index);
+        }
+        Self(ends)
+    }
+
+    fn next(&self, at: usize) -> Option<usize> {
+        let index = self.0.partition_point(|position| *position < at);
+        self.0.get(index).copied()
+    }
+
+    fn contiguous_run_end(&self, start: usize) -> usize {
+        let run = self.0.partition_point(|end| *end < start);
+        let Some(end) = self.0.get(run).copied() else {
+            return start;
+        };
+        let run_start = run.checked_sub(1).map_or(0, |previous| self.0[previous]);
+        if start >= run_start && start < end {
+            end
+        } else {
+            start
+        }
+    }
+}
+
+fn bracket_location_end(text: &str, close: usize) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let mut index = close + 1;
+    if bytes.get(index) != Some(&b':') {
+        return None;
+    }
+    index += 1;
+    let line_start = index;
+    while bytes.get(index).is_some_and(u8::is_ascii_digit) {
+        index += 1;
+    }
+    if index == line_start || bytes.get(index) != Some(&b':') {
+        return None;
+    }
+    let line = &text[line_start..index];
+    index += 1;
+    let column_start = index;
+    while bytes.get(index).is_some_and(u8::is_ascii_digit) {
+        index += 1;
+    }
+    if index == column_start
+        || bytes.get(index) != Some(&b':')
+        || bytes.get(index + 1) != Some(&b' ')
+    {
+        return None;
+    }
+    let column = &text[column_start..index];
+    if line.parse::<usize>().is_err() || column.parse::<usize>().is_err() {
+        return None;
+    }
+    let severity_and_message = &text[index + 2..];
+    ["error", "warning", "info"]
+        .into_iter()
+        .any(|severity| {
+            severity_and_message
+                .strip_prefix(severity)
+                .and_then(|tail| tail.strip_prefix(": "))
+                .is_some()
+        })
+        .then_some(close)
+}
+
+fn cached_bracket_location_end(
+    text: &str,
+    open: usize,
+    closes: &DelimiterIndex,
+    cache: &mut std::collections::HashMap<usize, Option<usize>>,
+) -> Option<usize> {
+    let close = closes.next(open)?;
+    *cache
+        .entry(close)
+        .or_insert_with(|| bracket_location_end(text, close))
+}
+
+fn collect_lean_diagnostic_candidates(text: &str) -> Vec<LeanDiagnosticCandidate<'_>> {
+    let mut candidates = Vec::new();
+    let closes = DelimiterIndex::new(text, b']');
+    let paren_closes = DelimiterIndex::new(text, b')');
+    let slash_next = DelimiterIndex::new(text, b'/');
+    let mut bracket_cache = std::collections::HashMap::new();
+    let mut index = 0usize;
+    while index < text.len() {
+        let ch = text[index..].chars().next().expect("non-empty slice");
+        if ch == '['
+            && let Some(close) =
+                cached_bracket_location_end(text, index, &closes, &mut bracket_cache)
+        {
+            index = close + 1;
+            continue;
+        }
+        if text[index..].starts_with(": ") {
+            let rest = &text[index + 2..];
+            for severity in ["error", "warning", "info"] {
+                let Some(after_severity) = rest.strip_prefix(severity) else {
+                    continue;
+                };
+                let after_position = index + 2 + severity.len();
+                let coded_close = match after_severity.chars().next() {
+                    Some('(') => paren_closes
+                        .next(after_position)
+                        .map(|close| close - after_position),
+                    Some('[') => closes
+                        .next(after_position)
+                        .map(|close| close - after_position),
+                    _ => None,
+                };
+                if complete_message_after_severity_indexed(after_severity, coded_close).is_none() {
+                    continue;
+                }
+                if matches!(after_severity.chars().next(), Some('(' | '['))
+                    && coded_close.is_some_and(|close| {
+                        slash_next
+                            .next(after_position)
+                            .is_some_and(|slash| slash < after_position + close)
+                    })
+                {
+                    continue;
+                }
+                let message = after_severity;
+                if let Some((file, line_num, column)) =
+                    parse_lean_diagnostic_location(&text[..index])
+                {
+                    candidates.push(LeanDiagnosticCandidate {
+                        position: index,
+                        file,
+                        line: line_num,
+                        column,
+                        severity,
+                        message,
+                    });
+                }
+            }
+        }
+        index += ch.len_utf8();
+    }
+    candidates
+}
+
+fn parse_legacy_coordinate(raw: &str) -> Option<usize> {
+    if raw.is_empty() || !raw.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    raw.parse().ok()
+}
+
+/// Parse legacy plain-text coordinates from right to left with optional
+/// fields. A missing separator rejects the line, while a malformed or
+/// overflowed numeric field becomes `None`.
+fn parse_legacy_location(location: &str) -> Option<(&str, Option<usize>, Option<usize>)> {
+    let mut parts = location.rsplitn(3, ':');
+    let column = parts.next()?;
+    let line = parts.next()?;
+    let file = parts.next()?;
+    Some((
+        file,
+        parse_legacy_coordinate(line),
+        parse_legacy_coordinate(column),
+    ))
+}
+
+fn legacy_location_has_coordinate_anchor(location: &str) -> bool {
+    let trimmed = location.trim_end_matches(':');
+    if trimmed.ends_with(".lean")
+        || trimmed
+            .rsplit_once(':')
+            .is_some_and(|(prefix, _)| prefix.trim_end_matches(':').ends_with(".lean"))
+    {
+        return true;
+    }
+    let mut parts = location.rsplitn(3, ':');
+    let Some(column) = parts.next() else {
+        return false;
+    };
+    let Some(line) = parts.next() else {
+        return false;
+    };
+    let Some(file) = parts.next() else {
+        return false;
+    };
+    !file.is_empty()
+        && (file.trim_end_matches(':').ends_with(".lean")
+            || [line, column].into_iter().any(|coordinate| {
+                !coordinate.is_empty() && coordinate.bytes().all(|byte| byte.is_ascii_digit())
+            }))
+}
+
+/// Pre-U38 plain-text header: first `": "` split, then a severity token
+/// recognised with `starts_with` (including `errors`, `error123`, and
+/// `error(...)`).
+fn parse_legacy_plain_header(line_trim_start: &str) -> Option<(&str, &str, &str)> {
+    let (location, rest) = line_trim_start.split_once(": ")?;
+    let (severity, after_severity) = ["error", "warning", "info"]
+        .into_iter()
+        .find_map(|severity| rest.strip_prefix(severity).map(|after| (severity, after)))?;
+    Some((location, severity, after_severity))
+}
+
+fn legacy_message(after_severity: &str) -> String {
+    after_severity.trim_start_matches(':').trim().to_string()
+}
+
+fn complete_legacy_message(after_severity: &str) -> String {
+    after_severity
+        .trim_start_matches(':')
+        .trim_start()
+        .to_string()
+}
+
+/// Restore the pre-U38 plain-text recognition semantics: first `": "` split,
+/// severity token `starts_with` at the start of the remainder independent of
+/// strict boundary/location validation, legacy message trimming (including
+/// tabs and empty messages), and legacy optional line/column fields.
+fn parse_baseline_lean_diagnostic_line(line_trim_start: &str) -> Option<LeanDiagnostic> {
+    let (location, severity, after_severity) = parse_legacy_plain_header(line_trim_start)?;
+    let message = legacy_message(after_severity);
+    let theorem_hits = extract_theorem_hits(&message);
+    let (file, line_number, column) = parse_legacy_location(location)?;
+    Some(LeanDiagnostic {
+        file: Some(file.to_string()),
+        line: line_number,
+        column,
+        severity: severity.into(),
+        message,
+        theorem_hits,
+    })
+}
+
+struct LegacySeverityBoundary<'a> {
+    position: usize,
+    severity: &'a str,
+    complete_message: &'a str,
+    path_competition: bool,
+    coded: bool,
+    complete_marker: bool,
+}
+
+fn legacy_after_is_path_competition(after_severity: &str, coded_close: Option<usize>) -> bool {
+    if matches!(after_severity.chars().next(), Some('(' | '[')) {
+        let Some(close) = coded_close else {
+            return after_severity.contains('/');
+        };
+        if after_severity[..close].contains('/') {
+            return true;
+        }
+        if complete_message_after_severity_indexed(after_severity, Some(close)).is_some() {
+            return false;
+        }
+        return after_severity[close + 1..]
+            .trim_start_matches(':')
+            .split_whitespace()
+            .next()
+            .unwrap_or("")
+            .contains('/');
+    }
+    if complete_message_after_severity(after_severity).is_some() {
+        return false;
+    }
+    let token = after_severity
+        .trim_start_matches(':')
+        .split_whitespace()
+        .next()
+        .unwrap_or("");
+    token.contains('/')
+}
+
+/// Collect legacy severity tokens after top-level `": "` separators, ignoring
+/// bracketed filename contents.
+fn collect_legacy_severity_boundaries(text: &str) -> Vec<LegacySeverityBoundary<'_>> {
+    let mut boundaries = Vec::new();
+    let closes = DelimiterIndex::new(text, b']');
+    let paren_closes = DelimiterIndex::new(text, b')');
+    let slash_next = DelimiterIndex::new(text, b'/');
+    let whitespace_next = DelimiterIndex::with_predicate(text, |byte| byte.is_ascii_whitespace());
+    let colon_next = DelimiterIndex::runs(text, b':');
+    let mut bracket_cache = std::collections::HashMap::new();
+    let mut coded_path_cache = std::collections::HashMap::new();
+    let mut index = 0usize;
+    while index < text.len() {
+        let ch = text[index..].chars().next().expect("non-empty slice");
+        if ch == '['
+            && let Some(close) =
+                cached_bracket_location_end(text, index, &closes, &mut bracket_cache)
+        {
+            index = close + 1;
+            continue;
+        }
+        if ch == ':' {
+            let after_colon = &text[index + 1..];
+            let rest = after_colon.trim_start();
+            let rest_position = index + 1 + (after_colon.len() - rest.len());
+            if let Some(severity) = ["error", "warning", "info"].into_iter().find(|severity| {
+                rest.get(..severity.len())
+                    .is_some_and(|prefix| prefix.eq_ignore_ascii_case(severity))
+            }) {
+                let after_severity = &rest[severity.len()..];
+                let after_position = rest_position + severity.len();
+                let first = after_severity.chars().next();
+                let coded_close_absolute = match first {
+                    Some('(') => paren_closes.next(after_position),
+                    Some('[') => closes.next(after_position),
+                    _ => None,
+                };
+                let path_competition = if matches!(first, Some('(' | '[')) {
+                    if let Some(close) = coded_close_absolute {
+                        if slash_next
+                            .next(after_position)
+                            .is_some_and(|slash| slash < close)
+                        {
+                            true
+                        } else {
+                            *coded_path_cache.entry(close).or_insert_with(|| {
+                                if complete_message_after_severity_indexed(
+                                    after_severity,
+                                    Some(close - after_position),
+                                )
+                                .is_some()
+                                {
+                                    return false;
+                                }
+                                let tail_position = if text.as_bytes().get(close + 1) == Some(&b':')
+                                {
+                                    colon_next.contiguous_run_end(close + 1)
+                                } else {
+                                    close + 1
+                                };
+                                let token_end =
+                                    whitespace_next.next(tail_position).unwrap_or(text.len());
+                                slash_next
+                                    .next(tail_position)
+                                    .is_some_and(|slash| slash < token_end)
+                            })
+                        }
+                    } else {
+                        slash_next.next(after_position).is_some()
+                    }
+                } else if complete_message_after_severity(after_severity).is_some() {
+                    false
+                } else {
+                    let token_end = whitespace_next.next(after_position).unwrap_or(text.len());
+                    slash_next
+                        .next(after_position)
+                        .is_some_and(|slash| slash < token_end)
+                };
+                boundaries.push(LegacySeverityBoundary {
+                    position: index,
+                    severity,
+                    complete_message: after_severity,
+                    path_competition,
+                    coded: matches!(first, Some('(' | '[')),
+                    complete_marker: after_severity
+                        .chars()
+                        .next()
+                        .is_some_and(|ch| matches!(ch, ':' | '(' | '[') || ch.is_whitespace()),
+                });
+            }
+        }
+        index += ch.len_utf8();
+    }
+    boundaries
+}
+
+fn has_competing_boundaries(message: &str) -> bool {
+    !collect_lean_diagnostic_candidates(message).is_empty()
+}
+
+fn outer_ambiguous_candidate<'a>(
+    candidates: &[LeanDiagnosticCandidate<'a>],
+) -> Option<(&'a str, &'a str)> {
+    candidates
+        .iter()
+        .min_by_key(|candidate| candidate.position)
+        .map(|candidate| (candidate.severity, candidate.message))
+}
+
+fn record_ambiguous_raw_diagnostic(
+    severity: String,
+    message: String,
+    raw_line: &str,
+    has_error_marker: bool,
+    diagnostics: &mut Vec<LeanDiagnostic>,
+) {
+    let diagnostic = LeanDiagnostic {
+        file: None,
+        line: None,
+        column: None,
+        severity,
+        message,
+        theorem_hits: Vec::new(),
+    };
+    let diagnostic_is_error = diagnostic.severity == "error";
+    if has_error_marker && !diagnostic_is_error {
+        let synthetic = LeanDiagnostic {
+            file: None,
+            line: None,
+            column: None,
+            severity: "error".into(),
+            message: raw_line.to_string(),
+            theorem_hits: Vec::new(),
+        };
+        diagnostics.push(diagnostic);
+        diagnostics.push(synthetic);
+    } else {
+        diagnostics.push(diagnostic);
+    }
+}
+
+fn parse_bracket_diagnostic_line(line: &str) -> Option<ParsedLeanDiagnosticLine> {
     let rest = line.strip_prefix('[')?;
     let close = rest.find(']')?;
     let inner = &rest[..close];
@@ -3023,44 +3737,212 @@ fn parse_bracket_diagnostic_line(line: &str) -> Option<LeanDiagnostic> {
                 .and_then(|tail| tail.strip_prefix(": "))
                 .map(|message| (severity, message))
         })?;
-    let line_number = line_digits.parse().ok()?;
-    let column = column_digits.parse().ok()?;
+    // Parse coordinates before any nested-boundary classification so an
+    // overflowed bracketed location retains baseline malformed behavior.
+    let line_number: Option<usize> = line_digits.parse().ok();
+    let column: Option<usize> = column_digits.parse().ok();
+    let (Some(line_number), Some(column)) = (line_number, column) else {
+        return None;
+    };
+    // Scan only the outer message, never the bracketed filename contents.
+    if has_competing_boundaries(message) {
+        return Some(ParsedLeanDiagnosticLine::Ambiguous {
+            severity: severity.into(),
+            message: message.to_string(),
+        });
+    }
     let message = message.to_string();
     let theorem_hits = extract_theorem_hits(&message);
-    Some(LeanDiagnostic {
+    Some(ParsedLeanDiagnosticLine::Unique(LeanDiagnostic {
         file: Some(format!("[{inner}]")),
         line: Some(line_number),
         column: Some(column),
         severity: severity.into(),
         message,
         theorem_hits,
+    }))
+}
+
+fn parse_lean_diagnostic_line(
+    raw_line: &str,
+    trimmed_line: &str,
+    has_error_marker: bool,
+) -> Option<ParsedLeanDiagnosticLine> {
+    let scan_line = raw_line.trim_start();
+    let baseline_diagnostic = parse_baseline_lean_diagnostic_line(trimmed_line);
+    let baseline_severity = baseline_diagnostic
+        .as_ref()
+        .map(|diagnostic| diagnostic.severity.clone());
+    let policy_severity = |severity: &str| {
+        baseline_severity.clone().unwrap_or_else(|| {
+            if has_error_marker {
+                "error"
+            } else if severity == "error" {
+                "warning"
+            } else {
+                severity
+            }
+            .to_string()
+        })
+    };
+    let candidates = collect_lean_diagnostic_candidates(scan_line);
+    if !candidates.is_empty()
+        && let Some((outer_severity, after_severity)) = ["error", "warning", "info", "note"]
+            .into_iter()
+            .find_map(|severity| {
+                scan_line
+                    .get(..severity.len())
+                    .filter(|prefix| prefix.eq_ignore_ascii_case(severity))
+                    .map(|_| (severity, &scan_line[severity.len()..]))
+            })
+            .filter(|(severity, tail)| {
+                tail.starts_with(':')
+                    || (*severity == "error"
+                        && tail.chars().next().is_some_and(char::is_whitespace))
+                    || matches!(tail.chars().next(), Some('(' | '['))
+            })
+    {
+        return Some(ParsedLeanDiagnosticLine::Ambiguous {
+            severity: baseline_diagnostic.as_ref().map_or_else(
+                || {
+                    if has_error_marker {
+                        "error"
+                    } else if outer_severity == "error" {
+                        "warning"
+                    } else {
+                        outer_severity
+                    }
+                    .to_string()
+                },
+                |diagnostic| diagnostic.severity.clone(),
+            ),
+            message: after_severity
+                .trim_start_matches(':')
+                .trim_start()
+                .to_string(),
+        });
+    }
+
+    let legacy_boundaries: Vec<_> = collect_legacy_severity_boundaries(scan_line)
+        .into_iter()
+        .filter(|boundary| {
+            (boundary.coded && boundary.path_competition)
+                || legacy_location_has_coordinate_anchor(&scan_line[..boundary.position])
+        })
+        .collect();
+    if let Some(earliest_candidate) = candidates.iter().map(|candidate| candidate.position).min()
+        && let Some(boundary) = legacy_boundaries
+            .iter()
+            .filter(|boundary| {
+                boundary.position < earliest_candidate
+                    && boundary.complete_marker
+                    && !(boundary.coded && boundary.path_competition)
+            })
+            .min_by_key(|boundary| boundary.position)
+    {
+        return Some(ParsedLeanDiagnosticLine::Ambiguous {
+            severity: baseline_diagnostic.as_ref().map_or_else(
+                || {
+                    if has_error_marker {
+                        "error"
+                    } else if boundary.severity == "error" {
+                        "warning"
+                    } else {
+                        boundary.severity
+                    }
+                    .to_string()
+                },
+                |diagnostic| diagnostic.severity.clone(),
+            ),
+            message: boundary
+                .complete_message
+                .trim_start_matches(':')
+                .trim_start()
+                .to_string(),
+        });
+    }
+
+    if let Some(diagnostic) = baseline_diagnostic {
+        let raw_start = raw_line.trim_start();
+        if let Some((_, severity, after_severity)) = parse_legacy_plain_header(raw_start) {
+            let complete_message = complete_legacy_message(after_severity);
+            let coded_close = match after_severity.chars().next() {
+                Some('(') => after_severity.find(')'),
+                Some('[') => after_severity.find(']'),
+                _ => None,
+            };
+            if legacy_after_is_path_competition(after_severity, coded_close)
+                || has_competing_boundaries(&complete_message)
+            {
+                return Some(ParsedLeanDiagnosticLine::Ambiguous {
+                    severity: severity.to_string(),
+                    message: complete_message,
+                });
+            }
+        }
+        return Some(ParsedLeanDiagnosticLine::Unique(diagnostic));
+    }
+
+    if candidates.is_empty() {
+        return None;
+    }
+    if candidates.len() == 1 {
+        let candidate = &candidates[0];
+        if let Some(boundary) = legacy_boundaries
+            .iter()
+            .find(|boundary| !boundary.path_competition)
+        {
+            if boundary.position != candidate.position
+                || boundary.severity != candidate.severity
+                || boundary.complete_message.trim_start_matches(':').trim()
+                    != candidate.message.trim_start_matches(':').trim()
+            {
+                return None;
+            }
+            if legacy_boundaries
+                .iter()
+                .any(|boundary| boundary.position < candidate.position && boundary.path_competition)
+            {
+                return Some(ParsedLeanDiagnosticLine::Ambiguous {
+                    severity: policy_severity(candidate.severity),
+                    message: candidate
+                        .message
+                        .trim_start_matches(':')
+                        .trim_start()
+                        .to_string(),
+                });
+            }
+        } else if !legacy_boundaries.is_empty() {
+            return None;
+        }
+        let message = candidate.message.trim_start_matches(':').trim().to_string();
+        let theorem_hits = extract_theorem_hits(&message);
+        return Some(ParsedLeanDiagnosticLine::Unique(LeanDiagnostic {
+            file: Some(candidate.file.to_string()),
+            line: Some(candidate.line),
+            column: Some(candidate.column),
+            severity: policy_severity(candidate.severity),
+            message,
+            theorem_hits,
+        }));
+    }
+    let (severity, message) = outer_ambiguous_candidate(&candidates)?;
+    Some(ParsedLeanDiagnosticLine::Ambiguous {
+        severity: policy_severity(severity),
+        message: message.trim_start_matches(':').trim_start().to_string(),
     })
 }
 
-fn parse_lean_diagnostic_line(line: &str) -> Option<LeanDiagnostic> {
-    let (location, rest) = line.split_once(": ")?;
-    let severity = ["error", "warning", "info"]
-        .into_iter()
-        .find(|severity| rest.starts_with(severity))?;
-    let message = rest[severity.len()..]
-        .trim_start_matches(':')
-        .trim()
-        .to_string();
-    let theorem_hits = extract_theorem_hits(&message);
-
-    let mut location_parts = location.split(':');
-    let file = location_parts.next()?.to_string();
-    let line_num = location_parts.next()?.parse().ok();
-    let column = location_parts.next()?.parse().ok();
-
-    Some(LeanDiagnostic {
-        file: Some(file),
-        line: line_num,
-        column,
-        severity: severity.into(),
-        message,
-        theorem_hits,
-    })
+fn parse_lean_diagnostic_location(location: &str) -> Option<(&str, usize, usize)> {
+    let (file_and_line, column) = location.rsplit_once(':')?;
+    if column.is_empty() || !column.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    let (file, line) = file_and_line.rsplit_once(':')?;
+    if file.is_empty() || line.is_empty() || !line.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    Some((file, line.parse().ok()?, column.parse().ok()?))
 }
 
 struct LeanTokenIter<'a> {
@@ -3694,7 +4576,171 @@ mod tests {
     }
 
     #[test]
-    fn theorem_location_matching_falls_back_to_line_spans() {
+    fn ambiguous_plain_diagnostic_boundaries_preserve_complete_outer_message() {
+        for line in [
+            "N.lean:5:1: error: see /src/M.lean:5:1: error: inner text",
+            "N.lean:5:1: error: see /src/M.lean:5:1: warning: inner text",
+            "M.lean:5:1: error: see /src/N.lean:5:1: error: theorem «M».«same» failed",
+        ] {
+            let parsed = parse_lean_output(line, "");
+            assert_eq!(parsed.error_count(), 1, "{line:?}");
+            assert_eq!(parsed.malformed_count(), 0, "{line:?}");
+            assert_eq!(parsed.diagnostics.len(), 1, "{line:?}");
+            let diagnostic = &parsed.diagnostics[0];
+            assert_eq!(diagnostic.file, None, "{line:?}");
+            assert_eq!(diagnostic.line, None, "{line:?}");
+            assert_eq!(diagnostic.column, None, "{line:?}");
+            assert_eq!(diagnostic.severity, "error", "{line:?}");
+            assert_eq!(
+                diagnostic.message,
+                line.split_once(": error: ").expect("outer boundary").1,
+                "{line:?}"
+            );
+            assert!(diagnostic.theorem_hits.is_empty(), "{line:?}");
+            assert!(parsed.theorem_hits.is_empty(), "{line:?}");
+        }
+    }
+
+    #[test]
+    fn legacy_severity_forms_without_colon_preserve_messages() {
+        for (line, severity, message) in [
+            ("N.lean:5:1: error", "error", ""),
+            ("N.lean:5:1: error type mismatch", "error", "type mismatch"),
+            ("N.lean:5:1: warning", "warning", ""),
+            (
+                "N.lean:5:1: warning type mismatch",
+                "warning",
+                "type mismatch",
+            ),
+            ("N.lean:5:1: info", "info", ""),
+            ("N.lean:5:1: info type mismatch", "info", "type mismatch"),
+            (
+                "N.lean:5:1: error: reported: warning: inner text",
+                "error",
+                "reported: warning: inner text",
+            ),
+        ] {
+            let parsed = parse_lean_output(line, "");
+            assert_eq!(parsed.diagnostics.len(), 1, "{line:?}");
+            assert_eq!(
+                parsed.error_count(),
+                usize::from(severity == "error"),
+                "{line:?}"
+            );
+            let diagnostic = &parsed.diagnostics[0];
+            assert_eq!(diagnostic.file.as_deref(), Some("N.lean"), "{line:?}");
+            assert_eq!(diagnostic.line, Some(5), "{line:?}");
+            assert_eq!(diagnostic.column, Some(1), "{line:?}");
+            assert_eq!(diagnostic.severity, severity, "{line:?}");
+            assert_eq!(diagnostic.message, message, "{line:?}");
+        }
+    }
+
+    #[test]
+    fn baseline_plain_recognition_accepts_legacy_severity_and_optional_coordinates() {
+        let cases = [
+            (
+                "N.lean:5:1: error(lean.unknownIdentifier): Unknown identifier `x`",
+                Some("N.lean"),
+                Some(5),
+                Some(1),
+                "error",
+                "(lean.unknownIdentifier): Unknown identifier `x`",
+            ),
+            (
+                "N.lean:5:1: error:no space",
+                Some("N.lean"),
+                Some(5),
+                Some(1),
+                "error",
+                "no space",
+            ),
+            (
+                "N.lean:5:1: error[code]: bad",
+                Some("N.lean"),
+                Some(5),
+                Some(1),
+                "error",
+                "[code]: bad",
+            ),
+            (
+                "N.lean:5:x: error type mismatch",
+                Some("N.lean"),
+                Some(5),
+                None,
+                "error",
+                "type mismatch",
+            ),
+            (
+                "N.lean:5:18446744073709551616: error type mismatch",
+                Some("N.lean"),
+                Some(5),
+                None,
+                "error",
+                "type mismatch",
+            ),
+        ];
+        for (line, file, line_number, column, severity, message) in cases {
+            let parsed = parse_lean_output(line, "");
+            assert_eq!(parsed.diagnostics.len(), 1, "{line:?}");
+            assert_eq!(parsed.error_count(), 1, "{line:?}");
+            assert_eq!(parsed.malformed_count(), 0, "{line:?}");
+            let diagnostic = &parsed.diagnostics[0];
+            assert_eq!(diagnostic.file.as_deref(), file, "{line:?}");
+            assert_eq!(diagnostic.line, line_number, "{line:?}");
+            assert_eq!(diagnostic.column, column, "{line:?}");
+            assert_eq!(diagnostic.severity, severity, "{line:?}");
+            assert_eq!(diagnostic.message, message, "{line:?}");
+        }
+
+        let legacy_tab =
+            parse_lean_output("N.lean:5:1: error\tsee /src/M.lean:5:1: warning: inner", "");
+        assert_eq!(legacy_tab.diagnostics.len(), 1);
+        assert_eq!(legacy_tab.diagnostics[0].file, None);
+        assert_eq!(legacy_tab.diagnostics[0].severity, "error");
+        assert_eq!(
+            legacy_tab.diagnostics[0].message,
+            "see /src/M.lean:5:1: warning: inner"
+        );
+
+        let invalid_outer_nested =
+            parse_lean_output("M.lean:5:x: error: see /src/M.lean:5:1: warning: inner", "");
+        assert_eq!(invalid_outer_nested.diagnostics.len(), 1);
+        let diagnostic = &invalid_outer_nested.diagnostics[0];
+        assert_eq!(diagnostic.file, None);
+        assert_eq!(diagnostic.line, None);
+        assert_eq!(diagnostic.column, None);
+        assert_eq!(diagnostic.severity, "error");
+        assert_eq!(diagnostic.message, "see /src/M.lean:5:1: warning: inner");
+    }
+
+    #[test]
+    fn bracket_overflow_coordinates_retain_baseline_malformed_behavior() {
+        for line in [
+            "[N.lean]:5:18446744073709551616: warning: see M.lean:5:1: warning: nested",
+            "[N.lean]:18446744073709551616:1: info: see M.lean:5:1: info: nested",
+            "[N.lean]:5:18446744073709551616: warning: normal",
+        ] {
+            let parsed = parse_lean_output(line, "");
+            assert_eq!(parsed.diagnostics.len(), 0, "{line:?}");
+            assert_eq!(parsed.error_count(), 1, "{line:?}");
+            assert_eq!(parsed.malformed_count(), 1, "{line:?}");
+        }
+
+        let nested =
+            parse_lean_output("[N.lean]:5:1: warning: see M.lean:5:1: warning: nested", "");
+        assert_eq!(nested.diagnostics.len(), 1);
+        let diagnostic = &nested.diagnostics[0];
+        assert_eq!(diagnostic.file, None);
+        assert_eq!(diagnostic.line, None);
+        assert_eq!(diagnostic.column, None);
+        assert_eq!(diagnostic.severity, "warning");
+        assert_eq!(diagnostic.message, "see M.lean:5:1: warning: nested");
+        assert_eq!(nested.malformed_count(), 0);
+    }
+
+    #[test]
+    fn legacy_context_free_line_spans_fail_closed_for_u40() {
         let parsed = parse_lean_output(
             "",
             "lean/KarpalVerify.lean:10:2: error: type mismatch\nlean/KarpalVerify.lean:18:2: warning: declaration uses sorry",
@@ -3716,8 +4762,17 @@ mod tests {
             declaration_end_line: 16,
         };
 
-        assert_eq!(parsed.theorem_diagnostics(&theorem).len(), 1);
-        assert!(parsed.has_theorem_failure(&theorem));
+        // U38 source-identity rule: legacy context-free helpers carry no
+        // module or digest identity, so physical-line-only fallback must fail
+        // closed. This behavior change is recorded for U40 evidence.
+        assert!(
+            parsed.theorem_diagnostics(&theorem).is_empty(),
+            "legacy helper cannot use physical spans without source identity"
+        );
+        assert!(
+            !parsed.has_theorem_failure(&theorem),
+            "legacy helper cannot infer failure from physical spans alone"
+        );
         assert!(!parsed.has_theorem_failure(&other));
     }
     #[cfg(all(feature = "std", unix))]
