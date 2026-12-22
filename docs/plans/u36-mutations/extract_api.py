@@ -92,7 +92,17 @@ def verify_git_identity(clone):
 
 
 def main():
-    init_retained = "--init-retained" in sys.argv[1:]
+    import argparse
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--base", default=BASE)
+    ap.add_argument("--head", default=HEAD)
+    ap.add_argument("--retained", default=str(RETAINED))
+    ap.add_argument("--init-retained", action="store_true")
+    args = ap.parse_args()
+    base = args.base
+    head = args.head
+    retained_path = Path(args.retained)
+    init_retained = args.init_retained
     out_parent = REPO / "target" / "u36-mutations"
     out_parent.mkdir(parents=True, exist_ok=True)
     out = Path(tempfile.mkdtemp(prefix="api-extract-", dir=out_parent))
@@ -102,21 +112,21 @@ def main():
     if rc != 0:
         raise SystemExit(f"clone failed: {log[-500:]}{err[-500:]}")
     verify_git_identity(clone)
-    for rev in (BASE, HEAD):
+    for rev in (base, head):
         if git_run(["git", "-C", str(clone), "cat-file", "-e", rev + "^{commit}"])[0] != 0:
             rc, log, err = git_run(["git", "-C", str(clone), "fetch", "-q", str(source), rev])
             if rc != 0:
                 raise SystemExit(f"fetch {rev} failed: {log[-500:]}{err[-500:]}")
     verify_git_identity(clone)
-    rc, log, err = git_run(["git", "-C", str(clone), "checkout", "-q", "--detach", HEAD])
+    rc, log, err = git_run(["git", "-C", str(clone), "checkout", "-q", "--detach", head])
     if rc != 0:
         raise SystemExit(f"checkout failed: {log[-500:]}{err[-500:]}")
     verify_git_identity(clone)
     rc, got, _ = git_run(["git", "-C", str(clone), "rev-parse", "HEAD"])
-    if rc != 0 or got.strip() != HEAD:
-        raise SystemExit(f"revision identity mismatch: {got.strip()!r} != {HEAD}")
+    if rc != 0 or got.strip() != head:
+        raise SystemExit(f"revision identity mismatch: {got.strip()!r} != {head}")
     rc, diff, err = git_run([
-        "git", "-C", str(clone), "diff", "--unified=0", BASE, HEAD, "--", *PATHS,
+        "git", "-C", str(clone), "diff", "--unified=0", base, head, "--", *PATHS,
     ])
     if rc != 0:
         raise SystemExit(f"diff failed: {diff[-500:]}{err[-500:]}")
@@ -145,7 +155,7 @@ def main():
     raw = records
     fixture = [r for r in raw if r["file"].startswith("karpal-verify/tests/")]
     source_rows = [r for r in raw if not r["file"].startswith("karpal-verify/tests/")]
-    obj = {"base": BASE, "head": HEAD, "raw": raw, "source": source_rows, "fixture": fixture}
+    obj = {"base": base, "head": head, "raw": raw, "source": source_rows, "fixture": fixture}
     (out / "api-raw.txt").write_text("\n".join(r["text"] for r in raw) + ("\n" if raw else ""))
     (out / "api-source.txt").write_text("\n".join(r["text"] for r in source_rows) + ("\n" if source_rows else ""))
     serialized = json.dumps(obj, indent=2)
@@ -158,10 +168,11 @@ def main():
         print(f"{r['file']} {r['side']} {r['occurrence']} {r['text']}")
     print(f"sha256={hashlib.sha256((out / 'api-records.json').read_bytes()).hexdigest()}")
     if init_retained:
-        shutil.copyfile(out / "api-records.json", RETAINED)
+        retained_path.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(out / "api-records.json", retained_path)
         print("retained_written=True")
-    if RETAINED.exists():
-        retained_bytes = RETAINED.read_bytes()
+    if retained_path.exists():
+        retained_bytes = retained_path.read_bytes()
         retained = strict_json_loads(retained_bytes, "retained api-records.json")
         semantic_equal = obj == retained
         byte_equal = serialized.encode() == retained_bytes

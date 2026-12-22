@@ -43,17 +43,42 @@ EXPECTED_PER_FILE = {
     "karpal-verify/src/smt.rs": 3,
     "karpal-verify/src/trust.rs": 15,
 }
-EXPECTED_FILES = list(EXPECTED_PER_FILE)
 EXPECTED_TOTAL = 147
 
+U40_BASE = "1fac76f21098c0d5ca2c0cceb94a5f1dbb7dddc2"
+U40_HEAD = "a64521baa96f1ab6cc89c1454ab5da2ae3c9548d"
+U40_FILES = [
+    "karpal-verify/src/amari.rs",
+    "karpal-verify/src/artifact.rs",
+    "karpal-verify/src/lib.rs",
+    "karpal-verify/src/report.rs",
+    "karpal-verify/src/runner.rs",
+    "karpal-verify/src/session.rs",
+    "karpal-verify/src/smt.rs",
+    "karpal-verify/src/trust.rs",
+]
+EXPECTED_PER_FILE_U40 = {
+    "karpal-verify/src/amari.rs": 22,
+    "karpal-verify/src/artifact.rs": 11,
+    "karpal-verify/src/lib.rs": 0,
+    "karpal-verify/src/report.rs": 27,
+    "karpal-verify/src/runner.rs": 28,
+    "karpal-verify/src/session.rs": 18,
+    "karpal-verify/src/smt.rs": 3,
+    "karpal-verify/src/trust.rs": 15,
+}
+EXPECTED_TOTAL_U40 = 124
 
-def validate_declaration_counts(per_file, total_base, total_head, total_changed):
-    """Validate computed per-file declaration counts against the pinned inventory."""
+
+def validate_declaration_counts(
+    per_file, total_base, total_head, total_changed, expected_per_file, expected_total
+):
+    """Validate computed per-file declaration counts against a pinned inventory."""
     errors = []
-    expected_keys = EXPECTED_FILES
+    expected_keys = list(expected_per_file)
     observed_keys = list(per_file)
     missing = [rel for rel in expected_keys if rel not in per_file]
-    unexpected = [rel for rel in observed_keys if rel not in EXPECTED_PER_FILE]
+    unexpected = [rel for rel in observed_keys if rel not in expected_per_file]
     if missing:
         errors.append("missing declaration file(s): " + ", ".join(missing))
     if unexpected:
@@ -64,12 +89,12 @@ def validate_declaration_counts(per_file, total_base, total_head, total_changed)
         got = per_file.get(rel)
         if type(got) is not int:
             errors.append(f"{rel}: declaration count has wrong type {type(got).__name__}")
-        elif got != EXPECTED_PER_FILE[rel]:
-            errors.append(f"{rel}: declaration count {got} != expected {EXPECTED_PER_FILE[rel]}")
-    if type(total_base) is not int or total_base != EXPECTED_TOTAL:
-        errors.append(f"total base declarations {total_base!r} != expected {EXPECTED_TOTAL}")
-    if type(total_head) is not int or total_head != EXPECTED_TOTAL:
-        errors.append(f"total head declarations {total_head!r} != expected {EXPECTED_TOTAL}")
+        elif got != expected_per_file[rel]:
+            errors.append(f"{rel}: declaration count {got} != expected {expected_per_file[rel]}")
+    if type(total_base) is not int or total_base != expected_total:
+        errors.append(f"total base declarations {total_base!r} != expected {expected_total}")
+    if type(total_head) is not int or total_head != expected_total:
+        errors.append(f"total head declarations {total_head!r} != expected {expected_total}")
     if type(total_changed) is not int or total_changed != 0:
         errors.append(f"total changed declarations {total_changed!r} != expected 0")
     return errors
@@ -298,9 +323,33 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--continuation-probe", action="store_true",
                     help="run only the continuation-line mutation probe")
+    ap.add_argument("--profile", choices=["u36", "u40"], default="u36",
+                    help="declaration scope profile (default: original U36 range)")
     ap.add_argument("--result-out", default=None,
                     help="write the structured declaration result JSON to this path")
     args = ap.parse_args()
+    if args.profile == "u40":
+        base, head, files = U40_BASE, U40_HEAD, U40_FILES
+        anchor_file = "karpal-verify/src/smt.rs"
+        anchor_function = "export_bundle"
+        anchor_old = (
+            "pub fn export_bundle(\n"
+            "        bundle: &ObligationBundle,\n"
+            "    ) -> Result<Vec<(String, String)>, ObligationError> {"
+        )
+        anchor_replacement = anchor_old.replace(
+            "        bundle: &ObligationBundle,", "        bundle: &'static ObligationBundle,", 1
+        )
+    else:
+        base, head, files = BASE, HEAD, FILES
+        anchor_file = "karpal-verify/src/json.rs"
+        anchor_function = "decode_top_level_string_field_with_work"
+        anchor_old = (
+            "pub fn decode_top_level_string_field_with_work(\n"
+            "    record: &str,\n"
+            "    key: &str,"
+        )
+        anchor_replacement = anchor_old.replace("    key: &str,", "    key: String,", 1)
     ok, detail = continuation_line_mutation_probe()
     if not ok:
         print(f"FAIL continuation-line mutation probe: {detail}", file=sys.stderr)
@@ -319,7 +368,7 @@ def main():
     if rc != 0:
         raise SystemExit(f"clone failed: {log[-500:]}{err[-500:]}")
     verify_git_identity(clone)
-    for rev in (BASE, HEAD):
+    for rev in (base, head):
         if git_run(["git", "-C", str(clone), "cat-file", "-e", rev + "^{commit}"])[0] != 0:
             rc, log, err = git_run(["git", "-C", str(clone), "fetch", "-q", str(source), rev])
             if rc != 0:
@@ -328,9 +377,9 @@ def main():
 
     total_base = total_head = total_changed = 0
     per_file = {}
-    for rel in FILES:
+    for rel in files:
         texts = []
-        for rev in (BASE, HEAD):
+        for rev in (base, head):
             rc, content, err = git_run(["git", "-C", str(clone), "show", f"{rev}:{rel}"])
             if rc != 0:
                 raise SystemExit(f"git show {rev}:{rel} failed: {content[-200:]}{err[-200:]}")
@@ -342,42 +391,39 @@ def main():
         per_file[rel] = len(head_decls)
         print(f"{rel} declarations base={len(base_decls)} head={len(head_decls)} changed={changed}")
     print(f"total declarations base={total_base} head={total_head} changed={total_changed}")
-    # Reproducible continuation-line mutation probe on the actual HEAD json.rs.
-    rc, head_json, err = git_run([
-        "git", "-C", str(clone), "show", f"{HEAD}:karpal-verify/src/json.rs",
+    # Reproducible continuation-line mutation probe on the actual HEAD anchor file.
+    rc, head_anchor, err = git_run([
+        "git", "-C", str(clone), "show", f"{head}:{anchor_file}",
     ])
     if rc != 0:
-        raise SystemExit(f"git show HEAD json.rs failed: {head_json[-200:]}{err[-200:]}")
-    old_header = (
-        "pub fn decode_top_level_string_field_with_work(\n"
-        "    record: &str,\n"
-        "    key: &str,"
-    )
-    if old_header not in head_json:
+        raise SystemExit(f"git show HEAD {anchor_file} failed: {head_anchor[-200:]}{err[-200:]}")
+    if anchor_old not in head_anchor:
         raise SystemExit("actual HEAD continuation-line mutation anchor missing")
-    mutated_json = head_json.replace(
-        old_header,
-        old_header.replace("    key: &str,", "    key: String,", 1),
-        1,
-    )
-    before, after, changed = compare_sources(head_json, mutated_json)
+    mutated_anchor = head_anchor.replace(anchor_old, anchor_replacement, 1)
+    before, after, changed = compare_sources(head_anchor, mutated_anchor)
     if changed == 0 or len(before) != len(after):
-        print("actual HEAD json.rs continuation-line mutation probe: FAIL", file=sys.stderr)
+        print(f"actual HEAD {anchor_file} continuation-line mutation probe: FAIL", file=sys.stderr)
         sys.exit(1)
     diff = list(difflib.unified_diff(
-        head_json.splitlines(), mutated_json.splitlines(), lineterm=""
+        head_anchor.splitlines(), mutated_anchor.splitlines(), lineterm=""
     ))
     regex_hits = [ln for ln in diff if re.match(r"^[+-]\s*pub ", ln)]
     if regex_hits:
         print(f"actual continuation mutation unexpectedly matched pub regex: {regex_hits!r}", file=sys.stderr)
         sys.exit(1)
-    print("actual HEAD json.rs continuation-line mutation probe: PASS (declaration changed, regex pub-line diff empty)")
+    print(f"actual HEAD {anchor_file} continuation-line mutation probe: PASS (declaration changed, regex pub-line diff empty)")
     print(f"output_dir={out}")
-    errors = validate_declaration_counts(per_file, total_base, total_head, total_changed)
+    if args.profile == "u40":
+        expected_per_file, expected_total = EXPECTED_PER_FILE_U40, EXPECTED_TOTAL_U40
+    else:
+        expected_per_file, expected_total = EXPECTED_PER_FILE, EXPECTED_TOTAL
+    errors = validate_declaration_counts(
+        per_file, total_base, total_head, total_changed, expected_per_file, expected_total
+    )
     if total_base != total_head or total_changed != 0:
         errors.append("declaration base/head totals differ or headers changed")
     result = {
-        "files": list(FILES),
+        "files": list(files),
         "headers": {
             "base": total_base,
             "head": total_head,
@@ -387,8 +433,8 @@ def main():
         "continuation_mutation_control": {
             "detected": True,
             "pub_line_regex_matches": len(regex_hits),
-            "anchor_file": "karpal-verify/src/json.rs",
-            "anchor_function": "decode_top_level_string_field_with_work",
+            "anchor_file": anchor_file,
+            "anchor_function": anchor_function,
         },
     }
     (out / "declaration-result.json").write_text(

@@ -20,11 +20,16 @@ CHECK = HERE / "check_u36_evidence.py"
 REL_FILES = [
     "docs/plans/u36-mutations/evidence.json",
     "docs/plans/u36-mutations/api-records.json",
+    "docs/plans/u36-mutations/api-records-u40.json",
     "docs/plans/u36-mutations/source-results/u32.json",
     "docs/plans/u36-mutations/source-results/u33.json",
     "docs/plans/u36-mutations/source-results/u34.json",
     "docs/plans/u36-mutations/source-results/u35.json",
+    "docs/plans/u36-mutations/source-results/u37.json",
+    "docs/plans/u36-mutations/source-results/u38.json",
+    "docs/plans/u36-mutations/source-results/u39.json",
     "docs/plans/u36-mutations/source-results/declaration.json",
+    "docs/plans/u36-mutations/source-results/declaration-u40.json",
     "docs/plans/u36-mutations/source-results/behavior.json",
     "docs/plans/u36-mutations/extract_api.py",
     "docs/plans/u36-mutations/behavior_oracle.py",
@@ -192,6 +197,9 @@ U32 = "docs/plans/u36-mutations/source-results/u32.json"
 U33 = "docs/plans/u36-mutations/source-results/u33.json"
 U34 = "docs/plans/u36-mutations/source-results/u34.json"
 U35 = "docs/plans/u36-mutations/source-results/u35.json"
+U37 = "docs/plans/u36-mutations/source-results/u37.json"
+U38 = "docs/plans/u36-mutations/source-results/u38.json"
+U39 = "docs/plans/u36-mutations/source-results/u39.json"
 INC = "docs/plans/u36-mutations/api-records.json"
 HIST = "docs/plans/u31-mutations/api-records.json"
 DECL = "docs/plans/u36-mutations/source-results/declaration.json"
@@ -326,7 +334,11 @@ try:
     import behavior_oracle as behavior_oracle_module
     missing_smt = dict(declaration_oracle_module.EXPECTED_PER_FILE)
     missing_smt.pop("karpal-verify/src/smt.rs")
-    if not declaration_oracle_module.validate_declaration_counts(missing_smt, 144, 144, 0):
+    if not declaration_oracle_module.validate_declaration_counts(
+        missing_smt, 144, 144, 0,
+        declaration_oracle_module.EXPECTED_PER_FILE,
+        declaration_oracle_module.EXPECTED_TOTAL,
+    ):
         fails.append("declaration oracle count validation accepted missing smt.rs / total 144")
     else:
         print("PASS negative declaration-oracle-missing-smt-144")
@@ -410,6 +422,16 @@ def edit_b03_statement(root):
 
 
 expect_pass_regenerated("prose-b03-statement-regenerated", edit_b03_statement)
+
+
+def edit_b07_statement(root):
+    data = json.loads((root / EV).read_text(), object_pairs_hook=_reject_duplicate_keys)
+    record = next(r for r in data["behavior_records"] if r["id"] == "B07")
+    record["statement"] = "Edited U38 narrative prose with no structured change."
+    (root / EV).write_text(json.dumps(data, indent=2) + "\n")
+
+
+expect_pass_regenerated("prose-b07-statement-regenerated", edit_b07_statement)
 
 
 def edit_nonregex_prose(root):
@@ -544,6 +566,30 @@ expect_fail(
     "wrong-behavior-destination",
     mutate_ev(lambda d: d["behavior_records"][4].__setitem__("destination", "wrong destination")),
     "behavior record destination mismatch",
+)
+expect_fail(
+    "wrong-u38-signatures-unchanged",
+    mutate_ev(lambda d: d["behavior_records"][6]["structured"].__setitem__(
+        "signatures_unchanged", False)),
+    "behavior record structured.signatures_unchanged",
+)
+expect_fail(
+    "wrong-u38-legacy-helper-attributed",
+    mutate_ev(lambda d: d["behavior_records"][6]["structured"]["legacy_context_free_helpers"].__setitem__(
+        "theorem_diagnostics", "attributed")),
+    "behavior record structured.legacy_context_free_helpers.theorem_diagnostics",
+)
+expect_fail(
+    "wrong-u38-alias-min-hex-chars",
+    mutate_ev(lambda d: d["behavior_records"][6]["structured"]["alias_digest_prefix"].__setitem__(
+        "min_hex_chars", 7)),
+    "behavior record structured.alias_digest_prefix.min_hex_chars",
+)
+expect_fail(
+    "wrong-u38-alias-emitted-hex-chars-type",
+    mutate_ev(lambda d: d["behavior_records"][6]["structured"]["alias_digest_prefix"].__setitem__(
+        "emitted_hex_chars", "16")),
+    "behavior record structured.alias_digest_prefix.emitted_hex_chars has wrong type",
 )
 expect_fail(
     "wrong-u19-owned-move-head",
@@ -723,6 +769,140 @@ expect_fail(
     lambda r: (r / LEDGER).unlink(),
     "stale generated file missing",
 )
+
+# U37/U38/U39 snapshot probes: wrong verdict, removed snapshot, changed byte,
+# missing entry and extra entry for each new accepted ledger.
+def pop_list_snapshot_kill(rel):
+    def mutate(root):
+        data = json.loads((root / rel).read_text(), object_pairs_hook=_reject_duplicate_keys)
+        for idx, entry in enumerate(data):
+            if entry.get("verdict") == "kill":
+                data.pop(idx)
+                break
+        else:
+            raise AssertionError(f"no kill entry in {rel}")
+        (root / rel).write_text(json.dumps(data, indent=2) + "\n")
+    return mutate
+
+
+def append_list_snapshot_extra(rel):
+    def mutate(root):
+        data = json.loads((root / rel).read_text(), object_pairs_hook=_reject_duplicate_keys)
+        data.append({"name": "unexpected-extra-entry", "rc": 101, "verdict": "kill"})
+        (root / rel).write_text(json.dumps(data, indent=2) + "\n")
+    return mutate
+
+
+def set_u39_snapshot_verdict(root):
+    data = json.loads((root / U39).read_text(), object_pairs_hook=_reject_duplicate_keys)
+    for entry in data["results"]:
+        if entry.get("verdict") == "kill":
+            entry["verdict"] = "survivor"
+            break
+    else:
+        raise AssertionError("no kill entry in u39")
+    (root / U39).write_text(json.dumps(data, indent=2) + "\n")
+
+
+def pop_u39_snapshot_kill(root):
+    data = json.loads((root / U39).read_text(), object_pairs_hook=_reject_duplicate_keys)
+    for idx, entry in enumerate(data["results"]):
+        if entry.get("verdict") == "kill":
+            data["results"].pop(idx)
+            break
+    else:
+        raise AssertionError("no kill entry in u39")
+    (root / U39).write_text(json.dumps(data, indent=2) + "\n")
+
+
+def append_u39_snapshot_extra(root):
+    data = json.loads((root / U39).read_text(), object_pairs_hook=_reject_duplicate_keys)
+    data["results"].append({
+        "name": "unexpected-extra-entry", "verdict": "kill", "rc": 101,
+        "anchor_counts": [1],
+    })
+    (root / U39).write_text(json.dumps(data, indent=2) + "\n")
+
+
+for label, rel in (("u37", U37), ("u38", U38)):
+    expect_fail(
+        f"wrong-{label}-verdict",
+        lambda r, rel=rel: edit_json(r, rel, lambda d: next(
+            e.__setitem__("verdict", "survivor") for e in d if e.get("verdict") == "kill"
+        )),
+        "wrong verdict",
+    )
+    expect_fail(
+        f"removed-{label}-snapshot",
+        lambda r, rel=rel: (r / rel).unlink(),
+        "missing referenced",
+    )
+    expect_fail(
+        f"changed-{label}-snapshot-byte",
+        lambda r, rel=rel: (r / rel).write_bytes((r / rel).read_bytes() + b" "),
+        "SHA-256 mismatch",
+    )
+    expect_fail(
+        f"missing-{label}-entry",
+        pop_list_snapshot_kill(rel),
+        "missing case identity",
+    )
+    expect_fail(
+        f"extra-{label}-entry",
+        append_list_snapshot_extra(rel),
+        "unexpected case identity",
+    )
+
+expect_fail(
+    "wrong-u39-verdict",
+    set_u39_snapshot_verdict,
+    "wrong verdict",
+)
+expect_fail(
+    "removed-u39-snapshot",
+    lambda r: (r / U39).unlink(),
+    "missing referenced",
+)
+expect_fail(
+    "changed-u39-snapshot-byte",
+    lambda r: (r / U39).write_bytes((r / U39).read_bytes() + b" "),
+    "SHA-256 mismatch",
+)
+expect_fail(
+    "missing-u39-entry",
+    pop_u39_snapshot_kill,
+    "missing case identity",
+)
+expect_fail(
+    "extra-u39-entry",
+    append_u39_snapshot_extra,
+    "unexpected case identity",
+)
+
+# Manifest source_results probes: missing source_results key, wrong hash and
+# wrong accepted-source path must each fail closed and be named.
+expect_fail(
+    "missing-manifest-source-results-u37-key",
+    mutate_ev(lambda d: d["source_results"].pop("u37")),
+    "source_results keys mismatch",
+)
+expect_fail(
+    "missing-manifest-source-results-top-level-key",
+    mutate_ev(lambda d: d.pop("source_results")),
+    "top-level keys mismatch",
+)
+for label in ("u37", "u38", "u39"):
+    expect_fail(
+        f"wrong-manifest-{label}-hash",
+        mutate_ev(lambda d, label=label: d["source_results"][label].__setitem__("sha256", "0" * 64)),
+        f"source_results.{label} mismatch",
+    )
+    expect_fail(
+        f"wrong-manifest-{label}-accepted-source",
+        mutate_ev(lambda d, label=label: d["source_results"][label].__setitem__(
+            "accepted_source", "/tmp/wrong-source/results.json")),
+        f"source_results.{label} mismatch",
+    )
 
 if fails:
     for failure in fails:

@@ -25,15 +25,19 @@ EXPECTED_GENERATED_NAMES = sorted([
     Path(LEDGER_REL).name,
 ])
 
-SCHEMA = "u36-evidence/1"
+SCHEMA = "u36-evidence/2"
 U31_BASE = "2453b82d0eac9125e8d84b4a8eeaed97ad152477"
 U31_HEAD = "4312216c1cf855edad54e21ec7da8353e7b9418e"
 U36_BASE = "4312216c1cf855edad54e21ec7da8353e7b9418e"
 U36_HEAD = "1fac76f21098c0d5ca2c0cceb94a5f1dbb7dddc2"
+U40_BASE = "1fac76f21098c0d5ca2c0cceb94a5f1dbb7dddc2"
+U40_HEAD = "a64521baa96f1ab6cc89c1454ab5da2ae3c9548d"
 U31_SHA = "e2bcbc853b7f7627f98d62edc71574d8a53db4ed6fb9134a94833ab2cc474e02"
 U36_SHA = "e9f332a14e731bf0e3f2f0c9ae13a3f6b679607506c6868fdd4c7610770c1e38"
-DECLARATION_SCRIPT_SHA = "8847645caebec6db08b302c6cc1209fd03528a74b714471c3f05d3bc905e5872"
+U40_SHA = "4c73f6bd2c1c3d4d3f24a24f681c7354778028e8cfc3cb5efe0d1671669e24be"
+DECLARATION_SCRIPT_SHA = "9693b3d57dd0dcfec84ad485ef49512feebada39c085aa53fc37d31d553c32a5"
 DECLARATION_RESULT_SHA = "cd263929c19c8e8840d6559726f175609002dbbd3fcc4f7ed2fcb0ab6f1c226c"
+DECLARATION_U40_RESULT_SHA = "9eade182e68c1134f337387c0f507c36d323903fe751627547dd482db404c219"
 BEHAVIOR_SCRIPT_SHA = "07066ed92d956679bc7f3fde7a46657ff3063a0f6def53ebb8577d44b27ddcdc"
 BEHAVIOR_RESULT_SHA = "3e9f9d548eeea7af4d7e93b25289ab90b3cc45c6f85eb713c323ab2778d5330c"
 
@@ -42,6 +46,9 @@ SOURCE_SHAS = {
     "u33": "573c5f3c3401a1edfaee5e6b726a07edab6cd916d7a1b8b2139666520a1a0e8a",
     "u34": "c036b16188c5cc3ef255e97ed9453edfa426aab3d654a4c4f3f0c24b0da5f6e1",
     "u35": "5ebd42ec2a84f702a4c3d20c916ec6746b697fe447bcbd9cbffa96a5be4e4609",
+    "u37": "507dbaa907f511cb2b15cb0fee029eec8976c7dcdb69290daa7526840e78ace9",
+    "u38": "71d74821dda8673bccbc29e12605898a0db1eb8cf838c313d2066d985a84d2b4",
+    "u39": "ad0bb9a4aba7d9f2ec8282ceca935c3791000c6a6ee8ccfcb6e0c09b0750b8de",
 }
 SOURCE_META = {
     "u32": {
@@ -71,6 +78,27 @@ SOURCE_META = {
         "sha256": SOURCE_SHAS["u35"],
         "unit": "U35",
         "behavior_id": "B04",
+    },
+    "u37": {
+        "path": "docs/plans/u36-mutations/source-results/u37.json",
+        "accepted_source": "/tmp/verify-u37-mutations-v1/results.json",
+        "sha256": SOURCE_SHAS["u37"],
+        "unit": "U37",
+        "behavior_id": "B06",
+    },
+    "u38": {
+        "path": "docs/plans/u36-mutations/source-results/u38.json",
+        "accepted_source": "/tmp/verify-u38-mutations-v1/results.json",
+        "sha256": SOURCE_SHAS["u38"],
+        "unit": "U38",
+        "behavior_id": "B07",
+    },
+    "u39": {
+        "path": "docs/plans/u36-mutations/source-results/u39.json",
+        "accepted_source": "/tmp/verify-u39-mutations-v7/results.json",
+        "sha256": SOURCE_SHAS["u39"],
+        "unit": "U39",
+        "behavior_id": "B08",
     },
 }
 
@@ -148,6 +176,70 @@ U35_EVIDENCE = {
 }
 U35_CASE_NAMES = list(U35_EVIDENCE)
 
+U37_CONTROLS = ["control-smt", "control-lib"]
+U37_MUTANTS = [
+    "named_sort_rendered_as_builtin",
+    "named_sort_declaration_removed",
+    "named_sort_declarations_duplicated",
+    "named_sort_declaration_order_nondeterministic",
+    "builtin_script_changed",
+]
+U37_ORDER = U37_CONTROLS + U37_MUTANTS
+U38_CONTROLS = ["controls-before", "controls-after"]
+U38_MUTANTS = [
+    "foreign_file_line_fallback_accepted",
+    "snapshot_prefix_accepted_without_digest",
+    "wrong_snapshot_digest_accepted",
+    "unknown_file_line_fallback_accepted",
+    "raw_foreign_diagnostics_suppressed",
+    "valid_module_path_rejected",
+]
+U38_ORDER = ["controls-before"] + U38_MUTANTS + ["controls-after"]
+U39_MUTANTS = [
+    "delete_before_create_removes_unowned_root",
+    "existing_marker_overwritten",
+    "fail_closed_policy_ignored",
+    "root_link_target_not_verified",
+    "path_identity_not_reverified_after_clearing",
+    "marker_not_reverified_before_removal",
+    "marker_token_not_checked_in_entry",
+    "node_identity_not_checked_in_entry",
+    "path_identity_verification_removed",
+    "marker_verification_removed",
+    "ignored_read_failure_exit_not_asserted",
+    "stdout_equality_removed",
+    "stderr_equality_removed",
+    "status_equality_removed",
+    "smt_status_equality_removed",
+    "kani_status_equality_removed",
+    "lean_status_equality_removed",
+    "report_rows_after_first_unchecked",
+    "required_smt_row_absence_accepted",
+    "expected_trust_not_asserted",
+    "stored_smt_parse_mismatch_accepted",
+    "stored_lean_parse_mismatch_accepted",
+    "process_failure_exit_not_asserted",
+    "substituted_certificate_bytes_accepted",
+]
+U39_CONTROLS = [
+    "before-control-guard",
+    "before-control-regression",
+    "before-control-certificate",
+    "after-control-guard",
+    "after-control-regression",
+    "after-control-certificate",
+]
+U39_ORDER = U39_CONTROLS[:3] + U39_MUTANTS + U39_CONTROLS[3:]
+EXPECTED_UNIT_COUNTS = {
+    "u32": {"named": 9, "controls": 3},
+    "u33": {"named": 11, "controls": 4},
+    "u34": {"named": 13, "controls": 3},
+    "u35": {"named": 30, "controls": 3},
+    "u37": {"named": 5, "controls": 2},
+    "u38": {"named": 6, "controls": 2},
+    "u39": {"named": 24, "controls": 6},
+}
+
 PAIR_MULTI = '`parse_smt_status("sat\\nunsat")` base `Some(Unsat)` -> final HEAD `Some(Sat)`'
 PAIR_UNSUPPORTED = '`parse_smt_status("unsupported")` base `None` -> final HEAD `Some(Unknown)`'
 PARSE_DEST = (
@@ -195,7 +287,6 @@ B05_STMT = (
     "`parse_smt_status(\"sat\\nunsat\")` is `Some(Sat)` and `parse_smt_status(\"unsupported\")` "
     "is `Some(Unknown)`."
 )
-
 EXPECTED_SCOPE = {
     "production_source_changes": False,
     "test_behavior_changes": False,
@@ -261,6 +352,23 @@ EXPECTED_INCREMENTAL_U36 = {
         "production_totals": {"addition": 3, "breaking": 0, "not-a-change": 0},
     },
 }
+EXPECTED_INCREMENTAL_U40 = {
+    "base": U40_BASE,
+    "head": U40_HEAD,
+    "extraction": {
+        "path": "docs/plans/u36-mutations/api-records-u40.json",
+        "sha256": U40_SHA,
+        "counts": {
+            "raw": 79,
+            "production": 0,
+            "fixture": 79,
+            "raw_by_side": {"+": 78, "-": 1},
+            "production_by_side": {"+": 0, "-": 0},
+            "fixture_by_side": {"+": 78, "-": 1},
+        },
+        "production_totals": {"addition": 0, "breaking": 0, "not-a-change": 0},
+    },
+}
 EXPECTED_DECLARATION = {
     "script": "docs/plans/u36-mutations/declaration_oracle.py",
     "script_sha256": DECLARATION_SCRIPT_SHA,
@@ -294,6 +402,43 @@ EXPECTED_DECLARATION = {
         "pub_line_regex_matches": 0,
         "anchor_file": "karpal-verify/src/json.rs",
         "anchor_function": "decode_top_level_string_field_with_work",
+    },
+}
+EXPECTED_DECLARATION_U40 = {
+    "script": "docs/plans/u36-mutations/declaration_oracle.py",
+    "script_sha256": DECLARATION_SCRIPT_SHA,
+    "result_path": "docs/plans/u36-mutations/source-results/declaration-u40.json",
+    "result_sha256": DECLARATION_U40_RESULT_SHA,
+    "files": [
+        "karpal-verify/src/amari.rs",
+        "karpal-verify/src/artifact.rs",
+        "karpal-verify/src/lib.rs",
+        "karpal-verify/src/report.rs",
+        "karpal-verify/src/runner.rs",
+        "karpal-verify/src/session.rs",
+        "karpal-verify/src/smt.rs",
+        "karpal-verify/src/trust.rs",
+    ],
+    "headers": {
+        "base": 124,
+        "head": 124,
+        "changed": 0,
+        "per_file": {
+            "karpal-verify/src/amari.rs": 22,
+            "karpal-verify/src/artifact.rs": 11,
+            "karpal-verify/src/lib.rs": 0,
+            "karpal-verify/src/report.rs": 27,
+            "karpal-verify/src/runner.rs": 28,
+            "karpal-verify/src/session.rs": 18,
+            "karpal-verify/src/smt.rs": 3,
+            "karpal-verify/src/trust.rs": 15,
+        },
+    },
+    "continuation_mutation_control": {
+        "detected": True,
+        "pub_line_regex_matches": 0,
+        "anchor_file": "karpal-verify/src/smt.rs",
+        "anchor_function": "export_bundle",
     },
 }
 EXPECTED_BEHAVIOR = {
@@ -392,14 +537,28 @@ EXPECTED_API = {
         },
     ],
 }
+EXPECTED_B07_STRUCTURED = {
+    "legacy_context_free_helpers": {
+        "theorem_diagnostics": "fails_closed",
+        "has_theorem_failure": "fails_closed",
+    },
+    "signatures_unchanged": True,
+    "alias_digest_prefix": {
+        "emitted_hex_chars": 16,
+        "min_hex_chars": 8,
+    },
+}
 EXPECTED_BEHAVIOR_RECORDS = [
     {"id": "B01", "unit": "U32", "destination": "backend literal and comment safety (U32)"},
     {"id": "B02", "unit": "U33", "destination": "streaming JSON transcript policy and direct-certificate identity (U33)"},
     {"id": "B03", "unit": "U34", "destination": "report attribution integrity (U34)"},
     {"id": "B04", "unit": "U35", "destination": "deterministic validation and Kani allocation work bounds (U35)"},
     {"id": "B05", "unit": "U36", "destination": PARSE_DEST},
+    {"id": "B06", "unit": "U37", "destination": "SMT named-sort semantics (U37)"},
+    {"id": "B07", "unit": "U38", "destination": "source-aware Lean diagnostic attribution (U38)"},
+    {"id": "B08", "unit": "U39", "destination": "fixture safety and integrity at achieved scope (U39), residuals R1-R7 in audit-0.10-karpal-verify-u39.md"},
 ]
-EXPECTED_SOURCE_RESULTS = {key: SOURCE_META[key] for key in ("u32", "u33", "u34", "u35")}
+EXPECTED_SOURCE_RESULTS = {key: SOURCE_META[key] for key in ("u32", "u33", "u34", "u35", "u37", "u38", "u39")}
 EXPECTED_HISTORICAL_U19 = {
     "unit": "U19",
     "correction": {
@@ -431,6 +590,11 @@ EXPECTED_DECLARATION_RESULT = {
     "files": EXPECTED_DECLARATION["files"],
     "headers": EXPECTED_DECLARATION["headers"],
     "continuation_mutation_control": EXPECTED_DECLARATION["continuation_mutation_control"],
+}
+EXPECTED_DECLARATION_U40_RESULT = {
+    "files": EXPECTED_DECLARATION_U40["files"],
+    "headers": EXPECTED_DECLARATION_U40["headers"],
+    "continuation_mutation_control": EXPECTED_DECLARATION_U40["continuation_mutation_control"],
 }
 EXPECTED_BEHAVIOR_RESULT = {
     key: EXPECTED_BEHAVIOR[key]
@@ -508,9 +672,10 @@ def expect_type(value, expected_type, label):
 def expect_manifest_types(ev):
     expect_type(ev, dict, "evidence.json root")
     expected_keys = {
-        "schema", "scope", "historical_u31", "incremental_u36",
-        "declaration_oracle", "behavior_oracle", "parse_status_mappings",
-        "api_inventory", "behavior_records", "source_results", "historical_u19",
+        "schema", "scope", "historical_u31", "incremental_u36", "incremental_u40",
+        "declaration_oracle", "declaration_oracle_u40", "behavior_oracle",
+        "parse_status_mappings", "api_inventory", "behavior_records",
+        "source_results", "historical_u19",
     }
     require(set(ev.keys()) == expected_keys, "evidence.json top-level keys mismatch")
     expect_type(ev["schema"], str, "schema")
@@ -525,8 +690,12 @@ def expect_manifest_types(ev):
     expect_exact(ev["historical_u31"], EXPECTED_HISTORICAL_U31, "historical_u31")
     expect_type(ev["incremental_u36"], dict, "incremental_u36")
     expect_exact(ev["incremental_u36"], EXPECTED_INCREMENTAL_U36, "incremental_u36")
+    expect_type(ev["incremental_u40"], dict, "incremental_u40")
+    expect_exact(ev["incremental_u40"], EXPECTED_INCREMENTAL_U40, "incremental_u40")
     expect_type(ev["declaration_oracle"], dict, "declaration_oracle")
     expect_exact(ev["declaration_oracle"], EXPECTED_DECLARATION, "declaration_oracle")
+    expect_type(ev["declaration_oracle_u40"], dict, "declaration_oracle_u40")
+    expect_exact(ev["declaration_oracle_u40"], EXPECTED_DECLARATION_U40, "declaration_oracle_u40")
     expect_type(ev["behavior_oracle"], dict, "behavior_oracle")
     expect_exact(ev["behavior_oracle"], EXPECTED_BEHAVIOR, "behavior_oracle")
     expect_type(ev["parse_status_mappings"], dict, "parse_status_mappings")
@@ -565,11 +734,14 @@ def expect_manifest_types(ev):
         else:
             expect_exact(item["destination"], expected["destination"], "non-regex inventory destination")
     expect_type(ev["behavior_records"], list, "behavior_records")
-    require(len(ev["behavior_records"]) == 5, "behavior_records length must be 5")
+    require(len(ev["behavior_records"]) == 8, "behavior_records length must be 8")
     for record, expected in zip(ev["behavior_records"], EXPECTED_BEHAVIOR_RECORDS):
         expect_type(record, dict, "behavior record")
+        expected_record_keys = {"id", "unit", "statement", "destination"}
+        if expected["id"] == "B07":
+            expected_record_keys.add("structured")
         require(
-            set(record.keys()) == {"id", "unit", "statement", "destination"},
+            set(record.keys()) == expected_record_keys,
             "behavior record keys mismatch",
         )
         for key in ("id", "unit", "statement", "destination"):
@@ -578,6 +750,52 @@ def expect_manifest_types(ev):
         expect_exact(record["id"], expected["id"], "behavior record id")
         expect_exact(record["unit"], expected["unit"], "behavior record unit")
         expect_exact(record["destination"], expected["destination"], "behavior record destination")
+        if expected["id"] == "B07":
+            structured = record["structured"]
+            expect_type(structured, dict, "behavior record structured")
+            require(
+                set(structured.keys()) == set(EXPECTED_B07_STRUCTURED),
+                "behavior record structured keys mismatch",
+            )
+            helpers = structured["legacy_context_free_helpers"]
+            expect_type(helpers, dict, "behavior record structured.legacy_context_free_helpers")
+            require(
+                set(helpers.keys()) == {"theorem_diagnostics", "has_theorem_failure"},
+                "behavior record structured.legacy_context_free_helpers keys mismatch",
+            )
+            for helper in ("theorem_diagnostics", "has_theorem_failure"):
+                expect_type(
+                    helpers[helper], str,
+                    f"behavior record structured.legacy_context_free_helpers.{helper}",
+                )
+                expect_exact(
+                    helpers[helper], "fails_closed",
+                    f"behavior record structured.legacy_context_free_helpers.{helper}",
+                )
+            expect_type(
+                structured["signatures_unchanged"], bool,
+                "behavior record structured.signatures_unchanged",
+            )
+            require(
+                structured["signatures_unchanged"] is True,
+                "behavior record structured.signatures_unchanged must be True",
+            )
+            alias_prefix = structured["alias_digest_prefix"]
+            expect_type(alias_prefix, dict, "behavior record structured.alias_digest_prefix")
+            require(
+                set(alias_prefix.keys()) == {"emitted_hex_chars", "min_hex_chars"},
+                "behavior record structured.alias_digest_prefix keys mismatch",
+            )
+            for key, value in (("emitted_hex_chars", 16), ("min_hex_chars", 8)):
+                expect_type(
+                    alias_prefix[key], int,
+                    f"behavior record structured.alias_digest_prefix.{key}",
+                )
+                expect_exact(
+                    alias_prefix[key], value,
+                    f"behavior record structured.alias_digest_prefix.{key}",
+                )
+            expect_exact(structured, EXPECTED_B07_STRUCTURED, "behavior record structured")
     expect_type(ev["source_results"], dict, "source_results")
     require(set(ev["source_results"].keys()) == set(EXPECTED_SOURCE_RESULTS), "source_results keys mismatch")
     for key, expected in EXPECTED_SOURCE_RESULTS.items():
@@ -627,8 +845,11 @@ def validate_manifest_links(root, ev):
     referenced_path(root, ev["historical_u31"]["ledger_path"], "historical U31 ledger")
     referenced_path(root, ev["historical_u31"]["map_path"], "historical U23 map")
     referenced_path(root, ev["incremental_u36"]["extraction"]["path"], "incremental extraction")
+    referenced_path(root, ev["incremental_u40"]["extraction"]["path"], "incremental_u40 extraction")
     referenced_path(root, ev["declaration_oracle"]["script"], "declaration oracle script")
     referenced_path(root, ev["declaration_oracle"]["result_path"], "declaration oracle result")
+    referenced_path(root, ev["declaration_oracle_u40"]["script"], "declaration oracle u40 script")
+    referenced_path(root, ev["declaration_oracle_u40"]["result_path"], "declaration oracle u40 result")
     referenced_path(root, ev["behavior_oracle"]["script"], "behavior oracle script")
     referenced_path(root, ev["behavior_oracle"]["result_path"], "behavior oracle result")
     referenced_path(root, ev["historical_u19"]["plan_path"], "historical U19 plan")
@@ -708,7 +929,7 @@ def validate_extraction(root, ev, section, label, expected_sha):
             require("parse_smt_status" in rows_by_key[key]["text"], f"historical correction {correction['row_id']} does not select parse_smt_status row")
             require(correction["from"] == "not-a-change" and correction["to"] == "breaking", f"historical correction {correction['row_id']} must be not-a-change -> breaking")
             require(correction["migration_id"] == "B05", f"historical correction {correction['row_id']} migration id mismatch")
-    else:
+    elif label == "incremental":
         require(computed_counts["fixture"] == 0, "incremental fixture count must be 0")
         require(computed_counts["production"] == 3, "incremental production count must be 3")
         require(computed_counts["raw"] == 3, "incremental raw count must be 3")
@@ -721,6 +942,13 @@ def validate_extraction(root, ev, section, label, expected_sha):
         }
         require(len(source_by_key) == 3, "incremental production rows must have unique occurrence keys")
         validate_incremental_rows(data, ev)
+    else:
+        require(computed_counts["fixture"] == 79, "incremental_u40 fixture count must be 79")
+        require(computed_counts["production"] == 0, "incremental_u40 production count must be 0")
+        require(computed_counts["raw"] == 79, "incremental_u40 raw count must be 79")
+        tot = ext["production_totals"]
+        expect_exact(tot, {"addition": 0, "breaking": 0, "not-a-change": 0}, "incremental_u40 production classification totals")
+        require(data["source"] == [], "incremental_u40 production rows must be empty")
     expect_exact(ext["sha256"], expected_sha, f"{label} extraction pinned manifest SHA")
     require(actual_sha == expected_sha, f"{label} retained extraction SHA-256 mismatch: {actual_sha} != {expected_sha}")
     return data
@@ -744,16 +972,28 @@ def validate_incremental_rows(data, ev):
 
 def validate_snapshots(root, ev, u35_expected_evidence):
     per_unit = {}
-    for key in ("u32", "u33", "u34", "u35"):
+    for key in ("u32", "u33", "u34", "u35", "u37", "u38", "u39"):
         meta = ev["source_results"][key]
         path = referenced_path(root, meta["path"], f"source results snapshot {key}")
         raw_bytes, actual_sha = sha256_file(path)
         data = strict_json_loads(raw_bytes, f"source results snapshot {key}.json")
-        if key != "u35":
+        if key in ("u32", "u33", "u34", "u37", "u38"):
             expect_type(data, list, f"source results snapshot {key}.json")
-            expected_controls = {"u32": U32_CONTROLS, "u33": U33_CONTROLS, "u34": U34_CONTROLS}[key]
-            expected_mutants = {"u32": U32_MUTANTS, "u33": U33_MUTANTS, "u34": U34_MUTANTS}[key]
-            expected_names = expected_controls + expected_mutants
+            expected_controls = {
+                "u32": U32_CONTROLS, "u33": U33_CONTROLS, "u34": U34_CONTROLS,
+                "u37": U37_CONTROLS, "u38": U38_CONTROLS,
+            }[key]
+            expected_mutants = {
+                "u32": U32_MUTANTS, "u33": U33_MUTANTS, "u34": U34_MUTANTS,
+                "u37": U37_MUTANTS, "u38": U38_MUTANTS,
+            }[key]
+            expected_names = {
+                "u32": U32_CONTROLS + U32_MUTANTS,
+                "u33": U33_CONTROLS + U33_MUTANTS,
+                "u34": U34_CONTROLS + U34_MUTANTS,
+                "u37": U37_ORDER,
+                "u38": U38_ORDER,
+            }[key]
             names = []
             for entry in data:
                 expect_type(entry, dict, f"source results snapshot {key}.json entry")
@@ -789,7 +1029,7 @@ def validate_snapshots(root, ev, u35_expected_evidence):
                 "controls": len(controls),
                 "kill_names": [e["name"] for e in kills],
             }
-        else:
+        elif key == "u35":
             expect_type(data, dict, "source results snapshot u35.json")
             require(
                 set(data.keys()) == {"matched_controls", "required_mutants", "cases", "totals"},
@@ -862,13 +1102,68 @@ def validate_snapshots(root, ev, u35_expected_evidence):
                 "controls": len(data["matched_controls"]),
                 "category_counts": {k: len(v) for k, v in categories.items()},
             }
+        else:
+            expect_type(data, dict, "source results snapshot u39.json")
+            require(set(data.keys()) == {"meta", "results"}, "source results snapshot u39.json keys mismatch")
+            expect_type(data["meta"], dict, "source results snapshot u39.json meta")
+            expect_type(data["results"], list, "source results snapshot u39.json results")
+            entries = data["results"]
+            expected_controls = set(U39_CONTROLS)
+            expected_mutants = set(U39_MUTANTS)
+            names = []
+            for entry in entries:
+                expect_type(entry, dict, "source results snapshot u39.json entry")
+                require("name" in entry and "verdict" in entry, "source results snapshot u39.json entry missing name/verdict")
+                expect_type(entry["name"], str, "source results snapshot u39.json entry name")
+                expect_type(entry["verdict"], str, "source results snapshot u39.json entry verdict")
+                name = entry["name"]
+                verdict = entry["verdict"]
+                names.append(name)
+                if name in expected_controls:
+                    if verdict != "control":
+                        fail(f"source results snapshot u39.json wrong verdict for control {name}: {verdict!r}")
+                    if entry.get("rc") != 0 or type(entry.get("rc")) is bool:
+                        fail(f"source results snapshot u39.json control {name} rc must be 0")
+                elif name in expected_mutants:
+                    if verdict != "kill":
+                        fail(f"source results snapshot u39.json wrong verdict for mutant {name}: {verdict!r}")
+                    if entry.get("rc") != 101 or type(entry.get("rc")) is bool:
+                        fail(f"source results snapshot u39.json mutant {name} rc must be 101")
+                    anchor_counts = entry.get("anchor_counts")
+                    if not isinstance(anchor_counts, list) or not anchor_counts:
+                        fail(f"source results snapshot u39.json mutant {name} missing anchor counts")
+                    if not all(type(v) is int and v >= 1 for v in anchor_counts):
+                        fail(f"source results snapshot u39.json anchor miss for mutant {name}: {anchor_counts!r}")
+                else:
+                    fail(f"source results snapshot u39.json unexpected case identity {name!r}")
+            require(len(names) == len(set(names)), "source results snapshot u39.json duplicate case identity")
+            missing = [n for n in U39_ORDER if n not in names]
+            extra = [n for n in names if n not in U39_ORDER]
+            require(not missing, f"source results snapshot u39.json missing case identity: {missing[0] if missing else ''}")
+            require(not extra, f"source results snapshot u39.json unexpected case identity: {extra[0] if extra else ''}")
+            require(len(entries) == 30, "source results snapshot u39.json case count mismatch")
+            require(names == U39_ORDER, "source results snapshot u39.json case identity order mismatch")
+            controls = [e for e in entries if e["verdict"] == "control"]
+            kills = [e for e in entries if e["verdict"] == "kill"]
+            per_unit[key] = {
+                "named": len(kills),
+                "compile": 0,
+                "survivors": 0,
+                "controls": len(controls),
+                "kill_names": [e["name"] for e in kills],
+            }
         expect_exact(meta["sha256"], SOURCE_SHAS[key], f"source results snapshot {key}.json pinned manifest SHA")
         if actual_sha != SOURCE_SHAS[key]:
             fail(f"source results snapshot {key}.json SHA-256 mismatch: {actual_sha} != {SOURCE_SHAS[key]}")
+    for key, expected in EXPECTED_UNIT_COUNTS.items():
+        require(per_unit[key]["named"] == expected["named"], f"source results snapshot {key}.json named kill count {per_unit[key]['named']} != {expected['named']}")
+        require(per_unit[key]["compile"] == 0, f"source results snapshot {key}.json compile failures must be 0")
+        require(per_unit[key]["survivors"] == 0, f"source results snapshot {key}.json survivors must be 0")
+        require(per_unit[key]["controls"] == expected["controls"], f"source results snapshot {key}.json control count {per_unit[key]['controls']} != {expected['controls']}")
     total_named = sum(per_unit[k]["named"] for k in per_unit)
     total_compile = sum(per_unit[k]["compile"] for k in per_unit)
     total_survivors = sum(per_unit[k]["survivors"] for k in per_unit)
-    require(total_named == 63, f"recomputed aggregate named kills {total_named} != 63")
+    require(total_named == 98, f"recomputed aggregate named kills {total_named} != 98")
     require(total_compile == 0, f"recomputed aggregate compile failures {total_compile} != 0")
     require(total_survivors == 0, f"recomputed aggregate survivors {total_survivors} != 0")
     return per_unit
@@ -896,6 +1191,29 @@ def validate_oracles(root, ev):
         decl_result,
         {key: decl[key] for key in ("files", "headers", "continuation_mutation_control")},
         "declaration oracle retained result vs manifest",
+    )
+
+    decl40 = ev["declaration_oracle_u40"]
+    decl40_script = referenced_path(root, decl40["script"], "declaration oracle u40 script")
+    _, decl40_script_sha = sha256_file(decl40_script)
+    if decl40_script_sha != DECLARATION_SCRIPT_SHA or decl40["script_sha256"] != DECLARATION_SCRIPT_SHA or decl40_script_sha != decl40["script_sha256"]:
+        fail(
+            "declaration oracle script SHA-256 mismatch: "
+            f"got {decl40_script_sha}, manifest {decl40['script_sha256']}, expected {DECLARATION_SCRIPT_SHA}"
+        )
+    decl40_result_path = referenced_path(root, decl40["result_path"], "declaration oracle u40 result")
+    decl40_result_bytes, decl40_result_sha = sha256_file(decl40_result_path)
+    if decl40_result_sha != DECLARATION_U40_RESULT_SHA or decl40["result_sha256"] != DECLARATION_U40_RESULT_SHA or decl40_result_sha != decl40["result_sha256"]:
+        fail(
+            "declaration oracle retained structured result SHA-256 mismatch: "
+            f"got {decl40_result_sha}, manifest {decl40['result_sha256']}, expected {DECLARATION_U40_RESULT_SHA}"
+        )
+    decl40_result = strict_json_loads(decl40_result_bytes, "declaration oracle u40 retained result")
+    expect_exact(decl40_result, EXPECTED_DECLARATION_U40_RESULT, "declaration oracle u40 retained structured result")
+    expect_exact(
+        decl40_result,
+        {key: decl40[key] for key in ("files", "headers", "continuation_mutation_control")},
+        "declaration oracle u40 retained result vs manifest",
     )
 
     behavior = ev["behavior_oracle"]
@@ -1001,6 +1319,14 @@ def validate_all(root):
     require(control["detected"] is True, "declaration continuation mutation control must be detected")
     require(control["pub_line_regex_matches"] == 0, "declaration continuation mutation must be invisible to pub-line regex")
 
+    headers40 = ev["declaration_oracle_u40"]["headers"]
+    require(sum(headers40["per_file"].values()) == headers40["head"], "declaration u40 per-file header counts do not sum to head")
+    require(headers40["base"] == headers40["head"] == 124, "declaration u40 header totals must be 124/124")
+    require(headers40["changed"] == 0, "declaration u40 changed headers must be 0")
+    control40 = ev["declaration_oracle_u40"]["continuation_mutation_control"]
+    require(control40["detected"] is True, "declaration u40 continuation mutation control must be detected")
+    require(control40["pub_line_regex_matches"] == 0, "declaration u40 continuation mutation must be invisible to pub-line regex")
+
     # Behavior oracle and exact parse-status mappings.
     behavior = ev["behavior_oracle"]
     mappings = ev["parse_status_mappings"]
@@ -1021,6 +1347,7 @@ def validate_all(root):
     # Retained extractions and incremental API row links.
     validate_extraction(root, ev, ev["historical_u31"], "historical", U31_SHA)
     validate_extraction(root, ev, ev["incremental_u36"], "incremental", U36_SHA)
+    validate_extraction(root, ev, ev["incremental_u40"], "incremental_u40", U40_SHA)
 
     # Portable source ledger snapshots and recomputed mutation totals.
     per_unit = validate_snapshots(root, ev, U35_EVIDENCE)
@@ -1033,6 +1360,9 @@ def validate_all(root):
         "u33": per_unit["u33"]["named"],
         "u34": per_unit["u34"]["named"],
         "u35": per_unit["u35"]["named"],
+        "u37": per_unit["u37"]["named"],
+        "u38": per_unit["u38"]["named"],
+        "u39": per_unit["u39"]["named"],
         "u35_categories": per_unit["u35"]["category_counts"],
         "total": sum(per_unit[k]["named"] for k in per_unit),
     }
@@ -1051,14 +1381,16 @@ def main():
         sys.exit(1)
     print(
         f"source results validated: U32={summary['u32']} U33={summary['u33']} "
-        f"U34={summary['u34']} U35={summary['u35']} total={summary['total']} named / 0 compile / 0 survivors"
+        f"U34={summary['u34']} U35={summary['u35']} U37={summary['u37']} "
+        f"U38={summary['u38']} U39={summary['u39']} total={summary['total']} named / 0 compile / 0 survivors"
     )
     c = summary["u35_categories"]
     print(
         f"U35 categories recomputed: {c['operation-only']} operation-only + "
         f"{c['allocation']} allocation + {c['output-oracle']} output-oracle"
     )
-    print("incremental extraction rows A01-A03 resolved; declaration 147/147 zero changed; parse mappings exact")
+    print("incremental extraction rows A01-A03 resolved; incremental_u40 raw=79 production=0 fixture=79")
+    print("declaration 147/147 and U40 124/124 zero changed; parse mappings exact")
     print("generated Markdown bytes match render_evidence.py output")
     print("check_u36_evidence.py exit=0")
 
