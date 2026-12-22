@@ -1,6 +1,8 @@
-# U36 — final incremental API and behavior/evidence map
+# U36/U40 — final incremental API and behavior/evidence map
 
-Incremental range base `4312216c1cf855edad54e21ec7da8353e7b9418e` → final head `1fac76f21098c0d5ca2c0cceb94a5f1dbb7dddc2`.
+Schema `u36-evidence/2` extends the canonical U36 manifest with the accepted R7 U37–U39 mutation snapshots and the U40 incremental extraction; this generated document combines the historical U36 extraction with the U40 range since the U36 manifest head.
+
+Incremental U36 range base `4312216c1cf855edad54e21ec7da8353e7b9418e` → head `1fac76f21098c0d5ca2c0cceb94a5f1dbb7dddc2`.
 Historical cumulative map: `docs/plans/audit-0.10-karpal-verify-u23-map.md` (base `2453b82d0eac9125e8d84b4a8eeaed97ad152477` → head `4312216c1cf855edad54e21ec7da8353e7b9418e`). Its retained extraction byte oracle `docs/plans/u31-mutations/api-records.json` (SHA-256 `e2bcbc853b7f7627f98d62edc71574d8a53db4ed6fb9134a94833ab2cc474e02`) and all 295/276/19 occurrence-keyed rows are preserved. R6 #7 corrects only P245/P251 in that historical map: `parse_smt_status` is a behavior-only breaking change, not `not-a-change`; production classification totals become addition 138, breaking 128, not-a-change 10.
 
 ## Extraction (fresh clone)
@@ -27,7 +29,106 @@ Separate complete-declaration oracle: `docs/plans/u36-mutations/declaration_orac
 
 `karpal_verify::json::JsonTranscriptPolicy` is a new public module-level type with public fields `admission` and `error_marker` and derives `Debug, Clone, Copy, PartialEq, Eq, Default`; it is additive and is not re-exported at the crate root. All 3 rows resolve to the single current `[Unreleased]` bullet **`json::JsonTranscriptPolicy` added (U33)**.
 
-## Non-regex API inventory (multiline signatures, variants/payloads, trait impls, root exports)
+## U40 incremental extraction and declaration oracle
+
+U40 incremental range base `1fac76f21098c0d5ca2c0cceb94a5f1dbb7dddc2` → head `a64521baa96f1ab6cc89c1454ab5da2ae3c9548d` (since the U36 manifest head; contains U36 R2, U37, U38 and U39). Reproduce with `docs/plans/u36-mutations/extract_api.py --base 1fac76f21098c0d5ca2c0cceb94a5f1dbb7dddc2 --head a64521baa96f1ab6cc89c1454ab5da2ae3c9548d --retained docs/plans/u36-mutations/api-records-u40.json`; retained records: `docs/plans/u36-mutations/api-records-u40.json` (SHA-256 `4c73f6bd2c1c3d4d3f24a24f681c7354778028e8cfc3cb5efe0d1671669e24be`).
+
+- Raw `pub`-line diff: **79 = 78 additions + 1 removals**.
+- Production-source-only scope (`karpal-verify/src`): **0 = 0 additions + 0 removals**.
+- Test/fixture scope (`karpal-verify/tests`): **79**.
+- Production classification: **addition 0**, **breaking 0**, **not-a-change 0**.
+- Additive production API rows: **0**. U37 and U38 changed production behavior (`Sort::Named` SMT semantics in `smt.rs`; source-aware Lean diagnostic attribution in `runner.rs`/`report.rs`) without new public `pub` lines; U39 did not change production code outside `cfg(test)` gating.
+- There are no production source rows to map for `incremental_u40`; all **79** extracted rows are fixture/test-scope public items listed below exactly as extracted.
+
+### U40 exact extracted rows
+
+| # | file | side | occ | line |
+|---:|---|---|---:|---|
+| 1 | `karpal-verify/tests/common/execution.rs` | `+` | 1 | `+pub const SMT_UNSAT: &str = "unsat\n";` |
+| 2 | `karpal-verify/tests/common/execution.rs` | `+` | 2 | `+pub const SMT_SAT: &str = "sat\n";` |
+| 3 | `karpal-verify/tests/common/execution.rs` | `+` | 3 | `+pub const KANI_SUCCESS: &str = "VERIFICATION:- SUCCESSFUL\n";` |
+| 4 | `karpal-verify/tests/common/execution.rs` | `+` | 4 | `+pub const KANI_FAILED: &str = "VERIFICATION:- FAILED\n";` |
+| 5 | `karpal-verify/tests/common/execution.rs` | `+` | 5 | `+pub const LEAN_CLEAN: &str = "";` |
+| 6 | `karpal-verify/tests/common/execution.rs` | `+` | 6 | `+pub struct ExpectedExecution<'a> {` |
+| 7 | `karpal-verify/tests/common/execution.rs` | `+` | 7 | `+    pub status: ExecutionStatus,` |
+| 8 | `karpal-verify/tests/common/execution.rs` | `+` | 8 | `+    pub stdout: &'a str,` |
+| 9 | `karpal-verify/tests/common/execution.rs` | `+` | 9 | `+    pub stderr: &'a str,` |
+| 10 | `karpal-verify/tests/common/execution.rs` | `+` | 10 | `+    pub trusted: Option<bool>,` |
+| 11 | `karpal-verify/tests/common/execution.rs` | `+` | 11 | `+    pub const fn exact(status: ExecutionStatus, stdout: &'a str) -> Self {` |
+| 12 | `karpal-verify/tests/common/execution.rs` | `+` | 12 | `+    pub const fn trusted(self, trusted: bool) -> Self {` |
+| 13 | `karpal-verify/tests/common/execution.rs` | `+` | 13 | `+pub struct LeanExpectation<'a> {` |
+| 14 | `karpal-verify/tests/common/execution.rs` | `+` | 14 | `+    pub stdout: &'a str,` |
+| 15 | `karpal-verify/tests/common/execution.rs` | `+` | 15 | `+    pub stderr: &'a str,` |
+| 16 | `karpal-verify/tests/common/execution.rs` | `+` | 16 | `+    pub trusted: Option<bool>,` |
+| 17 | `karpal-verify/tests/common/execution.rs` | `+` | 17 | `+    pub const fn new(stdout: &'a str, stderr: &'a str) -> Self {` |
+| 18 | `karpal-verify/tests/common/execution.rs` | `+` | 18 | `+    pub const fn exact(stdout: &'a str) -> Self {` |
+| 19 | `karpal-verify/tests/common/execution.rs` | `+` | 19 | `+    pub const fn clean() -> Self {` |
+| 20 | `karpal-verify/tests/common/execution.rs` | `+` | 20 | `+    pub const fn trusted(self, trusted: bool) -> Self {` |
+| 21 | `karpal-verify/tests/common/execution.rs` | `+` | 21 | `+pub struct ReportOracle<'a> {` |
+| 22 | `karpal-verify/tests/common/execution.rs` | `+` | 22 | `+    pub smt: ExpectedExecution<'a>,` |
+| 23 | `karpal-verify/tests/common/execution.rs` | `+` | 23 | `+    pub kani: ExpectedExecution<'a>,` |
+| 24 | `karpal-verify/tests/common/execution.rs` | `+` | 24 | `+    pub lean: LeanExpectation<'a>,` |
+| 25 | `karpal-verify/tests/common/execution.rs` | `+` | 25 | `+    pub require_smt_rows: bool,` |
+| 26 | `karpal-verify/tests/common/execution.rs` | `+` | 26 | `+    pub require_kani_rows: bool,` |
+| 27 | `karpal-verify/tests/common/execution.rs` | `+` | 27 | `+    pub require_lean_module: bool,` |
+| 28 | `karpal-verify/tests/common/execution.rs` | `+` | 28 | `+    pub fn fixture_success() -> Self {` |
+| 29 | `karpal-verify/tests/common/execution.rs` | `+` | 29 | `+    pub fn with_smt(mut self, smt: ExpectedExecution<'a>) -> Self {` |
+| 30 | `karpal-verify/tests/common/execution.rs` | `+` | 30 | `+    pub fn with_kani(mut self, kani: ExpectedExecution<'a>) -> Self {` |
+| 31 | `karpal-verify/tests/common/execution.rs` | `+` | 31 | `+    pub fn with_lean(mut self, lean: LeanExpectation<'a>) -> Self {` |
+| 32 | `karpal-verify/tests/common/execution.rs` | `+` | 32 | `+    pub fn require_smt_rows(mut self, require: bool) -> Self {` |
+| 33 | `karpal-verify/tests/common/execution.rs` | `+` | 33 | `+    pub fn require_kani_rows(mut self, require: bool) -> Self {` |
+| 34 | `karpal-verify/tests/common/execution.rs` | `+` | 34 | `+    pub fn require_lean_module(mut self, require: bool) -> Self {` |
+| 35 | `karpal-verify/tests/common/execution.rs` | `+` | 35 | `+    pub fn trusted(mut self, trusted: bool) -> Self {` |
+| 36 | `karpal-verify/tests/common/execution.rs` | `+` | 36 | `+pub fn lean_expected_status(stdout: &str, stderr: &str) -> ExecutionStatus {` |
+| 37 | `karpal-verify/tests/common/execution.rs` | `+` | 37 | `+pub fn assert_exact_stdout(result: &ExecutionResult, expected_stdout: &str, context: &str) {` |
+| 38 | `karpal-verify/tests/common/execution.rs` | `+` | 38 | `+pub fn assert_exact_stderr(result: &ExecutionResult, expected_stderr: &str, context: &str) {` |
+| 39 | `karpal-verify/tests/common/execution.rs` | `+` | 39 | `+pub fn assert_execution(` |
+| 40 | `karpal-verify/tests/common/execution.rs` | `+` | 40 | `+pub fn assert_execution_with_stderr(` |
+| 41 | `karpal-verify/tests/common/execution.rs` | `+` | 41 | `+pub fn assert_smt(` |
+| 42 | `karpal-verify/tests/common/execution.rs` | `+` | 42 | `+pub fn assert_smt_with_stderr(` |
+| 43 | `karpal-verify/tests/common/execution.rs` | `+` | 43 | `+pub fn assert_kani(` |
+| 44 | `karpal-verify/tests/common/execution.rs` | `+` | 44 | `+pub fn assert_kani_with_stderr(` |
+| 45 | `karpal-verify/tests/common/execution.rs` | `+` | 45 | `+pub fn assert_lean(` |
+| 46 | `karpal-verify/tests/common/execution.rs` | `+` | 46 | `+pub fn assert_lean_stdout(result: &ExecutionResult, expected_stdout: &str, context: &str) {` |
+| 47 | `karpal-verify/tests/common/execution.rs` | `+` | 47 | `+pub fn assert_trusted_success(result: &ExecutionResult, context: &str) {` |
+| 48 | `karpal-verify/tests/common/execution.rs` | `+` | 48 | `+pub fn assert_untrusted_success(result: &ExecutionResult, context: &str) {` |
+| 49 | `karpal-verify/tests/common/execution.rs` | `+` | 49 | `+pub fn assert_report_execution_with_rows<'a, S, K>(` |
+| 50 | `karpal-verify/tests/common/execution.rs` | `+` | 50 | `+pub fn assert_report_execution(` |
+| 51 | `karpal-verify/tests/common/execution.rs` | `+` | 51 | `+pub fn assert_present_report_execution(report: &VerificationReport, context: &str) {` |
+| 52 | `karpal-verify/tests/common/execution.rs` | `+` | 52 | `+pub fn assert_process_failure(` |
+| 53 | `karpal-verify/tests/common/execution.rs` | `+` | 53 | `+pub fn assert_process_failure_with_stderr(` |
+| 54 | `karpal-verify/tests/common/execution.rs` | `+` | 54 | `+pub fn assert_external_provider_success(result: &ExecutionResult, context: &str) {` |
+| 55 | `karpal-verify/tests/common/execution.rs` | `+` | 55 | `+pub fn assert_fixture_report_controls(` |
+| 56 | `karpal-verify/tests/common/execution.rs` | `+` | 56 | `+pub fn test_support_plan(kind: CommandKind) -> InvocationPlan {` |
+| 57 | `karpal-verify/tests/common/execution.rs` | `+` | 57 | `+pub fn test_support_smt_result(stdout: &str, status: ExecutionStatus) -> ExecutionResult {` |
+| 58 | `karpal-verify/tests/common/execution.rs` | `+` | 58 | `+pub fn test_support_kani_result(stdout: &str, status: ExecutionStatus) -> ExecutionResult {` |
+| 59 | `karpal-verify/tests/common/execution.rs` | `+` | 59 | `+pub fn test_support_lean_result(stdout: &str, status: ExecutionStatus) -> ExecutionResult {` |
+| 60 | `karpal-verify/tests/common/execution.rs` | `+` | 60 | `+pub fn test_support_report_row(` |
+| 61 | `karpal-verify/tests/common/execution.rs` | `+` | 61 | `+pub fn test_support_report(` |
+| 62 | `karpal-verify/tests/common/execution.rs` | `+` | 62 | `+pub fn test_support_missing_lean_module() -> ModuleReport {` |
+| 63 | `karpal-verify/tests/common/fixture.rs` | `+` | 1 | `+pub fn handle_identity_supported() -> bool {` |
+| 64 | `karpal-verify/tests/common/fixture.rs` | `+` | 2 | `+pub fn cleanup_supported() -> bool {` |
+| 65 | `karpal-verify/tests/common/fixture.rs` | `+` | 3 | `+pub struct CleanupHooks<'a> {` |
+| 66 | `karpal-verify/tests/common/fixture.rs` | `+` | 4 | `+    pub after_clear: Option<&'a mut dyn FnMut(&Path)>,` |
+| 67 | `karpal-verify/tests/common/fixture.rs` | `+` | 5 | `+    pub before_marker_removal: Option<&'a mut dyn FnMut(&Path)>,` |
+| 68 | `karpal-verify/tests/common/fixture.rs` | `+` | 6 | `+pub struct OwnedFixtureDir {` |
+| 69 | `karpal-verify/tests/common/fixture.rs` | `+` | 7 | `+    pub fn path(&self) -> &Path {` |
+| 70 | `karpal-verify/tests/common/fixture.rs` | `+` | 8 | `+    pub fn marker_path(&self) -> &Path {` |
+| 71 | `karpal-verify/tests/common/fixture.rs` | `+` | 9 | `+    pub fn token(&self) -> &str {` |
+| 72 | `karpal-verify/tests/common/fixture.rs` | `+` | 10 | `+    pub fn cleanup_with(&self, hooks: CleanupHooks<'_>) -> bool {` |
+| 73 | `karpal-verify/tests/common/fixture.rs` | `+` | 11 | `+pub fn candidate_name(base: &str, attempt: usize) -> String {` |
+| 74 | `karpal-verify/tests/common/fixture.rs` | `+` | 12 | `+pub fn claim_unique(name: &str, candidate: impl FnMut(usize) -> PathBuf) -> OwnedFixtureDir {` |
+| 75 | `karpal-verify/tests/common/fixture.rs` | `+` | 13 | `+pub fn claim_unique_without_handle_identity(` |
+| 76 | `karpal-verify/tests/common/fixture.rs` | `+` | 14 | `+pub fn verify_preexisting_sentinel_survives(test_name: &str, label: &str, legacy_pattern: &str) {` |
+| 77 | `karpal-verify/tests/common/mod.rs` | `+` | 1 | `+pub mod fixture;` |
+| 78 | `karpal-verify/tests/common/mod.rs` | `+` | 2 | `+pub mod execution;` |
+| 79 | `karpal-verify/tests/common/sh.rs` | `-` | 1 | `-pub fn data_file(content: &str) -> (PathBuf, String) {` |
+
+U40 complete-declaration oracle: `docs/plans/u36-mutations/declaration_oracle.py` checked **124 headers** (22, 11, 0, 27, 28, 18, 3, 15) across the eight changed production files with **0 changed** (base 124 / head 124); continuation mutation control detected=True, regex matches=0, anchor `karpal-verify/src/smt.rs::export_bundle`. Retained result: `docs/plans/u36-mutations/source-results/declaration-u40.json` (SHA-256 `9eade182e68c1134f337387c0f507c36d323903fe751627547dd482db404c219`).
+
+## U36 non-regex API inventory (multiline signatures, variants/payloads, trait impls, root exports)
+
+Scope: retained U36 inventory for the incremental U36 range `4312216c1cf855edad54e21ec7da8353e7b9418e` → `1fac76f21098c0d5ca2c0cceb94a5f1dbb7dddc2`; these rows are U36 records, not U40 statements. The public re-export conclusion below is unchanged.
 
 | id | group | location / evidence | classification | destination / reason |
 |---|---|---|---|---|
@@ -46,6 +147,9 @@ Separate complete-declaration oracle: `docs/plans/u36-mutations/declaration_orac
 | B03 | U34 | Canonical attribution validates the complete ordered theorem map (all derived fields and both span endpoints), row identities/witnesses, per operation with no persistent cache; validation shared within each operation; refuses inconsistent maps as typed `theorem mapping` without reattribution, anchors transcript attribution to original evidence (observed receipt or non-dry matching artifact digest; dry runs do not drive row/module theorem failures), separates dry/transcript paths, and preserves receipt/statement/valid-prefix precedence. | report attribution integrity (U34) |
 | B04 | U35 | Borrowed deterministic validation uses borrowed adjacency and a deterministic ready frontier; Kani builds the reserved-name set once and passes it by reference; exact topological order, cycle/undeclared error behavior, Kani output bytes and error text are preserved; operation and allocation counters are isolated for counted-work bounds. | deterministic validation and Kani allocation work bounds (U35) |
 | B05 | U36 | Historical P245/P251 correction and explicit behavior-only migration: at base `2453b82d0eac9125e8d84b4a8eeaed97ad152477`, `parse_smt_status("sat\nunsat")` is `Some(Unsat)` and `parse_smt_status("unsupported")` is `None`; at final head `1fac76f21098c0d5ca2c0cceb94a5f1dbb7dddc2` (and historical map head `4312216c`), `parse_smt_status("sat\nunsat")` is `Some(Sat)` and `parse_smt_status("unsupported")` is `Some(Unknown)`. | `parse_smt_status` behavior-only migration (U36): `parse_smt_status("sat\nunsat")` base `Some(Unsat)` -> final HEAD `Some(Sat)`; `parse_smt_status("unsupported")` base `None` -> final HEAD `Some(Unknown)` |
+| B06 | U37 | SMT renders each `Sort::Named(name)` through an injective deterministic allocated identifier disjoint from built-in `Bool`, `Int` and `Real`, declares each distinct named sort exactly once before variable/function declarations in deterministic first-use order, and preserves byte-identical built-in-only scripts, metadata safety and existing public signatures. | SMT named-sort semantics (U37) |
+| B07 | U38 | Lean diagnostic attribution validates source identity before physical-line fallback: direct paths whose module file identity matches the checked module and legitimate snapshot aliases whose filename encodes a matching digest prefix of at least eight hexadecimal characters of the source digest and matches the actual execution artifact or bound input digest attribute normally, while foreign files, unknown-file line-only fallback, digest-less snapshot prefixes and wrong-digest aliases are refused; raw module diagnostics and aggregate policy counts are preserved and certificate/receipt precedence is unchanged. Public signatures are unchanged, but the context-free legacy helpers `LeanOutput::theorem_diagnostics` and `LeanOutput::has_theorem_failure` changed behavior: they carry no module or digest identity, so physical-line-only attribution now fails closed; for an in-span diagnostic at `KarpalVerify.lean:10:2`, `theorem_diagnostics` goes from one result to none and `has_theorem_failure` from true to false. Callers needing module-aware attribution should use `LeanOutput::theorem_diagnostics_in_module` and `LeanOutput::has_theorem_failure_in_module`. | source-aware Lean diagnostic attribution (U38) |
+| B08 | U39 | Test-harness fixture safety and integrity: predictable fixture roots are claimed with ownership markers and sentinel survival, a shared execution oracle covers read/assertion outcomes, the certificate test uses the writer-issued genuine 377-byte associativity script, and non-Unix/non-Linux Unix cfg projections compile and run; the failed-read class carries recorded residuals and U39 closed at achieved scope without meeting its zero-P1/P2 gate. | fixture safety and integrity at achieved scope (U39), residuals R1-R7 in audit-0.10-karpal-verify-u39.md |
 
 ## Parse-status behavior oracle and migration
 

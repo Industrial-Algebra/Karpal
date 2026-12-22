@@ -227,6 +227,15 @@ def _render_api_map(root, evidence):
     decl_headers = decl_data["headers"]
     decl_files = decl_data["files"]
     control = decl_data["continuation_mutation_control"]
+    inc40 = evidence["incremental_u40"]
+    inc40_ext = inc40["extraction"]
+    inc40_records, inc40_counts = _load_extraction(root, inc40, "incremental_u40")
+    inc40_totals = inc40_ext["production_totals"]
+    decl40 = evidence["declaration_oracle_u40"]
+    decl40_data = _load_declaration(root, decl40)
+    decl40_headers = decl40_data["headers"]
+    decl40_files = decl40_data["files"]
+    control40 = decl40_data["continuation_mutation_control"]
     behavior = evidence["behavior_oracle"]
     behavior_data = _load_behavior(root, behavior)
     mappings = evidence["parse_status_mappings"]
@@ -236,10 +245,17 @@ def _render_api_map(root, evidence):
     u19 = evidence["historical_u19"]
 
     lines = []
-    lines.append("# U36 — final incremental API and behavior/evidence map")
+    lines.append("# U36/U40 — final incremental API and behavior/evidence map")
     lines.append("")
     lines.append(
-        f"Incremental range base `{inc['base']}` → final head `{inc['head']}`."
+        "Schema `u36-evidence/2` extends the canonical U36 manifest with the accepted R7 "
+        "U37–U39 mutation snapshots and the U40 incremental extraction; this generated "
+        "document combines the historical U36 extraction with the U40 range since the U36 "
+        "manifest head."
+    )
+    lines.append("")
+    lines.append(
+        f"Incremental U36 range base `{inc['base']}` → head `{inc['head']}`."
     )
     lines.append(
         f"Historical cumulative map: `{hist['map_path']}` (base `{hist['base']}` → head `{hist['head']}`). "
@@ -321,7 +337,69 @@ def _render_api_map(root, evidence):
         f"**{derives['destination']}**."
     )
     lines.append("")
-    lines.append("## Non-regex API inventory (multiline signatures, variants/payloads, trait impls, root exports)")
+    lines.append("## U40 incremental extraction and declaration oracle")
+    lines.append("")
+    lines.append(
+        f"U40 incremental range base `{inc40['base']}` → head `{inc40['head']}` "
+        "(since the U36 manifest head; contains U36 R2, U37, U38 and U39). "
+        "Reproduce with `docs/plans/u36-mutations/extract_api.py --base "
+        f"{inc40['base']} --head {inc40['head']} --retained {inc40_ext['path']}`; retained records: "
+        f"`{inc40_ext['path']}` (SHA-256 `{inc40_ext['sha256']}`)."
+    )
+    lines.append("")
+    raw40_side = inc40_counts["raw_by_side"]
+    prod40_side = inc40_counts["production_by_side"]
+    lines.append(
+        f"- Raw `pub`-line diff: **{inc40_counts['raw']} = {raw40_side['+']} additions + {raw40_side['-']} removals**."
+    )
+    lines.append(
+        f"- Production-source-only scope (`karpal-verify/src`): **{inc40_counts['production']} = "
+        f"{prod40_side['+']} additions + {prod40_side['-']} removals**."
+    )
+    lines.append(f"- Test/fixture scope (`karpal-verify/tests`): **{inc40_counts['fixture']}**.")
+    lines.append(
+        f"- Production classification: **addition {inc40_totals['addition']}**, "
+        f"**breaking {inc40_totals['breaking']}**, **not-a-change {inc40_totals['not-a-change']}**."
+    )
+    lines.append(
+        "- Additive production API rows: **0**. U37 and U38 changed production behavior "
+        "(`Sort::Named` SMT semantics in `smt.rs`; source-aware Lean diagnostic attribution "
+        "in `runner.rs`/`report.rs`) without new public `pub` lines; U39 did not change "
+        "production code outside `cfg(test)` gating."
+    )
+    if inc40_counts["production"] == 0:
+        lines.append(
+            "- There are no production source rows to map for `incremental_u40`; all "
+            f"**{inc40_counts['raw']}** extracted rows are fixture/test-scope public items listed "
+            "below exactly as extracted."
+        )
+    lines.append("")
+    lines.append("### U40 exact extracted rows")
+    lines.append("")
+    lines.append("| # | file | side | occ | line |")
+    lines.append("|---:|---|---|---:|---|")
+    for idx, row in enumerate(inc40_records["raw"], 1):
+        lines.append(
+            f"| {idx} | `{row['file']}` | `{row['side']}` | {row['occurrence']} | "
+            f"`{_cell(row['text'])}` |"
+        )
+    lines.append("")
+    lines.append(
+        f"U40 complete-declaration oracle: `{decl40['script']}` checked "
+        f"**{decl40_headers['head']} headers** ({', '.join(str(decl40_headers['per_file'][f]) for f in decl40_files)}) "
+        f"across the eight changed production files with **{decl40_headers['changed']} changed** "
+        f"(base {decl40_headers['base']} / head {decl40_headers['head']}); continuation mutation "
+        f"control detected={control40['detected']}, regex matches={control40['pub_line_regex_matches']}, "
+        f"anchor `{control40['anchor_file']}::{control40['anchor_function']}`. Retained result: "
+        f"`{decl40['result_path']}` (SHA-256 `{decl40['result_sha256']}`)."
+    )
+    lines.append("")
+    lines.append("## U36 non-regex API inventory (multiline signatures, variants/payloads, trait impls, root exports)")
+    lines.append("")
+    lines.append(
+        f"Scope: retained U36 inventory for the incremental U36 range `{inc['base']}` → `{inc['head']}`; "
+        "these rows are U36 records, not U40 statements. The public re-export conclusion below is unchanged."
+    )
     lines.append("")
     lines.append("| id | group | location / evidence | classification | destination / reason |")
     lines.append("|---|---|---|---|---|")
@@ -429,12 +507,18 @@ def _render_ledger(root, evidence):
     inc = evidence["incremental_u36"]
     inc_ext = inc["extraction"]
     inc_records, inc_counts = _load_extraction(root, inc, "incremental")
+    inc40 = evidence["incremental_u40"]
+    inc40_ext = inc40["extraction"]
+    _, inc40_counts = _load_extraction(root, inc40, "incremental_u40")
+    decl40 = evidence["declaration_oracle_u40"]
+    decl40_data = _load_declaration(root, decl40)
     u19 = evidence["historical_u19"]
     source_results = evidence["source_results"]
     behavior_by_id = {record["id"]: record for record in evidence["behavior_records"]}
 
+    all_units = ("u32", "u33", "u34", "u35", "u37", "u38", "u39")
     snapshots = {}
-    for key in ("u32", "u33", "u34", "u35"):
+    for key in all_units:
         meta = source_results[key]
         snapshots[key] = _load_pinned(
             root, meta["path"], meta["sha256"], f"source results snapshot {key}"
@@ -442,11 +526,13 @@ def _render_ledger(root, evidence):
 
     unit_totals = {}
     lines = []
-    lines.append("# U36 — consolidated R6 mutation ledger")
+    lines.append("# U36/U40 — consolidated mutation ledger")
     lines.append("")
     lines.append(
-        "Unit of `docs/plans/audit-0.10-karpal-verify-u36-r2.md` (R6 #7). The sole canonical manifest is "
-        "`docs/plans/u36-mutations/evidence.json`; the four portable source snapshots are cited there by "
+        "Unit of `docs/plans/audit-0.10-karpal-verify-u36-r2.md` (R6 #7), extended by "
+        "`docs/plans/audit-0.10-karpal-verify-u40.md` to schema `u36-evidence/2` with U37–U39. "
+        "The sole canonical manifest is "
+        "`docs/plans/u36-mutations/evidence.json`; the seven portable source snapshots are cited there by "
         "SHA-256 and are byte-identical to the accepted orchestrator ledgers. Case identities, verdicts, "
         "controls, required mappings, per-case evidence, category membership and totals below are recomputed "
         "from those snapshots by `render_evidence.py` and validated by `check_u36_evidence.py`."
@@ -459,9 +545,8 @@ def _render_ledger(root, evidence):
 
     # Collect per-unit data first for recomputed summary.
     per_unit = {}
-    for key in ("u32", "u33", "u34", "u35"):
+    for key in all_units:
         data = snapshots[key]
-        meta = source_results[key]
         if key == "u35":
             cases = data["cases"]
             named = sum(1 for c in cases if c["verdict"] == "kill")
@@ -475,7 +560,8 @@ def _render_ledger(root, evidence):
                 "cases": cases,
             }
         else:
-            controls, kills, compiles, survivors = _list_counts(data)
+            entries = data["results"] if key == "u39" else data
+            controls, kills, compiles, survivors = _list_counts(entries)
             counts = {
                 "named": len(kills),
                 "compile": len(compiles),
@@ -486,11 +572,11 @@ def _render_ledger(root, evidence):
             }
         per_unit[key] = counts
 
-    total_named = sum(per_unit[k]["named"] for k in ("u32", "u33", "u34", "u35"))
-    total_compile = sum(per_unit[k]["compile"] for k in ("u32", "u33", "u34", "u35"))
-    total_survivors = sum(per_unit[k]["survivors"] for k in ("u32", "u33", "u34", "u35"))
+    total_named = sum(per_unit[k]["named"] for k in all_units)
+    total_compile = sum(per_unit[k]["compile"] for k in all_units)
+    total_survivors = sum(per_unit[k]["survivors"] for k in all_units)
 
-    for key in ("u32", "u33", "u34", "u35"):
+    for key in all_units:
         meta = source_results[key]
         counts = per_unit[key]
         behavior = behavior_by_id[meta["behavior_id"]]
@@ -500,6 +586,12 @@ def _render_ledger(root, evidence):
                 f"{counts['survivors']} survivors; {len(snapshots[key]['required_mutants'])} required "
                 f"mutants mapped; {counts['controls']} matched controls; behavior {meta['behavior_id']} "
                 f"({behavior['destination']})."
+            )
+        elif key == "u39":
+            note = (
+                f"{counts['named']} named kills; {counts['compile']} compile failures; "
+                f"{counts['survivors']} survivors; {counts['controls']} matched controls; behavior "
+                f"{meta['behavior_id']} ({behavior['destination']})."
             )
         else:
             note = (
@@ -515,10 +607,14 @@ def _render_ledger(root, evidence):
         f"**{total_named} named kills / {total_compile} compile failures / {total_survivors} survivors** |"
     )
     lines.append("")
-    lines.append("Compile failures and probe errors are not named kills; none are counted here. No survivors are recorded in U32–U35.")
+    lines.append(
+        f"Compile failures and probe errors are not named kills; none are counted here. "
+        f"Recomputed across U32–U35 and U37–U39: {total_named} named kills, "
+        f"{total_compile} compile failures and {total_survivors} survivors."
+    )
     lines.append("")
 
-    for key in ("u32", "u33", "u34"):
+    for key in ("u32", "u33", "u34", "u37", "u38"):
         meta = source_results[key]
         counts = per_unit[key]
         data = snapshots[key]
@@ -609,11 +705,40 @@ def _render_ledger(root, evidence):
         f"**{counts['compile']}**, survivors **{counts['survivors']}**."
     )
     lines.append("")
+    u39_meta = source_results["u39"]
+    u39_counts = per_unit["u39"]
+    lines.append(
+        f"## U39 — {u39_counts['named']} named kills / {u39_counts['compile']} compile failures / {u39_counts['survivors']} survivors"
+    )
+    lines.append("")
+    lines.append(
+        f"Source `{u39_meta['accepted_source']}`; portable snapshot `{u39_meta['path']}` (SHA-256 `{u39_meta['sha256']}`). "
+        "Matched controls green: "
+        + ", ".join(f"`{name}`" for name in u39_counts["control_names"])
+        + " (all rc 0)."
+    )
+    lines.append("")
+    lines.append(
+        "U39 closed at achieved scope by operator decision and **did not meet its zero-P1/P2 gate**; "
+        "the failed-read class carries recorded residuals R1–R7 in "
+        "`docs/plans/audit-0.10-karpal-verify-u39.md`. This snapshot records the accepted mutation "
+        "ledger only and does not soften that outcome."
+    )
+    lines.append("")
+    lines.append("| Mutant | Class | Path | rc | Classification |")
+    lines.append("|---|---|---|---:|---|")
+    for entry in u39_counts["kills"]:
+        lines.append(
+            f"| `{entry['name']}` | {entry.get('class', '')} | `{entry.get('path', '')}` | "
+            f"{entry.get('rc')} | named kill |"
+        )
+    lines.append("")
     lines.append("## Totals and historical boundary")
     lines.append("")
     lines.append(
         f"- **U32 {per_unit['u32']['named']} + U33 {per_unit['u33']['named']} + U34 {per_unit['u34']['named']} "
-        f"+ U35 {per_unit['u35']['named']} = {total_named} named kills / {total_compile} compile failures / "
+        f"+ U35 {per_unit['u35']['named']} + U37 {per_unit['u37']['named']} + U38 {per_unit['u38']['named']} "
+        f"+ U39 {per_unit['u39']['named']} = {total_named} named kills / {total_compile} compile failures / "
         f"{total_survivors} survivors.**"
     )
     lines.append(
@@ -643,6 +768,15 @@ def _render_ledger(root, evidence):
         f"{inc_counts['raw']} / production {inc_counts['production']} / fixture "
         f"{inc_counts['fixture']}, all additive A01–A03 `json::JsonTranscriptPolicy` rows; "
         "no production source or test behavior changes are made by U36."
+    )
+    lines.append(
+        f"- Incremental U40 extraction `{inc40_ext['path']}` SHA-256 `{inc40_ext['sha256']}` "
+        f"(base `{inc40['base']}` → head `{inc40['head']}`) has raw {inc40_counts['raw']} / "
+        f"production {inc40_counts['production']} / fixture {inc40_counts['fixture']}, with "
+        f"{inc40_ext['production_totals']['addition']} production additions and no changed public "
+        f"production lines; U40 complete-declaration oracle checked "
+        f"{decl40_data['headers']['head']}/{decl40_data['headers']['base']} headers with "
+        f"{decl40_data['headers']['changed']} changed across the eight changed production files."
     )
     lines.append("")
     return "\n".join(lines)
