@@ -3,56 +3,42 @@
 
 #![cfg(feature = "std")]
 
+mod common;
+
+#[cfg(unix)]
 use std::{
     fs,
     path::{Path, PathBuf},
-    sync::{
-        Mutex,
-        atomic::{AtomicUsize, Ordering},
-    },
+    sync::Mutex,
 };
 
+#[cfg(unix)]
 use karpal_verify::{
-    ArtifactBatch, ArtifactKind, ArtifactLayout, BackendFailure, Certificate, CommandKind,
-    ExecutionAuthority, ExecutionResult, ExecutionResultFields, ExecutionStatus, InvocationPlan,
-    LeanConfig, LeanDriver, LocalProcessRunner, Obligation, ObligationBundle, ObligationReport,
-    Origin, Parameter, SlotCheck, SmtConfig, Sort, SymbolDeclaration, Term, TrustError,
-    VerificationReport, VerificationTier, VerifierRunner, check_slot, dry_run_bundle_artifacts,
-    execute_report, module_check, parse_lean_output, write_bundle_artifacts,
+    ArtifactBatch, ArtifactKind, ArtifactLayout, BackendFailure, ExecutionAuthority, LeanConfig,
+    LeanDriver, LocalProcessRunner, SlotCheck, SmtConfig, TrustError, VerifierRunner, check_slot,
+    dry_run_bundle_artifacts, execute_report, module_check, parse_lean_output,
+    write_bundle_artifacts,
+};
+use karpal_verify::{
+    Certificate, CommandKind, ExecutionResult, ExecutionResultFields, ExecutionStatus,
+    InvocationPlan, Obligation, ObligationBundle, ObligationReport, Origin, Parameter, Sort,
+    SymbolDeclaration, Term, VerificationReport, VerificationTier,
 };
 
-static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
+#[cfg(unix)]
+use common::execution::{
+    KANI_SUCCESS, ReportOracle, assert_kani, assert_lean, assert_lean_stdout,
+    assert_present_report_execution, assert_report_execution, assert_trusted_success,
+};
+use common::execution::{SMT_UNSAT, assert_smt, assert_smt_with_stderr, test_support_smt_result};
 
-struct TempDir(PathBuf);
-
-impl TempDir {
-    fn new(label: &str) -> Self {
-        const MAX_ATTEMPTS: usize = 1024;
-        let base = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-        let pid = std::process::id();
-        for attempt in 0..MAX_ATTEMPTS {
-            let id = base + attempt;
-            let root =
-                std::env::temp_dir().join(format!("karpal-verify-consumption-{label}-{pid}-{id}"));
-            match fs::create_dir(&root) {
-                Ok(()) => return Self(root),
-                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                Err(error) => panic!("temp root {}: {error}", root.display()),
-            }
-        }
-        panic!("could not claim a unique temp root for {label} after {MAX_ATTEMPTS} attempts");
-    }
-
-    fn path(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        // Only a directory this fixture atomically created reaches Drop.
-        let _ = fs::remove_dir_all(&self.0);
-    }
+#[cfg(unix)]
+fn temp_dir(label: &str) -> common::fixture::OwnedFixtureDir {
+    let pid = std::process::id();
+    common::fixture::claim_unique("report-consumption", |id| {
+        let base = format!("karpal-verify-consumption-{label}-{pid}");
+        std::env::temp_dir().join(common::fixture::candidate_name(&base, id))
+    })
 }
 
 fn origin() -> Origin {
@@ -90,6 +76,7 @@ fn defined_associativity(name: &str, origin: Origin) -> Obligation {
     .with_variable("z", Sort::Int)
 }
 
+#[cfg(unix)]
 fn bundle_with(names: &[&str]) -> ObligationBundle {
     let o = origin();
     let mut bundle = ObligationBundle::new("demo", o.clone());
@@ -148,13 +135,17 @@ fn fixture_batch(bundle: &ObligationBundle, root: &Path, module_name: &str) -> A
     let smt_tool = write_tool(
         root,
         "smt-tool.sh",
-        "cat \"$1\" >/dev/null\nprintf 'unsat\\n'\nexit 0\n",
+        "cat \"$1\" >/dev/null || exit $?\nprintf 'unsat\\n'\nexit 0\n",
     );
-    let lean_tool = write_tool(root, "lean-tool.sh", "cat \"$1\" >/dev/null\nexit 0\n");
+    let lean_tool = write_tool(
+        root,
+        "lean-tool.sh",
+        "cat \"$1\" >/dev/null || exit $?\nexit 0\n",
+    );
     let kani_tool = write_tool(
         root,
         "kani-tool.sh",
-        "cat \"$3\" >/dev/null\nprintf 'VERIFICATION:- SUCCESSFUL\\n'\nexit 0\n",
+        "cat \"$3\" >/dev/null || exit $?\nprintf 'VERIFICATION:- SUCCESSFUL\\n'\nexit 0\n",
     );
     let mut batch = write_bundle_artifacts(
         bundle,
@@ -172,13 +163,16 @@ fn fixture_batch(bundle: &ObligationBundle, root: &Path, module_name: &str) -> A
     batch
 }
 
+#[cfg(unix)]
 type CallRecord = (CommandKind, Option<usize>, Vec<String>);
 
+#[cfg(unix)]
 struct CountingRunner<R> {
     inner: R,
     calls: Mutex<Vec<CallRecord>>,
 }
 
+#[cfg(unix)]
 impl<R> CountingRunner<R> {
     fn new(inner: R) -> Self {
         Self {
@@ -199,6 +193,7 @@ impl<R> CountingRunner<R> {
     }
 }
 
+#[cfg(unix)]
 impl<R: VerifierRunner> VerifierRunner for CountingRunner<R> {
     fn run(&self, plan: &InvocationPlan) -> ExecutionResult {
         self.calls.lock().expect("calls lock").push((
@@ -210,10 +205,12 @@ impl<R: VerifierRunner> VerifierRunner for CountingRunner<R> {
     }
 }
 
+#[cfg(unix)]
 fn parsed_json(value: &str) -> serde_json::Value {
     serde_json::from_str(value).expect("valid json")
 }
 
+#[cfg(unix)]
 fn details(report: &VerificationReport) -> Vec<(String, Option<usize>, String, String)> {
     report
         .failed_backend_details()
@@ -229,6 +226,7 @@ fn details(report: &VerificationReport) -> Vec<(String, Option<usize>, String, S
         .collect()
 }
 
+#[cfg(unix)]
 fn details_without_name(report: &VerificationReport) -> Vec<(String, Option<usize>, String)> {
     report
         .failed_backend_details()
@@ -243,6 +241,7 @@ fn details_without_name(report: &VerificationReport) -> Vec<(String, Option<usiz
         .collect()
 }
 
+#[cfg(unix)]
 fn row_tuple(report: &VerificationReport) -> (usize, usize, usize, usize, bool) {
     (
         report.executed_count(),
@@ -253,6 +252,7 @@ fn row_tuple(report: &VerificationReport) -> (usize, usize, usize, usize, bool) 
     )
 }
 
+#[cfg(unix)]
 fn observed_fixture(
     plan: &InvocationPlan,
     status: ExecutionStatus,
@@ -298,7 +298,7 @@ fn lean_certificate_for(bundle: &ObligationBundle, index: usize, witness: &str) 
 #[test]
 fn bare_lean_certificate_is_not_execution_evidence() {
     let bundle = bundle_with(&["alpha"]);
-    let root = TempDir::new("bare-lean");
+    let root = temp_dir("bare-lean");
     let artifacts = dry_run_bundle_artifacts(
         &bundle,
         &ArtifactLayout::new(root.path()),
@@ -444,14 +444,42 @@ fn bare_lean_certificate_is_not_execution_evidence() {
 #[test]
 fn failed_lean_row_is_failed_in_every_representation() {
     let bundle = bundle_with(&["alpha"]);
-    let root = TempDir::new("failed-lean-row");
+    let root = temp_dir("failed-lean-row");
     let artifacts = fixture_batch(&bundle, root.path(), "M");
     overwrite_tool(
         &root.path().join("lean-tool.sh"),
-        "cat \"$1\" >/dev/null\nprintf 'M.lean:1:1: error: failed\\n'\nexit 0\n",
+        "cat \"$1\" >/dev/null || exit $?\nprintf 'M.lean:1:1: error: failed\\n'\nexit 0\n",
     );
     let report = execute_report(&bundle, &artifacts, &LocalProcessRunner::new());
     let row = &report.obligations[0];
+    let smt_result = row.result.as_ref().expect("SMT control result");
+    assert_smt(
+        smt_result,
+        ExecutionStatus::Unsat,
+        SMT_UNSAT,
+        "failed Lean row SMT control",
+    );
+    assert_trusted_success(smt_result, "failed Lean row SMT control");
+    let kani_result = row.kani_result.as_ref().expect("Kani control result");
+    assert_kani(
+        kani_result,
+        ExecutionStatus::Success,
+        KANI_SUCCESS,
+        "failed Lean row Kani control",
+    );
+    assert_trusted_success(kani_result, "failed Lean row Kani control");
+    let lean_result = report
+        .lean_module
+        .as_ref()
+        .and_then(|module| module.result.as_ref())
+        .expect("Lean control result");
+    assert_lean(
+        lean_result,
+        "M.lean:1:1: error: failed\n",
+        "",
+        "failed Lean row control",
+    );
+    assert!(!lean_result.is_trusted_success());
     assert_eq!(
         report.lean_check_for(row),
         SlotCheck::WrongSlot("not checking".into())
@@ -555,7 +583,7 @@ fn failed_lean_row_is_failed_in_every_representation() {
 #[test]
 fn changed_plan_kind_is_a_failure_not_an_absent_slot() {
     let bundle = bundle_with(&["alpha"]);
-    let root = TempDir::new("changed-kind");
+    let root = temp_dir("changed-kind");
     let base = fixture_batch(&bundle, root.path(), "M");
 
     let all_kinds = [CommandKind::Smt, CommandKind::Lean, CommandKind::Kani];
@@ -638,6 +666,14 @@ fn changed_plan_kind_is_a_failure_not_an_absent_slot() {
     // Positive control per production: unchanged kinds execute once each and certify.
     let runner = CountingRunner::new(LocalProcessRunner::new());
     let report = execute_report(&bundle, &base, &runner);
+    assert_report_execution(
+        &report,
+        &ReportOracle::fixture_success()
+            .require_kani_rows(true)
+            .require_lean_module(true)
+            .trusted(true),
+        "changed plan kind positive control",
+    );
     assert!(report.is_success());
     assert_eq!(runner.count_kind(CommandKind::Smt), 1);
     assert_eq!(runner.count_kind(CommandKind::Kani), 1);
@@ -649,7 +685,7 @@ fn changed_plan_kind_is_a_failure_not_an_absent_slot() {
 #[test]
 fn module_identity_follows_bound_source_not_path_or_label() {
     let bundle = bundle_with(&["alpha"]);
-    let root = TempDir::new("module-identity");
+    let root = temp_dir("module-identity");
     let artifacts = fixture_batch(&bundle, root.path(), "M");
     let lean_index = artifacts
         .plans
@@ -664,6 +700,14 @@ fn module_identity_follows_bound_source_not_path_or_label() {
 
     // Genuine M control certifies through both module APIs.
     let report = execute_report(&bundle, &artifacts, &LocalProcessRunner::new());
+    assert_report_execution(
+        &report,
+        &ReportOracle::fixture_success()
+            .require_kani_rows(true)
+            .require_lean_module(true)
+            .trusted(true),
+        "genuine module identity control",
+    );
     assert!(report.is_success());
     assert!(matches!(report.module_check(), SlotCheck::Certified(_)));
     assert!(matches!(
@@ -695,6 +739,13 @@ fn module_identity_follows_bound_source_not_path_or_label() {
     *last = "Other.lean".into();
     let runner = CountingRunner::new(LocalProcessRunner::new());
     let report = execute_report(&bundle, &renamed, &runner);
+    assert_report_execution(
+        &report,
+        &ReportOracle::fixture_success()
+            .require_kani_rows(true)
+            .trusted(true),
+        "renamed module identity",
+    );
     assert_eq!(
         runner.count_kind(CommandKind::Lean),
         0,
@@ -720,6 +771,13 @@ fn module_identity_follows_bound_source_not_path_or_label() {
     path_only.plans[lean_index].input_files[0] = other_path.to_string_lossy().into_owned();
     let runner = CountingRunner::new(LocalProcessRunner::new());
     let report = execute_report(&bundle, &path_only, &runner);
+    assert_report_execution(
+        &report,
+        &ReportOracle::fixture_success()
+            .require_kani_rows(true)
+            .trusted(true),
+        "path-only module identity",
+    );
     assert_eq!(runner.count_kind(CommandKind::Lean), 0);
     assert_eq!(
         report.module_check(),
@@ -734,6 +792,13 @@ fn module_identity_follows_bound_source_not_path_or_label() {
         .expect("final operand") = "Other.lean".into();
     let runner = CountingRunner::new(LocalProcessRunner::new());
     let report = execute_report(&bundle, &operand_only, &runner);
+    assert_report_execution(
+        &report,
+        &ReportOracle::fixture_success()
+            .require_kani_rows(true)
+            .trusted(true),
+        "operand-only module identity",
+    );
     assert_eq!(runner.count_kind(CommandKind::Lean), 0);
     assert_eq!(
         report.module_check(),
@@ -742,6 +807,14 @@ fn module_identity_follows_bound_source_not_path_or_label() {
 
     // Report label conflict.
     let mut label_report = execute_report(&bundle, &artifacts, &LocalProcessRunner::new());
+    assert_report_execution(
+        &label_report,
+        &ReportOracle::fixture_success()
+            .require_kani_rows(true)
+            .require_lean_module(true)
+            .trusted(true),
+        "label report control",
+    );
     label_report
         .lean_module
         .as_mut()
@@ -763,6 +836,13 @@ fn module_identity_follows_bound_source_not_path_or_label() {
     module_record.name = "Other".into();
     let runner = CountingRunner::new(LocalProcessRunner::new());
     let report = execute_report(&bundle, &record_conflict, &runner);
+    assert_report_execution(
+        &report,
+        &ReportOracle::fixture_success()
+            .require_kani_rows(true)
+            .trusted(true),
+        "record-conflict module identity",
+    );
     assert_eq!(runner.count_kind(CommandKind::Lean), 0);
     assert_eq!(
         report.module_check(),
@@ -771,6 +851,14 @@ fn module_identity_follows_bound_source_not_path_or_label() {
 
     // Empty report label is a module-name failure, not a skipped check.
     let mut empty_label = execute_report(&bundle, &artifacts, &LocalProcessRunner::new());
+    assert_report_execution(
+        &empty_label,
+        &ReportOracle::fixture_success()
+            .require_kani_rows(true)
+            .require_lean_module(true)
+            .trusted(true),
+        "empty-label control",
+    );
     empty_label
         .lean_module
         .as_mut()
@@ -787,6 +875,14 @@ fn module_identity_follows_bound_source_not_path_or_label() {
 
     // Artifact path must correspond exactly to the bound input path.
     let mut artifact_mismatch = execute_report(&bundle, &artifacts, &LocalProcessRunner::new());
+    assert_report_execution(
+        &artifact_mismatch,
+        &ReportOracle::fixture_success()
+            .require_kani_rows(true)
+            .require_lean_module(true)
+            .trusted(true),
+        "artifact-mismatch control",
+    );
     artifact_mismatch
         .lean_module
         .as_mut()
@@ -815,6 +911,13 @@ fn module_identity_follows_bound_source_not_path_or_label() {
             .expect("final operand") = operand.into();
         let runner = CountingRunner::new(LocalProcessRunner::new());
         let report = execute_report(&bundle, &bad_operand, &runner);
+        assert_report_execution(
+            &report,
+            &ReportOracle::fixture_success()
+                .require_kani_rows(true)
+                .trusted(true),
+            &format!("bad operand {operand}"),
+        );
         assert_eq!(
             runner.count_kind(CommandKind::Lean),
             0,
@@ -828,16 +931,16 @@ fn module_identity_follows_bound_source_not_path_or_label() {
     }
 
     // LakeEnv driver-relative operand: an elsewhere path refuses preflight.
-    let lake_root = TempDir::new("lake-module-identity");
+    let lake_root = temp_dir("lake-module-identity");
     let smt_tool = write_tool(
         lake_root.path(),
         "smt-tool.sh",
-        "cat \"$1\" >/dev/null\nprintf 'unsat\\n'\nexit 0\n",
+        "cat \"$1\" >/dev/null || exit $?\nprintf 'unsat\\n'\nexit 0\n",
     );
     let lean_tool = write_tool(
         lake_root.path(),
         "lean-tool.sh",
-        "cat \"$1\" >/dev/null\nexit 0\n",
+        "cat \"$1\" >/dev/null || exit $?\nexit 0\n",
     );
     let mut lake_batch = write_bundle_artifacts(
         &bundle,
@@ -865,7 +968,7 @@ fn module_identity_follows_bound_source_not_path_or_label() {
     );
 
     // Invalid Other sibling cannot poison the selected valid M descriptor.
-    let other_root = TempDir::new("other-sibling");
+    let other_root = temp_dir("other-sibling");
     let other_artifacts = fixture_batch(&bundle, other_root.path(), "Other");
     let other_lean_plan = other_artifacts
         .plans
@@ -876,6 +979,14 @@ fn module_identity_follows_bound_source_not_path_or_label() {
     let mut poisoned = artifacts.clone();
     poisoned.plans.insert(0, other_lean_plan);
     let report = execute_report(&bundle, &poisoned, &LocalProcessRunner::new());
+    assert_report_execution(
+        &report,
+        &ReportOracle::fixture_success()
+            .require_kani_rows(true)
+            .require_lean_module(true)
+            .trusted(true),
+        "poisoned sibling report control",
+    );
     let module = report.lean_module.as_ref().expect("selected module");
     assert_eq!(module.module_name, "M");
     assert!(
@@ -900,9 +1011,17 @@ fn module_identity_follows_bound_source_not_path_or_label() {
 
     // Unrelated root lakefile/lean-toolchain records do not collide with a
     // module whose bound source is named lakefile.
-    let lakefile_root = TempDir::new("module-named-lakefile");
+    let lakefile_root = temp_dir("module-named-lakefile");
     let lakefile_batch = fixture_batch(&bundle, lakefile_root.path(), "lakefile");
     let lakefile_report = execute_report(&bundle, &lakefile_batch, &LocalProcessRunner::new());
+    assert_report_execution(
+        &lakefile_report,
+        &ReportOracle::fixture_success()
+            .require_kani_rows(true)
+            .require_lean_module(true)
+            .trusted(true),
+        "lakefile report control",
+    );
     assert_eq!(
         lakefile_report
             .lean_module
@@ -930,6 +1049,12 @@ fn module_identity_follows_bound_source_not_path_or_label() {
         plan.obligation_id = obligation_id;
         let result = LocalProcessRunner::new().run(&plan);
         assert!(result.is_observed(), "fixture run observed");
+        assert_smt(
+            &result,
+            ExecutionStatus::Unsat,
+            SMT_UNSAT,
+            &format!("obligation_id {obligation_id:?}"),
+        );
         assert_eq!(
             check_slot(Some(&result), CommandKind::Smt, Some(0), obligation),
             SlotCheck::WrongSlot("position".into()),
@@ -937,6 +1062,13 @@ fn module_identity_follows_bound_source_not_path_or_label() {
         );
     }
     let mut genuine_smt = LocalProcessRunner::new().run(&smt_plan);
+    assert_smt(
+        &genuine_smt,
+        ExecutionStatus::Unsat,
+        SMT_UNSAT,
+        "genuine SMT recheck",
+    );
+    assert_trusted_success(&genuine_smt, "genuine SMT recheck");
     genuine_smt.plan.obligation_id = Some(1);
     assert_eq!(
         check_slot(Some(&genuine_smt), CommandKind::Smt, Some(0), obligation),
@@ -951,6 +1083,7 @@ fn module_identity_follows_bound_source_not_path_or_label() {
         renamed_result.is_observed(),
         "copied identical bytes still run"
     );
+    assert_lean_stdout(&renamed_result, "", "renamed Lean control");
     assert_eq!(
         check_slot(
             Some(&renamed_result),
@@ -961,6 +1094,7 @@ fn module_identity_follows_bound_source_not_path_or_label() {
         SlotCheck::WrongSlot("module name".into())
     );
     let genuine_lean = LocalProcessRunner::new().run(&artifacts.plans[lean_index]);
+    assert_lean_stdout(&genuine_lean, "", "genuine Lean control");
     assert_eq!(
         check_slot(Some(&genuine_lean), CommandKind::Lean, None, obligation),
         SlotCheck::WrongSlot("position".into())
@@ -968,6 +1102,14 @@ fn module_identity_follows_bound_source_not_path_or_label() {
 
     // Genuine M control still certifies after rejected cases.
     let control = execute_report(&bundle, &artifacts, &LocalProcessRunner::new());
+    assert_report_execution(
+        &control,
+        &ReportOracle::fixture_success()
+            .require_kani_rows(true)
+            .require_lean_module(true)
+            .trusted(true),
+        "module identity control",
+    );
     assert!(control.is_success());
     assert!(matches!(control.module_check(), SlotCheck::Certified(_)));
 
@@ -978,6 +1120,7 @@ fn module_identity_follows_bound_source_not_path_or_label() {
     row_claim_plan.obligation_id = Some(0);
     let row_claim_result = LocalProcessRunner::new().run(&row_claim_plan);
     assert!(row_claim_result.is_observed());
+    assert_lean_stdout(&row_claim_result, "", "row-claim Lean control");
     let mut module_replaced = control.clone();
     module_replaced.lean_module.as_mut().expect("module").result = Some(row_claim_result);
     assert_eq!(
@@ -1045,7 +1188,7 @@ fn module_identity_follows_bound_source_not_path_or_label() {
 #[cfg(unix)]
 #[test]
 fn wrong_statement_plan_executes_zero_times() {
-    let root = TempDir::new("wrong-statement");
+    let root = temp_dir("wrong-statement");
     let true_bundle = truth_bundle("law", true);
     let false_bundle = truth_bundle("law", false);
     let artifacts = fixture_batch(&true_bundle, root.path(), "M");
@@ -1086,6 +1229,15 @@ fn wrong_statement_plan_executes_zero_times() {
         positive.plans.retain(|plan| plan.kind == kind);
         let control = CountingRunner::new(LocalProcessRunner::new());
         let report = execute_report(&true_bundle, &positive, &control);
+        assert_report_execution(
+            &report,
+            &ReportOracle::fixture_success()
+                .require_smt_rows(kind == CommandKind::Smt)
+                .require_kani_rows(kind == CommandKind::Kani)
+                .require_lean_module(false)
+                .trusted(true),
+            "wrong-statement positive control",
+        );
         assert_eq!(control.count_kind(kind), 1);
         assert_eq!(report.success_count(), 1);
         assert!(report.is_success());
@@ -1100,10 +1252,43 @@ fn wrong_statement_plan_executes_zero_times() {
     false_row1.conclusion = Term::bool(false);
     let mut bundle_b = ObligationBundle::new("two", origin.clone()).with(same0);
     bundle_b = bundle_b.with(false_row1);
-    let two_root = TempDir::new("wrong-statement-lean-vector");
+    let two_root = temp_dir("wrong-statement-lean-vector");
     let two_artifacts = fixture_batch(&bundle_a, two_root.path(), "M");
     let runner = CountingRunner::new(LocalProcessRunner::new());
     let report = execute_report(&bundle_b, &two_artifacts, &runner);
+    let mismatch_row = &report.obligations[0];
+    assert_smt(
+        mismatch_row
+            .result
+            .as_ref()
+            .expect("matching Lean-prefix SMT control"),
+        ExecutionStatus::Unsat,
+        SMT_UNSAT,
+        "wrong-statement Lean vector SMT prefix",
+    );
+    assert_trusted_success(
+        mismatch_row
+            .result
+            .as_ref()
+            .expect("matching Lean-prefix SMT control"),
+        "wrong-statement Lean vector SMT prefix",
+    );
+    assert_kani(
+        mismatch_row
+            .kani_result
+            .as_ref()
+            .expect("matching Lean-prefix Kani control"),
+        ExecutionStatus::Success,
+        KANI_SUCCESS,
+        "wrong-statement Lean vector Kani prefix",
+    );
+    assert_trusted_success(
+        mismatch_row
+            .kani_result
+            .as_ref()
+            .expect("matching Lean-prefix Kani control"),
+        "wrong-statement Lean vector Kani prefix",
+    );
     assert_eq!(runner.count_kind(CommandKind::Lean), 0);
     assert!(
         runner
@@ -1137,6 +1322,14 @@ fn wrong_statement_plan_executes_zero_times() {
 
     let control = CountingRunner::new(LocalProcessRunner::new());
     let report = execute_report(&bundle_a, &two_artifacts, &control);
+    assert_report_execution(
+        &report,
+        &ReportOracle::fixture_success()
+            .require_kani_rows(true)
+            .require_lean_module(true)
+            .trusted(true),
+        "wrong-statement full positive control",
+    );
     assert_eq!(control.count_kind(CommandKind::Lean), 1);
     assert_eq!(control.count_kind(CommandKind::Smt), 2);
     assert_eq!(control.count_kind(CommandKind::Kani), 2);
@@ -1148,7 +1341,7 @@ fn wrong_statement_plan_executes_zero_times() {
 #[test]
 fn routing_is_total_and_preflight_executes_zero_refused_plans() {
     let bundle = bundle_with(&["alpha", "beta"]);
-    let root = TempDir::new("routing");
+    let root = temp_dir("routing");
     let artifacts = fixture_batch(&bundle, root.path(), "M");
 
     // Out-of-range SMT/Kani refusal retains its sealed backend and independently
@@ -1165,6 +1358,7 @@ fn routing_is_total_and_preflight_executes_zero_refused_plans() {
         batch.plans.push(extra);
         let runner = CountingRunner::new(LocalProcessRunner::new());
         let report = execute_report(&bundle, &batch, &runner);
+        assert_present_report_execution(&report, "out-of-range sibling report");
         assert_eq!(runner.count_kind(kind), 2, "only valid row plans execute");
         assert!(runner.calls().iter().all(|(_, id, _)| *id != Some(99)));
         assert!(
@@ -1255,7 +1449,24 @@ fn routing_is_total_and_preflight_executes_zero_refused_plans() {
     duplicates.plans.push(duplicate);
     let runner = CountingRunner::new(LocalProcessRunner::new());
     let report = execute_report(&bundle, &duplicates, &runner);
+    assert_present_report_execution(&report, "duplicate plan report");
     assert_eq!(runner.calls().len(), 1, "first duplicate executes once");
+    assert_smt(
+        report.obligations[0]
+            .result
+            .as_ref()
+            .expect("duplicate valid SMT control"),
+        ExecutionStatus::Unsat,
+        SMT_UNSAT,
+        "duplicate valid SMT control",
+    );
+    assert_trusted_success(
+        report.obligations[0]
+            .result
+            .as_ref()
+            .expect("duplicate valid SMT control"),
+        "duplicate valid SMT control",
+    );
     assert!(matches!(
         report.obligations[0].smt_check(),
         SlotCheck::Certified(_)
@@ -1278,6 +1489,23 @@ fn routing_is_total_and_preflight_executes_zero_refused_plans() {
     invalid_first.plans = vec![bad, good];
     let runner = CountingRunner::new(LocalProcessRunner::new());
     let report = execute_report(&bundle, &invalid_first, &runner);
+    assert_present_report_execution(&report, "duplicate-before-valid report");
+    assert_smt(
+        report.obligations[0]
+            .result
+            .as_ref()
+            .expect("valid sibling SMT control"),
+        ExecutionStatus::Unsat,
+        SMT_UNSAT,
+        "duplicate-before-valid SMT control",
+    );
+    assert_trusted_success(
+        report.obligations[0]
+            .result
+            .as_ref()
+            .expect("valid sibling SMT control"),
+        "duplicate-before-valid SMT control",
+    );
     assert_eq!(runner.calls().len(), 1, "valid sibling executes");
     assert_eq!(runner.calls()[0].0, CommandKind::Smt);
     assert_eq!(report.failure_count(), 1);
@@ -1301,6 +1529,14 @@ fn routing_is_total_and_preflight_executes_zero_refused_plans() {
     reordered.records.reverse();
     let runner = CountingRunner::new(LocalProcessRunner::new());
     let report = execute_report(&bundle, &reordered, &runner);
+    assert_report_execution(
+        &report,
+        &ReportOracle::fixture_success()
+            .require_kani_rows(true)
+            .require_lean_module(true)
+            .trusted(true),
+        "reordered records control",
+    );
     assert!(
         report.is_success(),
         "reordered records still select bound module"
@@ -1313,6 +1549,13 @@ fn routing_is_total_and_preflight_executes_zero_refused_plans() {
         .retain(|record| !(record.kind == ArtifactKind::Lean && record.name == "M"));
     let runner = CountingRunner::new(LocalProcessRunner::new());
     let report = execute_report(&bundle, &missing_record, &runner);
+    assert_report_execution(
+        &report,
+        &ReportOracle::fixture_success()
+            .require_kani_rows(true)
+            .trusted(true),
+        "missing module record siblings",
+    );
     assert_eq!(runner.count_kind(CommandKind::Lean), 0);
     assert_eq!(
         report.module_check(),
@@ -1329,6 +1572,13 @@ fn routing_is_total_and_preflight_executes_zero_refused_plans() {
     duplicate_record.records.push(module_record);
     let runner = CountingRunner::new(LocalProcessRunner::new());
     let report = execute_report(&bundle, &duplicate_record, &runner);
+    assert_report_execution(
+        &report,
+        &ReportOracle::fixture_success()
+            .require_kani_rows(true)
+            .trusted(true),
+        "duplicate module record siblings",
+    );
     assert_eq!(runner.count_kind(CommandKind::Lean), 0);
     assert_eq!(
         report.module_check(),
@@ -1355,6 +1605,14 @@ fn routing_is_total_and_preflight_executes_zero_refused_plans() {
     // Nonzero-position valid control: both rows execute and certify.
     let control = CountingRunner::new(LocalProcessRunner::new());
     let report = execute_report(&bundle, &artifacts, &control);
+    assert_report_execution(
+        &report,
+        &ReportOracle::fixture_success()
+            .require_kani_rows(true)
+            .require_lean_module(true)
+            .trusted(true),
+        "routing full control",
+    );
     assert_eq!(control.count_kind(CommandKind::Smt), 2);
     assert_eq!(control.count_kind(CommandKind::Kani), 2);
     assert_eq!(control.count_kind(CommandKind::Lean), 1);
@@ -1368,7 +1626,7 @@ fn unrelated_failure_does_not_suppress_module_failure() {
     // Adapted genuine #27 probe: a genuine SMT execution is mutated after the
     // fact (execution changed), while an independent module vector failure
     // must still be listed with its own backend.
-    let root = TempDir::new("dedup-27");
+    let root = temp_dir("dedup-27");
     let two = bundle_with(&["a", "b"]);
     let artifacts = fixture_batch(&two, root.path(), "M");
     let mut single_artifacts = artifacts.clone();
@@ -1379,6 +1637,13 @@ fn unrelated_failure_does_not_suppress_module_failure() {
     });
     let one = bundle_with(&["a"]);
     let mut report = execute_report(&one, &single_artifacts, &LocalProcessRunner::new());
+    assert_report_execution(
+        &report,
+        &ReportOracle::fixture_success()
+            .require_kani_rows(true)
+            .trusted(true),
+        "unrelated single-row control",
+    );
     report.obligations[0]
         .result
         .as_mut()
@@ -1405,9 +1670,17 @@ fn unrelated_failure_does_not_suppress_module_failure() {
 
     // Shared Lean execution failure: row Lean failure represents the same
     // originating module failure, so the module detail is not repeated.
-    let one_root = TempDir::new("dedup-shared-one");
+    let one_root = temp_dir("dedup-shared-one");
     let one_artifacts = fixture_batch(&one, one_root.path(), "M");
     let mut shared = execute_report(&one, &one_artifacts, &LocalProcessRunner::new());
+    assert_report_execution(
+        &shared,
+        &ReportOracle::fixture_success()
+            .require_kani_rows(true)
+            .require_lean_module(true)
+            .trusted(true),
+        "shared Lean failure control",
+    );
     shared
         .lean_module
         .as_mut()
@@ -1440,6 +1713,14 @@ fn unrelated_failure_does_not_suppress_module_failure() {
             || (plan.kind == CommandKind::Smt && plan.obligation_id == Some(0))
     });
     let mut equal_text = execute_report(&one, &equal_artifacts, &LocalProcessRunner::new());
+    assert_report_execution(
+        &equal_text,
+        &ReportOracle::fixture_success()
+            .require_kani_rows(false)
+            .require_lean_module(false)
+            .trusted(true),
+        "equal-text SMT control",
+    );
     equal_text.obligations[0].obligation.conclusion = Term::bool(false);
     let text = details_without_name(&equal_text);
     assert!(
@@ -1457,12 +1738,20 @@ fn unrelated_failure_does_not_suppress_module_failure() {
 
     // Global-vector-only failure with a valid row prefix is always included.
     let prefix_bundle = bundle_with(&["alpha", "beta"]);
-    let prefix_root = TempDir::new("prefix");
+    let prefix_root = temp_dir("prefix");
     let prefix_artifacts = fixture_batch(&prefix_bundle, prefix_root.path(), "M");
     let mut prefix_report = execute_report(
         &prefix_bundle,
         &prefix_artifacts,
         &LocalProcessRunner::new(),
+    );
+    assert_report_execution(
+        &prefix_report,
+        &ReportOracle::fixture_success()
+            .require_kani_rows(true)
+            .require_lean_module(true)
+            .trusted(true),
+        "prefix control",
     );
     assert_eq!(
         prefix_report.module_check(),
@@ -1505,7 +1794,7 @@ fn unrelated_failure_does_not_suppress_module_failure() {
 #[cfg(unix)]
 #[test]
 fn row_outcomes_are_disjoint_and_consistent() {
-    let root = TempDir::new("outcomes");
+    let root = temp_dir("outcomes");
     let one = bundle_with(&["alpha"]);
     let artifacts = fixture_batch(&one, root.path(), "M");
 
@@ -1516,6 +1805,15 @@ fn row_outcomes_are_disjoint_and_consistent() {
         .retain(|plan| plan.kind == CommandKind::Smt);
     failed_only.plans[0].kind = CommandKind::Kani;
     let report = execute_report(&one, &failed_only, &LocalProcessRunner::new());
+    let refused = report.obligations[0]
+        .result
+        .as_ref()
+        .expect("refused row result");
+    assert_eq!(refused.status, ExecutionStatus::Failure);
+    assert_eq!(refused.exit_code, None);
+    assert_eq!(refused.stdout, "");
+    assert_eq!(refused.plan.kind, CommandKind::Kani);
+    assert_eq!(refused.stderr, "wrong subject: kind");
     assert_eq!(row_tuple(&report), (1, 0, 1, 0, false));
     assert_eq!(
         report.executed_count(),
@@ -1528,7 +1826,7 @@ fn row_outcomes_are_disjoint_and_consistent() {
 
     // Certified row with independent module failure -> (1, 1, 0, 0, false).
     let two = bundle_with(&["alpha", "beta"]);
-    let two_root = TempDir::new("outcomes-two");
+    let two_root = temp_dir("outcomes-two");
     let two_artifacts = fixture_batch(&two, two_root.path(), "M");
     let mut module_failure = two_artifacts.clone();
     module_failure.plans.retain(|plan| {
@@ -1536,6 +1834,7 @@ fn row_outcomes_are_disjoint_and_consistent() {
             || (plan.obligation_id == Some(0) && plan.kind != CommandKind::Lean)
     });
     let report = execute_report(&one, &module_failure, &LocalProcessRunner::new());
+    assert_present_report_execution(&report, "module-failure row outcome control");
     assert_eq!(row_tuple(&report), (1, 1, 0, 0, false));
     assert_eq!(
         report.module_check(),
@@ -1568,6 +1867,7 @@ fn row_outcomes_are_disjoint_and_consistent() {
         .records
         .retain(|record| record.kind != ArtifactKind::Lean);
     let report = execute_report(&one, &kani_only, &LocalProcessRunner::new());
+    assert_present_report_execution(&report, "Kani-only row outcome control");
     assert!(!report.obligations[0].succeeded());
     assert_eq!(row_tuple(&report), (1, 1, 0, 0, true));
     assert!(matches!(
@@ -1608,6 +1908,15 @@ fn row_outcomes_are_disjoint_and_consistent() {
         .records
         .retain(|record| record.kind != ArtifactKind::Lean);
     let report = execute_report(&one, &mixed, &DrySmtRealKani);
+    assert_kani(
+        report.obligations[0]
+            .kani_result
+            .as_ref()
+            .expect("mixed report Kani fixture result"),
+        ExecutionStatus::Success,
+        KANI_SUCCESS,
+        "mixed dry-SMT real-Kani control",
+    );
     assert_eq!(row_tuple(&report), (1, 1, 0, 0, true));
     assert_eq!(report.obligations[0].smt_check(), SlotCheck::DryRun);
     assert!(matches!(
@@ -1656,7 +1965,7 @@ fn row_outcomes_are_disjoint_and_consistent() {
     // Per-row digest collection: row-0 valid siblings still execute while the
     // invalid-digest row-1 fails, with exact tuple.
     let valid_two = bundle_with(&["alpha", "beta"]);
-    let digest_root = TempDir::new("invalid-digest-sibling");
+    let digest_root = temp_dir("invalid-digest-sibling");
     let digest_artifacts = fixture_batch(&valid_two, digest_root.path(), "M");
     let mut invalid_beta = defined_associativity("beta", origin());
     invalid_beta.conclusion = Term::var("undeclared");
@@ -1665,6 +1974,42 @@ fn row_outcomes_are_disjoint_and_consistent() {
         .with(invalid_beta);
     let runner = CountingRunner::new(LocalProcessRunner::new());
     let report = execute_report(&invalid_bundle, &digest_artifacts, &runner);
+    assert_smt(
+        report.obligations[0]
+            .result
+            .as_ref()
+            .expect("invalid-digest row 0 SMT result"),
+        ExecutionStatus::Unsat,
+        SMT_UNSAT,
+        "invalid-digest row 0 SMT control",
+    );
+    assert_kani(
+        report.obligations[0]
+            .kani_result
+            .as_ref()
+            .expect("invalid-digest row 0 Kani result"),
+        ExecutionStatus::Success,
+        KANI_SUCCESS,
+        "invalid-digest row 0 Kani control",
+    );
+    if let Some(lean_result) = report
+        .lean_module
+        .as_ref()
+        .and_then(|module| module.result.as_ref())
+    {
+        assert_lean_stdout(lean_result, "", "invalid-digest Lean control");
+    }
+    for refused in [
+        report.obligations[1].result.as_ref(),
+        report.obligations[1].kani_result.as_ref(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        assert_eq!(refused.status, ExecutionStatus::Failure);
+        assert_eq!(refused.exit_code, None);
+        assert_eq!(refused.stdout, "");
+    }
     assert_eq!(row_tuple(&report), (2, 1, 1, 0, false));
     let row0_smt_calls = runner
         .calls()
@@ -1690,6 +2035,14 @@ fn row_outcomes_are_disjoint_and_consistent() {
     // Contextual row membership: moved/replaced historical rows and cleared
     // reports cannot certify.
     let two_report = execute_report(&two, &two_artifacts, &LocalProcessRunner::new());
+    assert_report_execution(
+        &two_report,
+        &ReportOracle::fixture_success()
+            .require_kani_rows(true)
+            .require_lean_module(true)
+            .trusted(true),
+        "two-row contextual membership control",
+    );
     assert!(two_report.is_success());
     let historical_row0 = two_report.obligations[0].clone();
     let mut moved = two_report.clone();
@@ -1718,7 +2071,7 @@ fn row_outcomes_are_disjoint_and_consistent() {
 #[cfg(unix)]
 #[test]
 fn rendered_diagnostics_follow_current_transcript_and_mapping() {
-    let root = TempDir::new("diagnostics");
+    let root = temp_dir("diagnostics");
     let bundle = bundle_with(&["alpha", "beta"]);
     let artifacts = fixture_batch(&bundle, root.path(), "M");
     let alpha_line = artifacts
@@ -1728,14 +2081,22 @@ fn rendered_diagnostics_follow_current_transcript_and_mapping() {
         .map(|theorem| theorem.declaration_start_line)
         .expect("alpha span");
     let current = format!("M.lean:{alpha_line}:2: warning: alpha warning\n");
+    fs::write(root.path().join("lean-output"), &current)
+        .expect("lean fixture output should be written");
     overwrite_tool(
         &root.path().join("lean-tool.sh"),
-        &format!(
-            "cat \"$1\" >/dev/null\nprintf '%s\\n' '{}'\nexit 0\n",
-            current.trim_end()
-        ),
+        "cat \"$1\" >/dev/null || exit $?\ncat \"${0%/*}/lean-output\" || exit $?\nexit 0\n",
     );
     let report = execute_report(&bundle, &artifacts, &LocalProcessRunner::new());
+    assert_report_execution(
+        &report,
+        &ReportOracle::fixture_success()
+            .require_kani_rows(true)
+            .require_lean_module(true)
+            .with_lean(common::execution::LeanExpectation::exact(&current))
+            .trusted(true),
+        "rendered diagnostics control",
+    );
     report
         .lean_module
         .as_ref()
@@ -1844,6 +2205,15 @@ fn rendered_diagnostics_follow_current_transcript_and_mapping() {
     // Receipt-bound transcript mutation yields `execution changed`, never a
     // bare certificate/module name/position error.
     let mut receipt_bound = execute_report(&bundle, &artifacts, &LocalProcessRunner::new());
+    assert_report_execution(
+        &receipt_bound,
+        &ReportOracle::fixture_success()
+            .require_kani_rows(true)
+            .require_lean_module(true)
+            .with_lean(common::execution::LeanExpectation::exact(&current))
+            .trusted(true),
+        "receipt-bound control",
+    );
     receipt_bound
         .lean_module
         .as_mut()
@@ -1874,6 +2244,13 @@ fn rendered_diagnostics_follow_current_transcript_and_mapping() {
     substituted.lean_export.as_mut().expect("export").theorems[0].theorem_name = "forged".into();
     let runner = CountingRunner::new(LocalProcessRunner::new());
     let report = execute_report(&bundle, &substituted, &runner);
+    assert_report_execution(
+        &report,
+        &ReportOracle::fixture_success()
+            .require_kani_rows(true)
+            .trusted(true),
+        "substituted mapping siblings",
+    );
     assert_eq!(runner.count_kind(CommandKind::Lean), 0);
     assert_eq!(
         report.module_check(),
@@ -2137,7 +2514,7 @@ fn markdown_cells_round_trip_deterministically() {
 #[cfg(unix)]
 #[test]
 fn receipt_and_authority_reasons_are_preserved() {
-    let root = TempDir::new("reasons");
+    let root = temp_dir("reasons");
     let bundle = truth_bundle("law", true);
     let artifacts = fixture_batch(&bundle, root.path(), "M");
     let obligation = bundle.obligations()[0].clone();
@@ -2205,8 +2582,14 @@ fn receipt_and_authority_reasons_are_preserved() {
 
     // ExecutionChanged from a genuine local checking invocation.
     let mut changed = LocalProcessRunner::new().run(&smt_plan);
+    assert_smt(
+        &changed,
+        ExecutionStatus::Unsat,
+        SMT_UNSAT,
+        "genuine local SMT control",
+    );
+    assert_trusted_success(&changed, "genuine local SMT control");
     assert_eq!(changed.authority(), ExecutionAuthority::CheckingInvocation);
-    assert!(changed.is_trusted_success());
     changed.stdout = "tampered".into();
     assert_eq!(
         check_slot(Some(&changed), CommandKind::Smt, Some(0), &obligation),
@@ -2323,7 +2706,7 @@ fn receipt_and_authority_reasons_are_preserved() {
 #[cfg(unix)]
 #[test]
 fn additional_refusals_reach_markdown_cells_and_backend_json_is_escaped() {
-    let root = TempDir::new("markdown-additional");
+    let root = temp_dir("markdown-additional");
     let bundle = bundle_with(&["alpha"]);
     let artifacts = fixture_batch(&bundle, root.path(), "M");
     let mut duplicated = artifacts.clone();
@@ -2333,6 +2716,7 @@ fn additional_refusals_reach_markdown_cells_and_backend_json_is_escaped() {
     let extra = duplicated.plans[0].clone();
     duplicated.plans.push(extra);
     let report = execute_report(&bundle, &duplicated, &LocalProcessRunner::new());
+    assert_present_report_execution(&report, "additional-refusals control");
     assert_eq!(report.failure_count(), 1);
     assert!(
         report
@@ -2421,7 +2805,7 @@ fn additional_refusals_reach_markdown_cells_and_backend_json_is_escaped() {
 #[cfg(unix)]
 #[test]
 fn global_refusals_are_rendered_outside_table_with_markdown_escaping() {
-    let root = TempDir::new("markdown-global-refusals");
+    let root = temp_dir("markdown-global-refusals");
     let bundle = bundle_with(&["row0"]);
     let artifacts = fixture_batch(&bundle, root.path(), "M");
     let lean_plan = artifacts
@@ -2443,6 +2827,15 @@ fn global_refusals_are_rendered_outside_table_with_markdown_escaping() {
     batch.plans.push(lean_plan);
     batch.plans.push(refused_smt);
     let report = execute_report(&bundle, &batch, &LocalProcessRunner::new());
+    assert_lean_stdout(
+        report
+            .lean_module
+            .as_ref()
+            .and_then(|module| module.result.as_ref())
+            .expect("global-refusals Lean fixture result"),
+        "",
+        "global-refusals Lean control",
+    );
     assert_eq!(report.executed_count(), 1);
     assert_eq!(report.success_count(), 1);
     assert_eq!(report.failure_count(), 0);
@@ -2516,12 +2909,14 @@ fn global_refusals_are_rendered_outside_table_with_markdown_escaping() {
 #[cfg(unix)]
 #[test]
 fn stored_module_refusal_reaches_markdown_global_refusals_without_duplication() {
-    let root = TempDir::new("markdown-stored-refusal");
+    let root = temp_dir("markdown-stored-refusal");
     let bundle = bundle_with(&["row0"]);
     let artifacts = fixture_batch(&bundle, root.path(), "M");
     let mut batch = artifacts;
     batch.plans.retain(|plan| plan.kind == CommandKind::Lean);
     let mut result = LocalProcessRunner::new().run(&batch.plans[0]);
+    assert_lean_stdout(&result, "", "stored-refusal Lean control");
+    assert_trusted_success(&result, "stored-refusal Lean control");
     assert!(result.observation_matches());
     batch.plans[0].kind = CommandKind::Smt;
     let mut report = execute_report(&bundle, &batch, &karpal_verify::DryRunner);
@@ -2589,7 +2984,7 @@ fn stored_module_refusal_reaches_markdown_global_refusals_without_duplication() 
 #[cfg(unix)]
 #[test]
 fn module_stored_refusal_origin_is_not_deduplicated_by_reason_text() {
-    let root = TempDir::new("stored-refusal-origin");
+    let root = temp_dir("stored-refusal-origin");
     let bundle = bundle_with(&["alpha"]);
     let artifacts = fixture_batch(&bundle, root.path(), "M");
     let lean_index = artifacts
@@ -2606,6 +3001,7 @@ fn module_stored_refusal_origin_is_not_deduplicated_by_reason_text() {
     let mut kind_batch = artifacts.clone();
     kind_batch.plans[lean_index].kind = CommandKind::Smt;
     let kind_report = execute_report(&bundle, &kind_batch, &LocalProcessRunner::new());
+    assert_present_report_execution(&kind_report, "stored-refusal kind siblings control");
     assert_eq!(
         kind_report.module_check(),
         SlotCheck::WrongSlot("kind".into())
@@ -2614,7 +3010,25 @@ fn module_stored_refusal_origin_is_not_deduplicated_by_reason_text() {
         .result
         .clone()
         .expect("genuine SMT row result");
+    assert_smt(
+        &smt_result,
+        ExecutionStatus::Unsat,
+        SMT_UNSAT,
+        "genuine SMT control",
+    );
+    assert_trusted_success(&smt_result, "genuine SMT control");
     assert!(smt_result.is_observed());
+    let kind_kani = kind_report.obligations[0]
+        .kani_result
+        .as_ref()
+        .expect("genuine Kani control result");
+    assert_kani(
+        kind_kani,
+        ExecutionStatus::Success,
+        KANI_SUCCESS,
+        "genuine Kani control",
+    );
+    assert_trusted_success(kind_kani, "genuine Kani control");
     let mut kind_replaced = kind_report;
     kind_replaced.lean_module.as_mut().expect("module").result = Some(smt_result);
     let entries = details(&kind_replaced);
@@ -2646,14 +3060,39 @@ fn module_stored_refusal_origin_is_not_deduplicated_by_reason_text() {
         .last_mut()
         .expect("final operand") = "Other.lean".into();
     let name_report = execute_report(&bundle, &name_batch, &LocalProcessRunner::new());
+    assert_present_report_execution(&name_report, "stored-refusal name siblings control");
     assert_eq!(
         name_report.module_check(),
         SlotCheck::WrongSlot("module name".into())
     );
+    let name_smt = name_report.obligations[0]
+        .result
+        .as_ref()
+        .expect("genuine renamed SMT control");
+    assert_smt(
+        name_smt,
+        ExecutionStatus::Unsat,
+        SMT_UNSAT,
+        "genuine renamed SMT control",
+    );
+    assert_trusted_success(name_smt, "genuine renamed SMT control");
+    let name_kani = name_report.obligations[0]
+        .kani_result
+        .as_ref()
+        .expect("genuine renamed Kani control");
+    assert_kani(
+        name_kani,
+        ExecutionStatus::Success,
+        KANI_SUCCESS,
+        "genuine renamed Kani control",
+    );
+    assert_trusted_success(name_kani, "genuine renamed Kani control");
     let mut renamed_plan = artifacts.plans[lean_index].clone();
     renamed_plan.input_files[0] = other_path.to_string_lossy().into_owned();
     *renamed_plan.args.last_mut().expect("final operand") = "Other.lean".into();
     let renamed_result = LocalProcessRunner::new().run(&renamed_plan);
+    assert_lean_stdout(&renamed_result, "", "genuine renamed Lean control");
+    assert_trusted_success(&renamed_result, "genuine renamed Lean control");
     assert!(
         renamed_result.is_observed(),
         "genuine renamed identical-byte Lean result"
@@ -2683,6 +3122,43 @@ fn module_stored_refusal_origin_is_not_deduplicated_by_reason_text() {
     // Genuinely shared execution failure still deduplicates against the row,
     // while the stored refusal remains separately attributed.
     let mut shared = execute_report(&bundle, &artifacts, &LocalProcessRunner::new());
+    assert_report_execution(
+        &shared,
+        &ReportOracle::fixture_success()
+            .require_kani_rows(true)
+            .require_lean_module(true)
+            .trusted(true),
+        "stored-refusal shared control",
+    );
+    let shared_smt = shared.obligations[0]
+        .result
+        .as_ref()
+        .expect("shared SMT control");
+    assert_smt(
+        shared_smt,
+        ExecutionStatus::Unsat,
+        SMT_UNSAT,
+        "shared SMT control",
+    );
+    assert_trusted_success(shared_smt, "shared SMT control");
+    let shared_kani = shared.obligations[0]
+        .kani_result
+        .as_ref()
+        .expect("shared Kani control");
+    assert_kani(
+        shared_kani,
+        ExecutionStatus::Success,
+        KANI_SUCCESS,
+        "shared Kani control",
+    );
+    assert_trusted_success(shared_kani, "shared Kani control");
+    let shared_lean = shared
+        .lean_module
+        .as_ref()
+        .and_then(|module| module.result.as_ref())
+        .expect("shared Lean control");
+    assert_lean_stdout(shared_lean, "", "shared Lean control");
+    assert_trusted_success(shared_lean, "shared Lean control");
     shared.lean_module.as_mut().expect("module").module_failure = Some("kind".into());
     shared
         .lean_module
@@ -2711,6 +3187,7 @@ fn module_stored_refusal_origin_is_not_deduplicated_by_reason_text() {
     );
 }
 
+#[cfg(unix)]
 fn assert_module_name_mismatch(
     error: TrustError,
     expected_module: &str,
@@ -2755,7 +3232,7 @@ fn assert_module_name_mismatch(
 fn direct_certificate_requires_lean_module_identity() {
     let bundle = bundle_with(&["alpha"]);
     let obligation = &bundle.obligations()[0];
-    let root = TempDir::new("direct-lean-module");
+    let root = temp_dir("direct-lean-module");
     let artifacts = fixture_batch(&bundle, root.path(), "M");
     let lean_index = artifacts
         .plans
@@ -2766,7 +3243,8 @@ fn direct_certificate_requires_lean_module_identity() {
 
     // Original M.lean control certifies direct, slot and module APIs.
     let m_result = LocalProcessRunner::new().run(&m_plan);
-    assert!(m_result.is_trusted_success());
+    assert_lean_stdout(&m_result, "", "direct Lean module control");
+    assert_trusted_success(&m_result, "direct Lean module control");
     let cert = m_result
         .certificate_for(0, obligation)
         .expect("matching Lean module identity")
@@ -2792,10 +3270,9 @@ fn direct_certificate_requires_lean_module_identity() {
     renamed.input_files[0] = other_path.to_string_lossy().into_owned();
     *renamed.args.last_mut().expect("final operand") = "Other.lean".into();
     let renamed_result = LocalProcessRunner::new().run(&renamed);
-    assert!(
-        renamed_result.is_observed() && renamed_result.is_trusted_success(),
-        "copied identical bytes still describe a successful checking invocation"
-    );
+    assert_lean_stdout(&renamed_result, "", "renamed direct Lean control");
+    assert_trusted_success(&renamed_result, "renamed direct Lean control");
+    assert!(renamed_result.is_observed());
     assert_module_name_mismatch(
         renamed_result
             .certificate_for(0, obligation)
@@ -2822,7 +3299,7 @@ fn direct_certificate_requires_lean_module_identity() {
     // Matching-ID Lean controls: both positions are None and the requested
     // index selects the ordered theorem digest.
     let two = bundle_with(&["alpha", "beta"]);
-    let two_root = TempDir::new("direct-lean-two");
+    let two_root = temp_dir("direct-lean-two");
     let two_artifacts = fixture_batch(&two, two_root.path(), "M");
     let two_plan = two_artifacts
         .plans
@@ -2831,7 +3308,8 @@ fn direct_certificate_requires_lean_module_identity() {
         .expect("two-row Lean plan")
         .clone();
     let two_result = LocalProcessRunner::new().run(&two_plan);
-    assert!(two_result.is_trusted_success());
+    assert_lean_stdout(&two_result, "", "two-row direct Lean control");
+    assert_trusted_success(&two_result, "two-row direct Lean control");
     assert!(
         two_result
             .certificate_for(0, &two.obligations()[0])
@@ -2854,6 +3332,8 @@ fn direct_certificate_requires_lean_module_identity() {
     let mut positional = two_plan.clone();
     positional.obligation_id = Some(0);
     let positional_result = LocalProcessRunner::new().run(&positional);
+    assert_lean_stdout(&positional_result, "", "positional direct Lean control");
+    assert_trusted_success(&positional_result, "positional direct Lean control");
     assert!(positional_result.is_observed());
     match positional_result
         .certificate_for(0, &two.obligations()[0])
@@ -2881,11 +3361,11 @@ fn direct_certificate_requires_lean_module_identity() {
 
     // LakeEnv relative module and three ordered inputs are validated by direct
     // issuance via the same module path/operand seam.
-    let lake_root = TempDir::new("direct-lean-lake");
+    let lake_root = temp_dir("direct-lean-lake");
     let lake_tool = write_tool(
         lake_root.path(),
         "lake-lean-tool.sh",
-        "cat \"$3\" lakefile.lean lean-toolchain >/dev/null\nexit 0\n",
+        "cat \"$3\" lakefile.lean lean-toolchain >/dev/null || exit $?\nexit 0\n",
     );
     let lake_tool = lake_tool.to_str().expect("lake tool UTF-8").to_string();
     let lake_config = LeanConfig {
@@ -2912,18 +3392,89 @@ fn direct_certificate_requires_lean_module_identity() {
     assert_eq!(lake_plan.input_files.len(), 3);
     assert_eq!(lake_plan.args, ["env", "lean", "lean/M.lean"]);
     let lake_result = LocalProcessRunner::new().run(&lake_plan);
-    assert_eq!(
-        lake_result.status,
-        ExecutionStatus::Success,
-        "stderr: {}",
-        lake_result.stderr
-    );
-    assert!(lake_result.is_trusted_success());
+    assert_lean_stdout(&lake_result, "", "LakeEnv Lean control");
+    assert_trusted_success(&lake_result, "LakeEnv Lean control");
     assert!(
         lake_result
             .certificate_for(0, obligation)
             .expect("matching LakeEnv identity")
             .is_some(),
         "genuine LakeEnv control certifies"
+    );
+}
+
+#[test]
+fn shared_execution_oracle_rejects_wrong_exit_stdout_stderr_and_status() {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+
+    let good = test_support_smt_result(SMT_UNSAT, ExecutionStatus::Unsat);
+    assert_smt(
+        &good,
+        ExecutionStatus::Unsat,
+        SMT_UNSAT,
+        "shared oracle positive control",
+    );
+
+    let mut wrong_exit = good.clone();
+    wrong_exit.exit_code = Some(1);
+    assert!(
+        catch_unwind(AssertUnwindSafe(|| assert_smt(
+            &wrong_exit,
+            ExecutionStatus::Unsat,
+            SMT_UNSAT,
+            "wrong exit"
+        )))
+        .is_err(),
+        "oracle must reject a non-zero exit"
+    );
+
+    // Same parsed status (`Unsat`) with different bytes: removing only the
+    // exact-stdout equality check must still be detectable.
+    let mut wrong_stdout = good.clone();
+    wrong_stdout.stdout = "unsat \n".into();
+    wrong_stdout.smt_output = Some(karpal_verify::parse_smt_output("unsat \n", ""));
+    assert_eq!(
+        wrong_stdout.status,
+        ExecutionStatus::Unsat,
+        "mutated transcript keeps the same parsed status"
+    );
+    assert!(
+        catch_unwind(AssertUnwindSafe(|| assert_smt(
+            &wrong_stdout,
+            ExecutionStatus::Unsat,
+            SMT_UNSAT,
+            "wrong stdout"
+        )))
+        .is_err(),
+        "oracle must reject non-exact stdout"
+    );
+
+    // Same good result and a passing expectation, changing only the expected
+    // stderr to a non-empty string: removing only the exact-stderr equality
+    // check must still be detectable even though stdout, parsed status and the
+    // cached parse all match.
+    assert!(
+        catch_unwind(AssertUnwindSafe(|| assert_smt_with_stderr(
+            &good,
+            ExecutionStatus::Unsat,
+            SMT_UNSAT,
+            "unexpected diagnostic\n",
+            "wrong stderr"
+        )))
+        .is_err(),
+        "oracle must reject non-exact stderr"
+    );
+
+    let mut wrong_status = good.clone();
+    wrong_status.status = ExecutionStatus::Sat;
+    assert!(
+        catch_unwind(AssertUnwindSafe(|| assert_smt(
+            &wrong_status,
+            ExecutionStatus::Unsat,
+            SMT_UNSAT,
+            "wrong status"
+        )))
+        .is_err(),
+        "oracle must reject a wrong parsed status"
     );
 }

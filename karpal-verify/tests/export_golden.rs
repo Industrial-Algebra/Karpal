@@ -1,15 +1,25 @@
 // Copyright (C) 2026 Industrial Algebra
 // SPDX-License-Identifier: Apache-2.0
 
+#![cfg(feature = "alloc")]
+
+#[cfg(feature = "std")]
+mod common;
+
+#[cfg(feature = "std")]
 use std::{
     fs,
+    path::{Path, PathBuf},
     sync::{Mutex, MutexGuard, OnceLock},
 };
 
 use karpal_verify::{
-    AlgebraicSignature, ArtifactLayout, DryRunner, LeanManifest, LeanManifestReportFiles,
-    LeanProject, Obligation, ObligationBundle, Origin, Sort, VerificationSession,
-    export_lean_module, export_smt_obligation,
+    AlgebraicSignature, Obligation, Origin, Sort, export_lean_module, export_smt_obligation,
+};
+#[cfg(feature = "std")]
+use karpal_verify::{
+    ArtifactLayout, DryRunner, LeanManifest, LeanManifestReportFiles, LeanProject,
+    ObligationBundle, VerificationSession,
 };
 #[cfg(feature = "amari")]
 use karpal_verify::{StatisticalBound, verify_rare_event};
@@ -18,12 +28,18 @@ use karpal_verify::{StatisticalBound, verify_rare_event};
 enum GoldenFixture {
     GroupLeftInverseSmt,
     LeftDistributivityLean,
+    #[cfg(feature = "std")]
     LeanManifestJson,
+    #[cfg(feature = "std")]
     VerificationReportJson,
+    #[cfg(feature = "std")]
     VerificationReportMarkdown,
+    #[cfg(feature = "std")]
     LeanDiagnosticsJson,
+    #[cfg(feature = "std")]
     #[cfg(feature = "amari")]
     ThreeTierReportJson,
+    #[cfg(feature = "std")]
     #[cfg(feature = "amari")]
     ThreeTierReportMarkdown,
 }
@@ -34,27 +50,86 @@ fn golden(fixture: GoldenFixture) -> &'static str {
         GoldenFixture::LeftDistributivityLean => {
             include_str!("golden/left_distributivity.lean")
         }
+        #[cfg(feature = "std")]
         GoldenFixture::LeanManifestJson => include_str!("golden/lean_manifest.json"),
+        #[cfg(feature = "std")]
         GoldenFixture::VerificationReportJson => {
             include_str!("golden/verification_report.json")
         }
+        #[cfg(feature = "std")]
         GoldenFixture::VerificationReportMarkdown => {
             include_str!("golden/verification_report.md")
         }
+        #[cfg(feature = "std")]
         GoldenFixture::LeanDiagnosticsJson => include_str!("golden/lean_diagnostics.json"),
+        #[cfg(feature = "std")]
         #[cfg(feature = "amari")]
         GoldenFixture::ThreeTierReportJson => include_str!("golden/three_tier_report.json"),
+        #[cfg(feature = "std")]
         #[cfg(feature = "amari")]
         GoldenFixture::ThreeTierReportMarkdown => include_str!("golden/three_tier_report.md"),
     }
 }
 
+#[cfg(feature = "std")]
 fn golden_root_guard() -> MutexGuard<'static, ()> {
     static GOLDEN_ROOT_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
     GOLDEN_ROOT_LOCK
         .get_or_init(|| Mutex::new(()))
         .lock()
         .expect("golden root lock should not be poisoned")
+}
+
+#[cfg(feature = "std")]
+const LEGACY_GOLDEN_ROOT: &str = "target/karpal-verify-golden";
+
+/// The production Markdown renderer escapes the legacy root's hyphens as
+/// `&#45;`; the owned root appends digits to the same legacy leaf, so the
+/// rendered form differs only by those digits.
+#[cfg(feature = "std")]
+const MARKDOWN_LEGACY_GOLDEN_ROOT: &str = "target/karpal&#45;verify&#45;golden";
+
+#[cfg(feature = "std")]
+fn golden_root() -> common::fixture::OwnedFixtureDir {
+    fs::create_dir_all("target").expect("golden parent target directory should exist");
+    let pid = std::process::id();
+    common::fixture::claim_unique("golden", |id| {
+        PathBuf::from(format!("{LEGACY_GOLDEN_ROOT}{pid}{id}"))
+    })
+}
+
+#[cfg(feature = "std")]
+fn golden_suffix(root: &Path) -> &str {
+    let actual = root
+        .to_str()
+        .expect("golden fixture root path should be UTF-8");
+    let suffix = actual
+        .strip_prefix(LEGACY_GOLDEN_ROOT)
+        .expect("golden root must keep the legacy leaf as its prefix");
+    assert!(
+        !suffix.is_empty() && suffix.bytes().all(|byte| byte.is_ascii_digit()),
+        "golden root suffix must be one or more digits: {actual}"
+    );
+    suffix
+}
+
+#[cfg(feature = "std")]
+fn expected_golden(golden: &str, root: &Path, markdown: bool) -> String {
+    let suffix = golden_suffix(root);
+    if markdown {
+        golden
+            .replace(
+                MARKDOWN_LEGACY_GOLDEN_ROOT,
+                &format!("{MARKDOWN_LEGACY_GOLDEN_ROOT}{suffix}"),
+            )
+            .replace(LEGACY_GOLDEN_ROOT, &format!("{LEGACY_GOLDEN_ROOT}{suffix}"))
+    } else {
+        let actual = root
+            .to_str()
+            .expect("golden fixture root path should be UTF-8");
+        let escaped_actual = karpal_verify::json::escape_string(actual);
+        golden.replace(LEGACY_GOLDEN_ROOT, &escaped_actual)
+    }
 }
 
 #[test]
@@ -88,6 +163,7 @@ fn lean_export_for_semiring_left_distributivity_matches_expected_shape() {
     assert_eq!(rendered, golden(GoldenFixture::LeftDistributivityLean));
 }
 
+#[cfg(feature = "std")]
 #[test]
 fn lean_manifest_json_matches_expected_shape() {
     let obligation = Obligation::associativity(
@@ -107,12 +183,11 @@ fn lean_manifest_json_matches_expected_shape() {
     assert_eq!(manifest.to_json(), golden(GoldenFixture::LeanManifestJson));
 }
 
+#[cfg(feature = "std")]
 #[test]
 fn verification_report_json_files_match_expected_shape() {
     let _guard = golden_root_guard();
-    let root = "target/karpal-verify-golden";
-    let _ = fs::remove_dir_all(root);
-
+    let root = golden_root();
     let sig = AlgebraicSignature::monoid(Sort::Int, "combine", "e");
     let bundle = ObligationBundle::monoid_in(
         "sum_monoid",
@@ -120,7 +195,7 @@ fn verification_report_json_files_match_expected_shape() {
         &sig,
     )
     .expect("roles should resolve");
-    let output = VerificationSession::new(bundle, ArtifactLayout::new(root), "KarpalVerify")
+    let output = VerificationSession::new(bundle, ArtifactLayout::new(root.path()), "KarpalVerify")
         .with_report_stem("summary")
         .verify_with_ci_outputs(&DryRunner)
         .expect("ci outputs should be written");
@@ -154,23 +229,37 @@ fn verification_report_json_files_match_expected_shape() {
         3,
         "opaque Kani cells must render as unrun"
     );
-    assert_eq!(report_json, golden(GoldenFixture::VerificationReportJson));
+    assert_eq!(
+        report_json,
+        expected_golden(
+            golden(GoldenFixture::VerificationReportJson),
+            root.path(),
+            false
+        )
+    );
     assert_eq!(
         report_markdown,
-        golden(GoldenFixture::VerificationReportMarkdown)
+        expected_golden(
+            golden(GoldenFixture::VerificationReportMarkdown),
+            root.path(),
+            true
+        )
     );
-    assert_eq!(diagnostics_json, golden(GoldenFixture::LeanDiagnosticsJson));
-
-    let _ = fs::remove_dir_all(root);
+    assert_eq!(
+        diagnostics_json,
+        expected_golden(
+            golden(GoldenFixture::LeanDiagnosticsJson),
+            root.path(),
+            false
+        )
+    );
 }
 
 #[cfg(feature = "amari")]
 #[test]
 fn three_tier_report_sidecars_match_expected_shape() {
     let _guard = golden_root_guard();
-    let root = "target/karpal-verify-golden";
-    let _ = fs::remove_dir_all(root);
-
+    let root = golden_root();
     let sig = AlgebraicSignature::monoid(Sort::Int, "combine", "e");
     let bundle = ObligationBundle::monoid_in(
         "sum_monoid",
@@ -183,7 +272,7 @@ fn three_tier_report_sidecars_match_expected_shape() {
         &StatisticalBound::new(0.05).with_samples(128),
         || false,
     );
-    let output = VerificationSession::new(bundle, ArtifactLayout::new(root), "KarpalVerify")
+    let output = VerificationSession::new(bundle, ArtifactLayout::new(root.path()), "KarpalVerify")
         .with_report_stem("summary")
         .with_statistical_verification(statistical)
         .verify_with_ci_outputs(&DryRunner)
@@ -206,11 +295,20 @@ fn three_tier_report_sidecars_match_expected_shape() {
     )
     .expect("three-tier markdown should be readable");
 
-    assert_eq!(three_tier_json, golden(GoldenFixture::ThreeTierReportJson));
+    assert_eq!(
+        three_tier_json,
+        expected_golden(
+            golden(GoldenFixture::ThreeTierReportJson),
+            root.path(),
+            false
+        )
+    );
     assert_eq!(
         three_tier_markdown,
-        golden(GoldenFixture::ThreeTierReportMarkdown)
+        expected_golden(
+            golden(GoldenFixture::ThreeTierReportMarkdown),
+            root.path(),
+            true
+        )
     );
-
-    let _ = fs::remove_dir_all(root);
 }

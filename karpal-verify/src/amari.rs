@@ -418,10 +418,9 @@ fn format_origin(obligation: &Obligation) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        CommandKind, ObligationReport, Origin, Sort, Term, VerificationReport, VerifierRunner,
-        prob_ensures, prob_requires,
-    };
+    #[cfg(unix)]
+    use crate::{CommandKind, ObligationReport, VerificationReport, VerifierRunner};
+    use crate::{Origin, Sort, Term, prob_ensures, prob_requires};
     use karpal_proof::Property;
 
     struct TestProperty;
@@ -571,14 +570,21 @@ mod tests {
         };
 
         use std::os::unix::fs::PermissionsExt;
-        let fixture_root =
-            std::env::temp_dir().join(format!("karpal-verify-amari-tiered-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&fixture_root);
-        std::fs::create_dir_all(&fixture_root).expect("fixture root");
-        let tool = fixture_root.join("smt-tool.sh");
+        use std::time::{SystemTime, UNIX_EPOCH};
+        let pid = std::process::id();
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("system clock should be after the epoch")
+            .as_nanos();
+        let fixture_root = crate::fixture::claim_unique("amari-tiered", |attempt| {
+            std::env::temp_dir().join(format!(
+                "karpal-verify-amari-tiered-{pid}-{attempt}-{nanos}"
+            ))
+        });
+        let tool = fixture_root.path().join("smt-tool.sh");
         std::fs::write(
             &tool,
-            "#!/bin/sh\ncase \"$1\" in --version|-version) echo 'fixture 1'; exit 0;; esac\ncat \"$1\" >/dev/null\nprintf 'unsat\\n'\nexit 0\n",
+            "#!/bin/sh\ncase \"$1\" in --version|-version) echo 'fixture 1'; exit 0;; esac\ncat \"$1\" >/dev/null || exit $?\nprintf 'unsat\\n'\nexit 0\n",
         )
         .expect("fixture tool");
         let mut permissions = std::fs::metadata(&tool).expect("metadata").permissions();
@@ -586,7 +592,7 @@ mod tests {
         std::fs::set_permissions(&tool, permissions).expect("chmod");
         let batch = crate::write_bundle_artifacts(
             &bundle,
-            &crate::ArtifactLayout::new(&fixture_root),
+            &crate::ArtifactLayout::new(fixture_root.path()),
             "Tiered",
             &crate::SmtConfig::new(tool.to_str().expect("utf8")),
             &crate::LeanConfig::default(),
@@ -597,6 +603,13 @@ mod tests {
             .expect("external row SMT plan")
             .clone();
         let external_result = crate::LocalProcessRunner::new().run(&external_plan);
+        crate::execution::assert_smt(
+            &external_result,
+            crate::ExecutionStatus::Unsat,
+            crate::execution::SMT_UNSAT,
+            "amari tiered external control",
+        );
+        crate::execution::assert_trusted_success(&external_result, "amari tiered external control");
         assert!(
             external_result
                 .certificate_for(2, &bundle.obligations()[2])
@@ -662,6 +675,5 @@ mod tests {
                 .to_markdown()
                 .contains("Three-Tier Verification Report")
         );
-        let _ = std::fs::remove_dir_all(&fixture_root);
     }
 }

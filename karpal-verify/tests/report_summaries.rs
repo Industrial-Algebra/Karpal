@@ -3,6 +3,9 @@
 
 #![cfg(feature = "std")]
 
+mod common;
+
+#[cfg(unix)]
 use std::fs;
 
 use karpal_verify::{
@@ -56,13 +59,12 @@ fn bundle_with(names: &[&str]) -> ObligationBundle {
     bundle
 }
 
-fn root(name: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "karpal-verify-report-summaries-{name}-{}",
-        std::process::id()
-    ));
-    let _ = fs::remove_dir_all(&dir);
-    dir
+fn root(name: &str) -> common::fixture::OwnedFixtureDir {
+    let pid = std::process::id();
+    common::fixture::claim_unique("report_summaries", |id| {
+        let base = format!("karpal-verify-report-summaries-{name}-{pid}");
+        std::env::temp_dir().join(common::fixture::candidate_name(&base, id))
+    })
 }
 
 #[test]
@@ -108,7 +110,6 @@ fn a_failed_smt_execution_is_a_failed_backend() {
     assert_eq!(details[0].backend, "smt");
     assert_eq!(details[0].obligation_id, Some(0));
     assert_eq!(details[0].name, "law");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -140,7 +141,6 @@ fn a_dry_run_runs_nothing_and_fails_nothing() {
         "unexpected markdown: {}",
         report.to_markdown()
     );
-    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -180,7 +180,6 @@ fn opaque_rows_keep_dry_run_serialization_without_kani() {
         row_json.contains("\"smt\":{\"status\":\"dryrun\",\"outcome\":\"dryrun\""),
         "SMT dry-run serialization remains: {row_json}"
     );
-    let _ = fs::remove_dir_all(&dir);
 }
 
 #[cfg(unix)]
@@ -188,12 +187,61 @@ fn opaque_rows_keep_dry_run_serialization_without_kani() {
 fn failures_are_listed_in_report_order() {
     let bundle = bundle_with(&["law0", "law1", "law2"]);
     let dir = root("order");
-    let smt_body = "if grep -q 'obligation: law1' \"$1\"; then printf 'unsat\\n'; exit 0; else printf 'sat\\n'; exit 1; fi\n";
+    let smt_body = "fx() { echo \"fixture-failure: $1\" >&2; exit 97; }\ngrep -q 'obligation: law1' \"$1\"\nstatus=$?\nif [ \"$status\" -eq 0 ]; then printf 'unsat\\n' || fx printf; exit 0; elif [ \"$status\" -eq 1 ]; then printf 'sat\\n' || fx printf; exit 1; else fx \"grep status $status\"; fi\n";
     let lean_body = "printf 'KarpalVerify.lean:1:1: error: failed\\n'\nexit 0\n";
-    let kani_body = "if grep -q 'law1' \"$3\"; then printf 'VERIFICATION:- FAILED\\n'; exit 0; else printf 'VERIFICATION:- SUCCESSFUL\\n'; exit 0; fi\n";
+    let kani_body = "fx() { echo \"fixture-failure: $1\" >&2; exit 97; }\ngrep -q 'law1' \"$3\"\nstatus=$?\nif [ \"$status\" -eq 0 ]; then printf 'VERIFICATION:- FAILED\\n' || fx printf; exit 0; elif [ \"$status\" -eq 1 ]; then printf 'VERIFICATION:- SUCCESSFUL\\n' || fx printf; exit 0; else fx \"grep status $status\"; fi\n";
     let artifacts = write_fixture_batch_at(&bundle, &dir, smt_body, lean_body, kani_body);
 
     let report = execute_report(&bundle, &artifacts, &LocalProcessRunner::new());
+    for (index, row) in report.obligations.iter().enumerate() {
+        let smt = row.result.as_ref().expect("SMT result");
+        if index == 1 {
+            common::execution::assert_smt(
+                smt,
+                ExecutionStatus::Unsat,
+                common::execution::SMT_UNSAT,
+                "order SMT row 1 control",
+            );
+        } else {
+            common::execution::assert_process_failure(
+                smt,
+                1,
+                common::execution::SMT_SAT,
+                ExecutionStatus::Failure,
+                "order SMT sat control",
+            );
+        }
+        let kani = row.kani_result.as_ref().expect("Kani result");
+        if index == 1 {
+            common::execution::assert_kani(
+                kani,
+                ExecutionStatus::Failure,
+                common::execution::KANI_FAILED,
+                "order Kani row 1 control",
+            );
+            common::execution::assert_untrusted_success(kani, "order Kani row 1 control");
+        } else {
+            common::execution::assert_kani(
+                kani,
+                ExecutionStatus::Success,
+                common::execution::KANI_SUCCESS,
+                "order Kani control",
+            );
+            common::execution::assert_trusted_success(kani, "order Kani control");
+        }
+    }
+    let lean = report
+        .lean_module
+        .as_ref()
+        .and_then(|module| module.result.as_ref())
+        .expect("Lean result");
+    common::execution::assert_lean(
+        lean,
+        "KarpalVerify.lean:1:1: error: failed\n",
+        "",
+        "order Lean control",
+    );
+    common::execution::assert_untrusted_success(lean, "order Lean control");
     assert_eq!(
         report.failed_backends(),
         vec![
@@ -220,7 +268,6 @@ fn failures_are_listed_in_report_order() {
             .collect::<Vec<_>>(),
         vec![Some(0), Some(0), Some(1), Some(1), Some(2), Some(2)]
     );
-    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -354,22 +401,55 @@ fn write_fixture_batch_at(
 }
 
 #[cfg(unix)]
-const SMT_OK: &str = "cat \"$1\" >/dev/null\nprintf 'unsat\\n'\nexit 0\n";
+const SMT_OK: &str = "cat \"$1\" >/dev/null || exit $?\nprintf 'unsat\\n'\nexit 0\n";
 #[cfg(unix)]
-const LEAN_OK: &str = "cat \"$1\" >/dev/null\nexit 0\n";
+const LEAN_OK: &str = "cat \"$1\" >/dev/null || exit $?\nexit 0\n";
 #[cfg(unix)]
-const KANI_OK: &str = "cat \"$3\" >/dev/null\nprintf 'VERIFICATION:- SUCCESSFUL\\n'\nexit 0\n";
+const KANI_OK: &str =
+    "cat \"$3\" >/dev/null || exit $?\nprintf 'VERIFICATION:- SUCCESSFUL\\n'\nexit 0\n";
+
+#[cfg(unix)]
+fn assert_running_fixture_success(report: &karpal_verify::VerificationReport, context: &str) {
+    assert!(
+        report.is_success(),
+        "{context}: baseline fixture must succeed: {:?}",
+        report.failed_backend_details()
+    );
+    let oracle = common::execution::ReportOracle::fixture_success()
+        .require_kani_rows(false)
+        .require_lean_module(true)
+        .with_smt(
+            common::execution::ExpectedExecution::exact(
+                ExecutionStatus::Unsat,
+                common::execution::SMT_UNSAT,
+            )
+            .trusted(true),
+        )
+        .with_kani(
+            common::execution::ExpectedExecution::exact(
+                ExecutionStatus::Success,
+                common::execution::KANI_SUCCESS,
+            )
+            .trusted(true),
+        )
+        .with_lean(common::execution::LeanExpectation::clean().trusted(true));
+    common::execution::assert_report_execution(report, &oracle, context);
+}
 
 #[cfg(unix)]
 fn write_batch(
     bundle: &ObligationBundle,
     label: &str,
-) -> (std::path::PathBuf, karpal_verify::ArtifactBatch) {
+) -> (
+    common::fixture::OwnedFixtureDir,
+    karpal_verify::ArtifactBatch,
+) {
     let dir = root(label);
     let batch = write_fixture_batch_at(bundle, &dir, SMT_OK, LEAN_OK, KANI_OK);
     (dir, batch)
 }
 
+#[cfg(unix)]
 fn exact_failure(
     report: &karpal_verify::VerificationReport,
     backend: &'static str,
@@ -390,8 +470,9 @@ fn exact_failure(
 #[test]
 fn a_result_in_the_wrong_backend_slot_fails_that_row() {
     let bundle = two_row_bundle();
-    let (dir, batch) = write_batch(&bundle, "wrong-slot");
+    let (_dir, batch) = write_batch(&bundle, "wrong-slot");
     let mut report = execute_report(&bundle, &batch, &LocalProcessRunner::new());
+    assert_running_fixture_success(&report, "wrong-slot baseline");
     let row1_smt = report.obligations[1]
         .result
         .clone()
@@ -437,7 +518,6 @@ fn a_result_in_the_wrong_backend_slot_fails_that_row() {
         "module must be untrusted: {report_json}"
     );
     assert!(!report.is_success());
-    let _ = fs::remove_dir_all(&dir);
 }
 
 #[cfg(unix)]
@@ -465,8 +545,14 @@ fn an_unbound_result_fails_its_row_in_public_consumption() {
         binding: None,
     };
     let result = LocalProcessRunner::new().run(&plan);
+    common::execution::assert_smt(
+        &result,
+        ExecutionStatus::Unsat,
+        common::execution::SMT_UNSAT,
+        "unbound row SMT control",
+    );
+    common::execution::assert_trusted_success(&result, "unbound row SMT control");
     assert!(result.is_observed());
-    assert!(result.is_trusted_success());
     assert_eq!(
         result.certificate_for(0, &bundle.obligations()[0]),
         Err(karpal_verify::TrustError::Unbound)
@@ -494,7 +580,6 @@ fn an_unbound_result_fails_its_row_in_public_consumption() {
             karpal_verify::VerificationTier::External
         );
     }
-    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -557,7 +642,6 @@ fn a_misplaced_plan_fails_the_row_where_it_is_found_and_leaves_its_own_row_unrun
         "unexpected failures: {details:?}"
     );
     assert!(!report.is_success());
-    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -580,7 +664,6 @@ fn a_missing_plan_is_unrun_not_failed() {
     assert_eq!(report.executed_count(), 0);
     assert!(report.failed_backend_details().is_empty());
     assert!(!report.is_success());
-    let _ = fs::remove_dir_all(&dir);
 }
 
 #[cfg(unix)]
@@ -627,7 +710,6 @@ fn an_unbound_module_yields_no_certificate_with_or_without_rows() {
             "{label}"
         );
         assert!(!report.is_success(), "{label}");
-        let _ = fs::remove_dir_all(&dir);
     }
 }
 
@@ -645,6 +727,8 @@ fn the_module_binding_must_list_the_bundle_in_order() {
         .with(alpha);
     let dir = root("module-order");
     let orig_batch = write_fixture_batch_at(&orig, &dir, SMT_OK, LEAN_OK, KANI_OK);
+    let baseline = execute_report(&orig, &orig_batch, &LocalProcessRunner::new());
+    assert_running_fixture_success(&baseline, "module-order baseline");
     let reversed_dir = root("module-order-reversed");
     let reversed_batch = write_fixture_batch_at(&reversed, &reversed_dir, SMT_OK, LEAN_OK, KANI_OK);
     let mut mixed = orig_batch;
@@ -656,6 +740,14 @@ fn the_module_binding_must_list_the_bundle_in_order() {
             .filter(|plan| plan.kind != CommandKind::Lean),
     );
     let report = execute_report(&reversed, &mixed, &LocalProcessRunner::new());
+    common::execution::assert_report_execution(
+        &report,
+        &common::execution::ReportOracle::fixture_success()
+            .require_kani_rows(false)
+            .require_lean_module(false)
+            .trusted(true),
+        "reversed report control",
+    );
     assert_eq!(
         report.module_check(),
         karpal_verify::report::SlotCheck::WrongSlot("statement".into())
@@ -672,8 +764,6 @@ fn the_module_binding_must_list_the_bundle_in_order() {
             .is_none()
     );
     assert!(!report.is_success());
-    let _ = fs::remove_dir_all(&dir);
-    let _ = fs::remove_dir_all(&reversed_dir);
 }
 
 #[test]
@@ -693,7 +783,6 @@ fn an_empty_report_is_not_a_success() {
     assert_eq!(report.executed_count(), 0);
     assert_eq!(report.unrun_count(), 0);
     assert_eq!(report.failure_count(), 0);
-    let _ = fs::remove_dir_all(&dir);
 }
 
 #[cfg(unix)]
@@ -709,52 +798,52 @@ fn every_failure_carries_its_reason() {
 
     // kind and position: actual observed results placed in the wrong slot.
     let bundle = two_row_bundle();
-    let (dir, batch) = write_batch(&bundle, "reason-kind");
+    let (_dir, batch) = write_batch(&bundle, "reason-kind");
     let mut report = execute_report(&bundle, &batch, &LocalProcessRunner::new());
+    assert_running_fixture_success(&report, "reason-kind baseline");
     let row1_smt = report.obligations[1].result.clone().expect("row 1 SMT");
     report.obligations[0].result = Some(row1_smt);
     assert_eq!(exact_failure(&report, "smt"), expected("position"));
-    let (dir2, batch2) = write_batch(&bundle, "reason-kind2");
+    let (_dir2, batch2) = write_batch(&bundle, "reason-kind2");
     let mut kind_report = execute_report(&bundle, &batch2, &LocalProcessRunner::new());
+    assert_running_fixture_success(&kind_report, "reason-kind2 baseline");
     let kani = kind_report.obligations[0]
         .kani_result
         .clone()
         .expect("row 0 Kani");
     kind_report.obligations[0].result = Some(kani);
     assert_eq!(exact_failure(&kind_report, "smt"), expected("kind"));
-    let _ = fs::remove_dir_all(&dir);
-    let _ = fs::remove_dir_all(&dir2);
 
     // position (row 0 holding row 1's SMT result)
-    let (dir, batch) = write_batch(&bundle, "reason-position");
+    let (_dir, batch) = write_batch(&bundle, "reason-position");
     let mut report = execute_report(&bundle, &batch, &LocalProcessRunner::new());
+    assert_running_fixture_success(&report, "reason-position baseline");
     let row1_smt = report.obligations[1].result.clone().expect("row 1 SMT");
     report.obligations[0].result = Some(row1_smt);
     assert_eq!(exact_failure(&report, "smt"), expected("position"));
-    let _ = fs::remove_dir_all(&dir);
 
     // statement: actual checking result rechecked against an edited obligation.
     let dir = root("reason-statement");
     let true_bundle = bundle_with(&["alpha"]);
     let artifacts = write_fixture_batch_at(&true_bundle, &dir, SMT_OK, LEAN_OK, KANI_OK);
     let mut report = execute_report(&true_bundle, &artifacts, &LocalProcessRunner::new());
+    assert_running_fixture_success(&report, "reason-statement baseline");
     report.obligations[0].obligation =
         Obligation::associativity("alpha", origin(), Sort::Int, "combine");
     report.obligations[0].obligation.conclusion = karpal_verify::Term::Bool(false);
     assert_eq!(exact_failure(&report, "smt"), expected("statement"));
-    let _ = fs::remove_dir_all(&dir);
 
     // artifact: post-observation edit is ExecutionChanged (downstream digest
     // comparison is unreachable under the public receipt invariant).
-    let (dir, batch) = write_batch(&bundle_with(&["alpha"]), "reason-artifact");
+    let (_dir, batch) = write_batch(&bundle_with(&["alpha"]), "reason-artifact");
     let mut report = execute_report(&bundle_with(&["alpha"]), &batch, &LocalProcessRunner::new());
+    assert_running_fixture_success(&report, "reason-artifact baseline");
     report.obligations[0]
         .result
         .as_mut()
         .expect("SMT result")
         .artifact_digest_at_execution = Some("wrong-artifact".into());
     assert_eq!(exact_failure(&report, "smt"), expected("execution changed"));
-    let _ = fs::remove_dir_all(&dir);
 
     // unbound: a real unbound local invocation is observed but Unbound.
     let dir = root("reason-unbound");
@@ -778,9 +867,16 @@ fn every_failure_carries_its_reason() {
         obligation_id: Some(0),
         binding: None,
     };
-    report.obligations[0].result = Some(LocalProcessRunner::new().run(&plan));
+    let unbound_result = LocalProcessRunner::new().run(&plan);
+    common::execution::assert_smt(
+        &unbound_result,
+        ExecutionStatus::Unsat,
+        common::execution::SMT_UNSAT,
+        "unbound SMT control",
+    );
+    common::execution::assert_trusted_success(&unbound_result, "unbound SMT control");
+    report.obligations[0].result = Some(unbound_result);
     assert_eq!(exact_failure(&report, "smt"), expected("unbound"));
-    let _ = fs::remove_dir_all(&dir);
 
     // failed: a local failed checking process has no authority (NotChecking).
     let dir = root("reason-failed");
@@ -788,13 +884,37 @@ fn every_failure_carries_its_reason() {
     let artifacts = write_fixture_batch_at(
         &bundle,
         &dir,
-        "cat \"$1\" >/dev/null\nprintf 'sat\\n'\nexit 1\n",
+        "fx() { echo \"fixture-failure: $1\" >&2; exit 97; }\ncat \"$1\" >/dev/null || fx cat-input\nprintf 'sat\\n' || fx printf\nexit 1\n",
         LEAN_OK,
         KANI_OK,
     );
     let report = execute_report(&bundle, &artifacts, &LocalProcessRunner::new());
+    let row = &report.obligations[0];
+    let smt = row.result.as_ref().expect("failed SMT result");
+    common::execution::assert_process_failure(
+        smt,
+        1,
+        "sat\n",
+        ExecutionStatus::Failure,
+        "failed-report SMT control",
+    );
+    assert!(!smt.is_trusted_success());
+    let kani = row.kani_result.as_ref().expect("Kani control");
+    common::execution::assert_kani(
+        kani,
+        ExecutionStatus::Success,
+        common::execution::KANI_SUCCESS,
+        "failed-report Kani control",
+    );
+    common::execution::assert_trusted_success(kani, "failed-report Kani control");
+    let lean = report
+        .lean_module
+        .as_ref()
+        .and_then(|module| module.result.as_ref())
+        .expect("Lean control");
+    common::execution::assert_lean_stdout(lean, "", "failed-report Lean control");
+    common::execution::assert_trusted_success(lean, "failed-report Lean control");
     assert_eq!(exact_failure(&report, "smt"), expected("not checking"));
-    let _ = fs::remove_dir_all(&dir);
 
     // untrusted: a genuine complete SMT Sat checking outcome is Untrusted.
     let dir = root("reason-untrusted");
@@ -802,13 +922,36 @@ fn every_failure_carries_its_reason() {
     let artifacts = write_fixture_batch_at(
         &bundle,
         &dir,
-        "cat \"$1\" >/dev/null\nprintf 'sat\\n'\nexit 0\n",
+        "cat \"$1\" >/dev/null || exit $?\nprintf 'sat\\n'\nexit 0\n",
         LEAN_OK,
         KANI_OK,
     );
     let report = execute_report(&bundle, &artifacts, &LocalProcessRunner::new());
+    let row = &report.obligations[0];
+    let smt = row.result.as_ref().expect("untrusted SMT result");
+    common::execution::assert_smt(
+        smt,
+        ExecutionStatus::Sat,
+        common::execution::SMT_SAT,
+        "untrusted SMT control",
+    );
+    common::execution::assert_untrusted_success(smt, "untrusted SMT control");
+    let kani = row.kani_result.as_ref().expect("Kani control");
+    common::execution::assert_kani(
+        kani,
+        ExecutionStatus::Success,
+        common::execution::KANI_SUCCESS,
+        "untrusted-report Kani control",
+    );
+    common::execution::assert_trusted_success(kani, "untrusted-report Kani control");
+    let lean = report
+        .lean_module
+        .as_ref()
+        .and_then(|module| module.result.as_ref())
+        .expect("Lean control");
+    common::execution::assert_lean_stdout(lean, "", "untrusted-report Lean control");
+    common::execution::assert_trusted_success(lean, "untrusted-report Lean control");
     assert_eq!(exact_failure(&report, "smt"), expected("untrusted"));
-    let _ = fs::remove_dir_all(&dir);
 }
 
 #[cfg(unix)]
@@ -819,12 +962,36 @@ fn renderers_report_only_certified_slots_as_trusted() {
     let batch = write_fixture_batch_at(
         &bundle,
         &dir,
-        "cat \"$1\" >/dev/null\nprintf 'sat\\n'\nexit 1\n",
+        "fx() { echo \"fixture-failure: $1\" >&2; exit 97; }\ncat \"$1\" >/dev/null || fx cat-input\nprintf 'sat\\n' || fx printf\nexit 1\n",
         LEAN_OK,
         KANI_OK,
     );
     let report = execute_report(&bundle, &batch, &LocalProcessRunner::new());
     let row = &report.obligations[0];
+    let smt_result = row.result.as_ref().expect("SMT result");
+    common::execution::assert_process_failure(
+        smt_result,
+        1,
+        "sat\n",
+        ExecutionStatus::Failure,
+        "renderers SMT control",
+    );
+    assert!(!smt_result.is_trusted_success());
+    let kani_result = row.kani_result.as_ref().expect("Kani result");
+    common::execution::assert_kani(
+        kani_result,
+        ExecutionStatus::Success,
+        common::execution::KANI_SUCCESS,
+        "renderers Kani control",
+    );
+    common::execution::assert_trusted_success(kani_result, "renderers Kani control");
+    let lean_result = report
+        .lean_module
+        .as_ref()
+        .and_then(|module| module.result.as_ref())
+        .expect("Lean result");
+    common::execution::assert_lean_stdout(lean_result, "", "renderers Lean control");
+    common::execution::assert_trusted_success(lean_result, "renderers Lean control");
     let row_json = row.to_json();
     assert!(
         row_json
@@ -851,5 +1018,4 @@ fn renderers_report_only_certified_slots_as_trusted() {
             && report_markdown.contains("reason=not checking"),
         "unexpected report markdown: {report_markdown}"
     );
-    let _ = fs::remove_dir_all(&dir);
 }

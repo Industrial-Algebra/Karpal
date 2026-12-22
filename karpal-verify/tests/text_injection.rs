@@ -3,12 +3,14 @@
 
 #![cfg(feature = "std")]
 
+mod common;
+
+use std::fs;
+
+#[cfg(unix)]
 use std::{
-    fs,
-    ops::Deref,
     path::{Path, PathBuf},
     process::Command,
-    sync::atomic::{AtomicUsize, Ordering},
 };
 
 use karpal_proof::IsAssociative;
@@ -22,12 +24,15 @@ use karpal_verify::{
     SmtConfig, VerifierRunner, write_bundle_artifacts,
 };
 use karpal_verify::{
-    Obligation, ObligationError, Origin, Term, VerificationTier, export_kani_harness,
-    export_smt_bundle, export_smt_obligation,
+    Obligation, Origin, Term, VerificationTier, export_kani_harness, export_smt_obligation,
 };
+#[cfg(unix)]
+use karpal_verify::{ObligationError, export_smt_bundle};
 
+#[cfg(unix)]
 const MALICIOUS_NAME: &str = "law\n(set-logic ALL)\n(assert false)\n(check-sat)\n(exit)";
 
+#[cfg(unix)]
 const SMT_FIXTURE: &str = r##"#!/usr/bin/env python3
 import sys
 
@@ -35,8 +40,12 @@ def fail(message):
     sys.stderr.write(message + "\n")
     sys.exit(2)
 
+def fx(message):
+    sys.stderr.write("fixture-failure: " + message + "\n")
+    sys.exit(97)
+
 if len(sys.argv) < 2:
-    fail("missing script path")
+    fx("missing script path")
 if sys.argv[-1] in ("--version", "-version"):
     print("karpal-comment-aware-smt-fixture 1")
     sys.exit(0)
@@ -45,7 +54,7 @@ try:
     with open(script_path, "r", encoding="utf-8") as handle:
         text = handle.read()
 except Exception as error:
-    fail(str(error))
+    fx(str(error))
 
 stripped_lines = []
 for line in text.split("\n"):
@@ -196,34 +205,66 @@ for expression in expressions:
 fail("missing check-sat")
 "##;
 
-static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
-
-struct TempDir(PathBuf);
-
-impl Deref for TempDir {
-    type Target = Path;
-
-    fn deref(&self) -> &Path {
-        &self.0
-    }
+fn temp_dir(label: &str) -> common::fixture::OwnedFixtureDir {
+    let pid = std::process::id();
+    common::fixture::claim_unique("text_injection", |id| {
+        std::env::temp_dir().join(format!("karpal_verify_text_injection_{label}_{pid}_{id}"))
+    })
 }
 
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+#[cfg(unix)]
+#[test]
+fn fixture_root_preserves_preexisting_sentinel() {
+    if std::env::var_os("KARPAL_FIXTURE_SENTINEL_CHILD").is_some() {
+        let label = std::env::var("KARPAL_FIXTURE_SENTINEL_LABEL").expect("sentinel child label");
+        let root = temp_dir(&label);
+        let owned = root.to_path_buf();
+        fs::write(root.join("owned-marker"), b"owned").expect("owned marker should write");
+        println!("KARPAL_SENTINEL_OWNED_ROOT={}", owned.display());
+        drop(root);
+        if common::fixture::cleanup_supported() {
+            assert!(
+                !owned.exists(),
+                "owned fixture root should be removed on drop"
+            );
+        } else {
+            assert!(
+                owned.is_dir(),
+                "unsupported platforms must preserve the claimed root"
+            );
+        }
+        return;
     }
+    common::fixture::verify_preexisting_sentinel_survives(
+        "fixture_root_preserves_preexisting_sentinel",
+        "sentinel",
+        "karpal_verify_text_injection_sentinel_$$_0",
+    );
 }
 
-fn temp_dir(label: &str) -> TempDir {
-    let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-    let root = std::env::temp_dir().join(format!(
-        "karpal_verify_text_injection_{label}_{}_{}",
-        std::process::id(),
-        id
-    ));
-    let _ = fs::remove_dir_all(&root);
-    fs::create_dir_all(&root).expect("temp root");
-    TempDir(root)
+#[test]
+fn fixture_root_claims_and_cleans_owned_root() {
+    let root = temp_dir("control");
+    let path = root.to_path_buf();
+    assert!(path.is_dir(), "owned root should be created");
+    let marker = root.marker_path().to_path_buf();
+    assert!(marker.is_file(), "ownership marker should exist");
+    assert_eq!(
+        fs::read_to_string(&marker).expect("ownership marker readable"),
+        root.token()
+    );
+    fs::write(root.join("owned-file"), b"owned").expect("owned file should write");
+    drop(root);
+    if common::fixture::cleanup_supported() {
+        assert!(!path.exists(), "owned root should be removed on drop");
+        assert!(
+            !marker.exists(),
+            "ownership marker should be removed on drop"
+        );
+    } else {
+        assert!(path.is_dir(), "unsupported platforms must fail closed");
+        assert!(marker.is_file(), "ownership marker must be preserved");
+    }
 }
 
 fn origin() -> Origin {
@@ -239,6 +280,7 @@ fn goal(name: &str, conclusion: Term) -> Obligation {
     )
 }
 
+#[cfg(unix)]
 fn is_prohibited_control(ch: char) -> bool {
     matches!(
         ch,
@@ -254,6 +296,7 @@ fn is_prohibited_control(ch: char) -> bool {
     )
 }
 
+#[cfg(unix)]
 fn non_comment_directives(script: &str) -> Vec<String> {
     let clean = script
         .split('\n')
@@ -289,6 +332,7 @@ fn non_comment_directives(script: &str) -> Vec<String> {
     directives
 }
 
+#[cfg(unix)]
 fn assert_declaration_free_script(script: &str, conclusion: bool) {
     let lines: Vec<&str> = script.split('\n').collect();
     assert_eq!(
@@ -351,21 +395,47 @@ fn run_fixture(fixture: &Path, script_path: &Path) -> std::process::Output {
 }
 
 #[cfg(unix)]
+fn assert_fixture_refusal(output: &std::process::Output, expected_message: &str, label: &str) {
+    assert_eq!(
+        output.status.code(),
+        Some(2),
+        "fixture {label} refusal exit code: stderr={}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        output.stdout,
+        b"",
+        "fixture {label} refusal must write no stdout: {:?}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
+        format!("{expected_message}\n"),
+        "fixture {label} exact refusal stderr"
+    );
+}
+
+#[cfg(unix)]
 fn evaluate_fixture(fixture: &Path, script: &str, root: &Path, label: &str) -> String {
     let script_path = root.join(format!("{label}.smt2"));
     fs::write(&script_path, script).expect("fixture script write");
     let output = run_fixture(fixture, &script_path);
-    assert!(
-        output.status.success(),
-        "fixture rejected {label}: stderr={} script:\n{script}",
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "fixture {label} exit code (stderr={})",
         String::from_utf8_lossy(&output.stderr)
     );
+    assert_eq!(output.stderr, b"", "fixture {label} stderr");
     let stdout = String::from_utf8_lossy(&output.stdout);
     let status = stdout.lines().next().unwrap_or("").trim();
-    match status {
-        "sat" | "unsat" => status.to_string(),
+    let expected_stdout = match status {
+        "sat" => "sat\n(model\n  (define-fun x () Int 1)\n)\n",
+        "unsat" => "unsat\n",
         other => panic!("unexpected fixture status {other:?}: stdout={stdout:?}"),
-    }
+    };
+    assert_eq!(stdout, expected_stdout, "fixture {label} exact stdout");
+    status.to_string()
 }
 
 #[cfg(all(unix, feature = "amari"))]
@@ -441,11 +511,10 @@ fn comment_aware_fixture_rejects_short_circuit_unsupported_operands() {
         let script_path = root.join(format!("{label}.smt2"));
         fs::write(&script_path, &script).expect("write unsupported fixture");
         let output = run_fixture(&fixture, &script_path);
-        assert_eq!(
-            output.status.code(),
-            Some(2),
-            "unsupported operand must be rejected before check-sat: {label}: {}",
-            String::from_utf8_lossy(&output.stderr)
+        assert_fixture_refusal(
+            &output,
+            "unsupported boolean expression: 'unsupported_atom'",
+            label,
         );
     }
 }
@@ -469,6 +538,21 @@ fn smt_metadata_cannot_inject_directives_or_promote_false() {
             let obligation = goal(name, Term::bool(conclusion));
             let bundle = ObligationBundle::new("bound_bundle", origin()).with(obligation.clone());
             let (result, row, report) = run_bound_smt(&bundle, &root.join(label), &fixture);
+            if conclusion {
+                common::execution::assert_smt(
+                    &result,
+                    ExecutionStatus::Unsat,
+                    common::execution::SMT_UNSAT,
+                    "text injection unsat control",
+                );
+            } else {
+                common::execution::assert_smt(
+                    &result,
+                    ExecutionStatus::Sat,
+                    "sat\n(model\n  (define-fun x () Int 1)\n)\n",
+                    "text injection sat control",
+                );
+            }
             let promotion = karpal_verify::three_tier_report(&bundle, &[], Some(&report));
             assert_eq!(promotion.obligations.len(), 1);
             let entry = &promotion.obligations[0];
@@ -545,14 +629,17 @@ fn smt_metadata_is_single_line_and_direction_safe() {
     )
     .expect("commented fixture write");
     let output = run_fixture(&fixture, &commented_only);
-    assert!(
-        output.status.success(),
+    assert_eq!(
+        output.status.code(),
+        Some(0),
         "comment lines must be ignored; stderr={}",
         String::from_utf8_lossy(&output.stderr)
     );
+    assert_eq!(output.stderr, b"", "comment lines must write no stderr");
     assert_eq!(
-        String::from_utf8_lossy(&output.stdout).lines().next(),
-        Some("sat")
+        String::from_utf8_lossy(&output.stdout),
+        "sat\n(model\n  (define-fun x () Int 1)\n)\n",
+        "comment lines exact positive stdout"
     );
 
     let unsupported = root.join("unsupported.smt2");
@@ -562,11 +649,10 @@ fn smt_metadata_is_single_line_and_direction_safe() {
     )
     .expect("unsupported fixture write");
     let output = run_fixture(&fixture, &unsupported);
-    assert!(
-        !output.status.success(),
-        "fixture must reject unsupported input, stdout={:?} stderr={:?}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
+    assert_fixture_refusal(
+        &output,
+        "unsupported boolean expression: 'unsupported_atom'",
+        "unsupported",
     );
 
     let payloads: &[(&str, &str)] = &[

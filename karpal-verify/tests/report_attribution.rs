@@ -3,6 +3,8 @@
 
 #![cfg(feature = "std")]
 
+mod common;
+
 #[cfg(unix)]
 use std::{
     fs,
@@ -12,15 +14,12 @@ use std::{
 
 #[cfg(unix)]
 use karpal_verify::{
-    ArtifactLayout, CommandKind, DryRunner, ExecutionAuthority, ExecutionResult, HasIdentity,
-    InvocationPlan, LeanConfig, LocalProcessRunner, Obligation, ObligationBundle, Origin,
-    SlotCheck, SmtConfig, Term, VerificationReport, VerificationSession, VerificationTier,
-    VerifierRunner, dry_run_bundle_artifacts, dry_run_report, execute_report,
+    ArtifactLayout, CommandKind, DryRunner, ExecutionAuthority, ExecutionResult, ExecutionStatus,
+    HasIdentity, InvocationPlan, LeanConfig, LocalProcessRunner, OUTPUT_CAP, Obligation,
+    ObligationBundle, Origin, SlotCheck, SmtConfig, Term, VerificationReport, VerificationSession,
+    VerificationTier, VerifierRunner, dry_run_bundle_artifacts, dry_run_report, execute_report,
     export_lean_bundle_structured, write_bundle_artifacts,
 };
-
-#[cfg(unix)]
-static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
 
 #[cfg(unix)]
 struct SentinelAlloc;
@@ -47,36 +46,12 @@ unsafe impl std::alloc::GlobalAlloc for SentinelAlloc {
 static ATTRIBUTION_ALLOCATOR: SentinelAlloc = SentinelAlloc;
 
 #[cfg(unix)]
-struct TempDir(PathBuf);
-
-#[cfg(unix)]
-impl TempDir {
-    fn new(label: &str) -> Self {
-        let base = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-        let pid = std::process::id();
-        for attempt in 0..1024 {
-            let id = base + attempt;
-            let root =
-                std::env::temp_dir().join(format!("karpal-verify-attribution-{label}-{pid}-{id}"));
-            match fs::create_dir(&root) {
-                Ok(()) => return Self(root),
-                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                Err(error) => panic!("attribution temp root {}: {error}", root.display()),
-            }
-        }
-        panic!("could not claim attribution temp root for {label}");
-    }
-
-    fn path(&self) -> &Path {
-        &self.0
-    }
-}
-
-#[cfg(unix)]
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
+fn temp_dir(label: &str) -> common::fixture::OwnedFixtureDir {
+    let pid = std::process::id();
+    common::fixture::claim_unique("report-attribution", |id| {
+        let base = format!("karpal-verify-attribution-{label}-{pid}");
+        std::env::temp_dir().join(common::fixture::candidate_name(&base, id))
+    })
 }
 
 #[cfg(unix)]
@@ -122,13 +97,8 @@ fn write_tool(root: &Path, name: &str, body: &str) -> PathBuf {
 }
 
 #[cfg(unix)]
-fn shell_quote(value: &str) -> String {
-    value.replace('\'', "'\\''")
-}
-
-#[cfg(unix)]
 struct Fixture {
-    _root: TempDir,
+    _root: common::fixture::OwnedFixtureDir,
     report: VerificationReport,
     alpha_line: usize,
     beta_line: usize,
@@ -143,7 +113,7 @@ fn fixture_for_bundle<F>(label: &str, bundle: ObligationBundle, make_output: F) 
 where
     F: FnOnce(usize, usize) -> String,
 {
-    let root = TempDir::new(label);
+    let root = temp_dir(label);
     let export = export_lean_bundle_structured("M", &bundle).expect("canonical export");
     let alpha = export
         .theorem_for_obligation("alpha")
@@ -160,20 +130,19 @@ where
     let smt_tool = write_tool(
         root.path(),
         "smt-tool.sh",
-        "cat \"$1\" >/dev/null\nprintf 'unsat\\n'\nexit 0\n",
+        "cat \"$1\" >/dev/null || exit $?\nprintf 'unsat\\n'\nexit 0\n",
     );
+    fs::write(root.path().join("lean-output"), format!("{lean_stdout}\n"))
+        .expect("lean fixture output should be written");
     let lean_tool = write_tool(
         root.path(),
         "lean-tool.sh",
-        &format!(
-            "cat \"$1\" >/dev/null\nprintf '%s\\n' '{}'\nexit 0\n",
-            shell_quote(&lean_stdout)
-        ),
+        "cat \"$1\" >/dev/null || exit $?\ncat \"${0%/*}/lean-output\" || exit $?\nexit 0\n",
     );
     let kani_tool = write_tool(
         root.path(),
         "kani-tool.sh",
-        "cat \"$3\" >/dev/null\nprintf 'VERIFICATION:- SUCCESSFUL\\n'\nexit 0\n",
+        "cat \"$3\" >/dev/null || exit $?\nprintf 'VERIFICATION:- SUCCESSFUL\\n'\nexit 0\n",
     );
     let mut artifacts = write_bundle_artifacts(
         &bundle,
@@ -189,6 +158,11 @@ where
         }
     }
     let report = execute_report(&bundle, &artifacts, &LocalProcessRunner::new());
+    common::execution::assert_fixture_report_controls(
+        &report,
+        &lean_stdout,
+        "fixture report controls",
+    );
     Fixture {
         _root: root,
         report,
@@ -849,15 +823,37 @@ fn receipt_statement_and_transcript_precedence_is_preserved() {
         ("exit-1", "exit 1", false),
         ("over-cap", "printf '%4194500s' ' '; exit 0", true),
     ] {
+        fs::write(
+            fixture._root.path().join("lean-output"),
+            format!("{warning_line}\n"),
+        )
+        .expect("lean fixture output should be written");
         write_tool(
             fixture._root.path(),
             "lean-tool.sh",
             &format!(
-                "cat \"$1\" >/dev/null\nprintf '%s\\n' '{}'\n{suffix}\n",
-                shell_quote(&warning_line)
+                "fx() {{ echo \"fixture-failure: $1\" >&2; exit 97; }}\ncat \"$1\" >/dev/null || fx cat-input\ncat \"${{0%/*}}/lean-output\" || fx cat-output\n{suffix}\n"
             ),
         );
         let raw = LocalProcessRunner::new().run(&base_plan);
+        if label == "exit-1" {
+            common::execution::assert_process_failure(
+                &raw,
+                1,
+                &format!("{warning_line}\n"),
+                ExecutionStatus::Failure,
+                "report attribution exit-1 fixture",
+            );
+        } else {
+            let mut expected = format!("{warning_line}\n");
+            expected.push_str(&" ".repeat(OUTPUT_CAP - expected.len()));
+            common::execution::assert_execution(
+                &raw,
+                ExecutionStatus::Failure,
+                &expected,
+                "report attribution over-cap fixture",
+            );
+        }
         assert_eq!(
             raw.authority(),
             ExecutionAuthority::ObservedOnly,
@@ -1509,17 +1505,21 @@ fn mapping_validation_is_lazy_on_execution_changed() {
                 return DryRunner.run(plan);
             }
             let result = LocalProcessRunner::new().run(plan);
-            assert_eq!(result.stdout.len(), 65437);
+            common::execution::assert_lean_stdout(
+                &result,
+                &" ".repeat(65437),
+                "mapping-allocation Lean fixture",
+            );
             SENTINEL_ALLOCS.store(0, Ordering::Relaxed);
             result
         }
     }
-    let root = TempDir::new("single-validation");
+    let root = temp_dir("single-validation");
     let bundle = two_row_bundle();
     let lean_tool = write_tool(
         root.path(),
         "lean-tool.sh",
-        "cat \"$1\" >/dev/null\nprintf '%65437s' ' '\n",
+        "cat \"$1\" >/dev/null || exit $?\nprintf '%65437s' ' '\n",
     );
     let artifacts = write_bundle_artifacts(
         &bundle,

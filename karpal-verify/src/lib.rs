@@ -9,6 +9,16 @@
 
 #![cfg_attr(not(feature = "std"), no_std)]
 
+#[cfg(test)]
+extern crate self as karpal_verify;
+
+#[cfg(all(test, feature = "std"))]
+#[path = "../tests/common/execution.rs"]
+pub(crate) mod execution;
+#[cfg(all(test, feature = "std"))]
+#[path = "../tests/common/fixture.rs"]
+pub(crate) mod fixture;
+
 #[cfg(all(not(feature = "std"), feature = "alloc"))]
 extern crate alloc;
 

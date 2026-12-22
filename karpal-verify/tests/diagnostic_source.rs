@@ -3,11 +3,12 @@
 
 #![cfg(feature = "std")]
 
+mod common;
+
 #[cfg(unix)]
 use std::{
     fs,
     path::{Path, PathBuf},
-    sync::atomic::{AtomicUsize, Ordering},
 };
 
 #[cfg(unix)]
@@ -21,40 +22,12 @@ use karpal_verify::{
 use karpal_verify::parse_lean_output;
 
 #[cfg(unix)]
-static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
-
-#[cfg(unix)]
-struct TempDir(PathBuf);
-
-#[cfg(unix)]
-impl TempDir {
-    fn new(label: &str) -> Self {
-        let base = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-        let pid = std::process::id();
-        for attempt in 0..1024 {
-            let id = base + attempt;
-            let root = std::env::temp_dir().join(format!(
-                "karpal-verify-diagnostic-source-{label}-{pid}-{id}"
-            ));
-            match fs::create_dir(&root) {
-                Ok(()) => return Self(root),
-                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                Err(error) => panic!("diagnostic source temp root {}: {error}", root.display()),
-            }
-        }
-        panic!("could not claim diagnostic source temp root for {label}");
-    }
-
-    fn path(&self) -> &Path {
-        &self.0
-    }
-}
-
-#[cfg(unix)]
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
+fn temp_dir(label: &str) -> common::fixture::OwnedFixtureDir {
+    let pid = std::process::id();
+    common::fixture::claim_unique("diagnostic-source", |id| {
+        let base = format!("karpal-verify-diagnostic-source-{label}-{pid}");
+        std::env::temp_dir().join(common::fixture::candidate_name(&base, id))
+    })
 }
 
 #[cfg(unix)]
@@ -91,13 +64,8 @@ fn write_tool(root: &Path, name: &str, body: &str) -> PathBuf {
 }
 
 #[cfg(unix)]
-fn shell_quote(value: &str) -> String {
-    value.replace('\'', "'\\''")
-}
-
-#[cfg(unix)]
 struct Fixture {
-    _root: TempDir,
+    _root: common::fixture::OwnedFixtureDir,
     report: VerificationReport,
     alpha_line: usize,
     alpha_witness: String,
@@ -109,7 +77,7 @@ fn fixture_with_digest<F>(label: &str, make_output: F) -> Fixture
 where
     F: FnOnce(usize, usize, &str) -> String,
 {
-    let root = TempDir::new(label);
+    let root = temp_dir(label);
     let bundle = two_row_bundle();
     let export = export_lean_bundle_structured("M", &bundle).expect("canonical export");
     let alpha = export
@@ -123,18 +91,18 @@ where
     let smt_tool = write_tool(
         root.path(),
         "smt-tool.sh",
-        "cat \"$1\" >/dev/null\nprintf 'unsat\\n'\nexit 0\n",
+        "cat \"$1\" >/dev/null || exit $?\nprintf 'unsat\\n'\nexit 0\n",
     );
     let lean_tool = root.path().join("lean-tool.sh");
     write_tool(
         root.path(),
         "lean-tool.sh",
-        "cat \"$1\" >/dev/null\nprintf 'pending\\n'\nexit 0\n",
+        "cat \"$1\" >/dev/null || exit $?\nprintf 'pending\\n'\nexit 0\n",
     );
     let kani_tool = write_tool(
         root.path(),
         "kani-tool.sh",
-        "cat \"$3\" >/dev/null\nprintf 'VERIFICATION:- SUCCESSFUL\\n'\nexit 0\n",
+        "cat \"$3\" >/dev/null || exit $?\nprintf 'VERIFICATION:- SUCCESSFUL\\n'\nexit 0\n",
     );
     let mut artifacts = write_bundle_artifacts(
         &bundle,
@@ -161,15 +129,19 @@ where
         .input_digests()[0]
         .clone();
     let lean_stdout = make_output(alpha_line, beta_line, &source_digest);
+    fs::write(root.path().join("lean-output"), format!("{lean_stdout}\n"))
+        .expect("lean fixture output should be written");
     write_tool(
         root.path(),
         "lean-tool.sh",
-        &format!(
-            "cat \"$1\" >/dev/null\nprintf '%s\\n' '{}'\nexit 0\n",
-            shell_quote(&lean_stdout)
-        ),
+        "cat \"$1\" >/dev/null || exit $?\ncat \"${0%/*}/lean-output\" || exit $?\nexit 0\n",
     );
     let report = execute_report(&bundle, &artifacts, &LocalProcessRunner::new());
+    common::execution::assert_fixture_report_controls(
+        &report,
+        &lean_stdout,
+        "fixture report controls",
+    );
     Fixture {
         _root: root,
         report,
@@ -265,26 +237,25 @@ fn foreign_module_diagnostic_is_retained_but_not_attributed() {
 #[cfg(unix)]
 #[test]
 fn foreign_diagnostic_sidecar_is_not_attributed() {
-    let root = TempDir::new("sidecar");
+    let root = temp_dir("sidecar");
     let bundle = two_row_bundle();
     let smt_tool = write_tool(
         root.path(),
         "smt-tool.sh",
-        "cat \"$1\" >/dev/null\nprintf 'unsat\\n'\nexit 0\n",
+        "cat \"$1\" >/dev/null || exit $?\nprintf 'unsat\\n'\nexit 0\n",
     );
     let kani_tool = write_tool(
         root.path(),
         "kani-tool.sh",
-        "cat \"$3\" >/dev/null\nprintf 'VERIFICATION:- SUCCESSFUL\\n'\nexit 0\n",
+        "cat \"$3\" >/dev/null || exit $?\nprintf 'VERIFICATION:- SUCCESSFUL\\n'\nexit 0\n",
     );
     let line = "N.lean:5:1: error: type mismatch";
+    fs::write(root.path().join("lean-output"), format!("{line}\n"))
+        .expect("lean fixture output should be written");
     let lean_tool = write_tool(
         root.path(),
         "lean-tool.sh",
-        &format!(
-            "cat \"$1\" >/dev/null\nprintf '%s\\n' '{}'\nexit 0\n",
-            shell_quote(line)
-        ),
+        "cat \"$1\" >/dev/null || exit $?\ncat \"${0%/*}/lean-output\" || exit $?\nexit 0\n",
     );
     let session = VerificationSession::new(
         bundle,
@@ -300,6 +271,7 @@ fn foreign_diagnostic_sidecar_is_not_attributed() {
         .verify_with_ci_outputs(&runner)
         .expect("foreign verification session");
     let report = &output.report;
+    common::execution::assert_fixture_report_controls(report, line, "fixture report controls");
     let module = report.lean_module.as_ref().expect("module");
     assert_eq!(module.diagnostics, vec!["type mismatch".to_string()]);
     assert!(module.theorem_failures.is_empty());

@@ -3,6 +3,8 @@
 
 #![cfg(feature = "std")]
 
+mod common;
+
 use std::fs;
 
 use karpal_verify::{
@@ -11,9 +13,11 @@ use karpal_verify::{
 
 #[test]
 fn ci_manifest_links_follow_the_validated_lean_directory() {
-    let root =
-        std::env::temp_dir().join(format!("karpal-verify-session-ci-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&root);
+    let pid = std::process::id();
+    let root = common::fixture::claim_unique("session-ci", |id| {
+        let base = format!("karpal-verify-session-ci-{pid}");
+        std::env::temp_dir().join(common::fixture::candidate_name(&base, id))
+    });
     let mut layout = ArtifactLayout::new(&root);
     layout.lean_dir = root.join("lean-custom");
     let origin = Origin::new("karpal-verify", "session-ci");
@@ -48,6 +52,4 @@ fn ci_manifest_links_follow_the_validated_lean_directory() {
         markdown.contains(&format!("- Lean manifest: `{}`", custom_manifest.display())),
         "markdown must link the custom manifest path: {markdown}"
     );
-
-    let _ = fs::remove_dir_all(&root);
 }

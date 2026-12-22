@@ -3,22 +3,25 @@
 
 #![cfg(feature = "std")]
 
+mod common;
 #[path = "common/sh.rs"]
 mod sh;
 
-use std::{
-    fs,
-    ops::Deref,
-    path::{Path, PathBuf},
-};
+use std::fs;
+
+#[cfg(unix)]
+use std::path::{Path, PathBuf};
 
 use karpal_verify::{
-    ArtifactError, ArtifactKind, ArtifactLayout, Certificate, CommandKind, ExecutionResult,
-    ExecutionResultFields, ExecutionStatus, HasIdentity, InvocationPlan, LeanConfig,
-    LocalProcessRunner, Obligation, ObligationBundle, ObligationError, Origin, ProofBridge,
-    ProofEvidence, SmtCertificate, SmtConfig, Sort, SymbolDeclaration, Term, TrustError,
-    VerificationTier, VerifierRunner, dry_run_bundle_artifacts, execute_report, export_lean_bundle,
-    hash::sha256_hex, parse_smt_output, write_bundle_artifacts,
+    ArtifactError, ArtifactKind, ArtifactLayout, Certificate, CommandKind, HasIdentity, LeanConfig,
+    Obligation, ObligationBundle, ObligationError, Origin, ProofBridge, ProofEvidence,
+    SmtCertificate, SmtConfig, Sort, Term, TrustError, VerificationTier, dry_run_bundle_artifacts,
+    hash::sha256_hex, write_bundle_artifacts,
+};
+#[cfg(unix)]
+use karpal_verify::{
+    ExecutionResult, ExecutionResultFields, ExecutionStatus, InvocationPlan, LocalProcessRunner,
+    SymbolDeclaration, VerifierRunner, execute_report, export_lean_bundle, parse_smt_output,
 };
 
 fn origin() -> Origin {
@@ -64,33 +67,685 @@ impl WithConclusion for Obligation {
     }
 }
 
-struct TempDir(PathBuf);
+fn temp_dir(name: &str) -> common::fixture::OwnedFixtureDir {
+    let pid = std::process::id();
+    common::fixture::claim_unique("identity_binding", |id| {
+        let base = format!("karpal-verify-u10-{name}-{pid}");
+        std::env::temp_dir().join(common::fixture::candidate_name(&base, id))
+    })
+}
 
-impl Deref for TempDir {
-    type Target = Path;
+#[cfg(unix)]
+#[test]
+fn fixture_root_preserves_preexisting_sentinel() {
+    if std::env::var_os("KARPAL_FIXTURE_SENTINEL_CHILD").is_some() {
+        let label = std::env::var("KARPAL_FIXTURE_SENTINEL_LABEL").expect("sentinel child label");
+        let root = temp_dir(&label);
+        let owned = root.to_path_buf();
+        fs::write(root.join("owned-marker"), b"owned").expect("owned marker should write");
+        println!("KARPAL_SENTINEL_OWNED_ROOT={}", owned.display());
+        drop(root);
+        if common::fixture::cleanup_supported() {
+            assert!(
+                !owned.exists(),
+                "owned fixture root should be removed on drop"
+            );
+        } else {
+            assert!(
+                owned.is_dir(),
+                "unsupported platforms must preserve the claimed root"
+            );
+        }
+        return;
+    }
+    common::fixture::verify_preexisting_sentinel_survives(
+        "fixture_root_preserves_preexisting_sentinel",
+        "sentinel",
+        "karpal-verify-u10-sentinel-$$",
+    );
+}
 
-    fn deref(&self) -> &Path {
-        &self.0
+#[test]
+fn fixture_root_claims_and_cleans_owned_root() {
+    let root = temp_dir("control");
+    let path = root.to_path_buf();
+    assert!(path.is_dir(), "owned root should be created");
+    let marker = root.marker_path().to_path_buf();
+    assert!(marker.is_file(), "ownership marker should exist");
+    assert_eq!(
+        fs::read_to_string(&marker).expect("ownership marker readable"),
+        root.token()
+    );
+    fs::write(root.join("owned-file"), b"owned").expect("owned file should write");
+    drop(root);
+    if common::fixture::cleanup_supported() {
+        assert!(!path.exists(), "owned root should be removed on drop");
+        assert!(
+            !marker.exists(),
+            "ownership marker should be removed on drop"
+        );
+    } else {
+        assert!(path.is_dir(), "unsupported platforms must fail closed");
+        assert!(marker.is_file(), "ownership marker must be preserved");
     }
 }
 
-impl AsRef<Path> for TempDir {
-    fn as_ref(&self) -> &Path {
-        &self.0
+#[cfg(unix)]
+fn marker_for_root(root: &Path) -> PathBuf {
+    let name = root
+        .file_name()
+        .expect("fixture root should have a file name")
+        .to_string_lossy();
+    root.with_file_name(format!(".{name}.karpal-owner"))
+}
+
+#[cfg(unix)]
+fn claimed_child(parent: &Path, label: &str) -> common::fixture::OwnedFixtureDir {
+    let pid = std::process::id();
+    let mut first_attempt = true;
+    common::fixture::claim_unique("identity_binding", move |id| {
+        let base = format!("{label}-{pid}");
+        if id == 0 || first_attempt {
+            first_attempt = false;
+            parent.join(base)
+        } else {
+            parent.join(format!("{base}-{id}"))
+        }
+    })
+}
+
+#[cfg(unix)]
+#[test]
+fn fixture_root_rejects_empty_replacement_directory() {
+    let parent = temp_dir("guard_empty_replacement_parent");
+    let root = claimed_child(parent.path(), "guard_empty_replacement");
+    let path = root.path().to_path_buf();
+    let moved = parent.path().join("moved-original");
+    let marker = root.marker_path().to_path_buf();
+    assert!(
+        !moved.exists(),
+        "claimed parent must have no pre-existing sibling"
+    );
+    fs::rename(&path, &moved).expect("claimed root should move");
+    fs::create_dir(&path).expect("empty replacement directory should be created");
+    drop(root);
+    assert!(
+        path.is_dir(),
+        "empty replacement directory must survive a rejected cleanup"
+    );
+    assert_eq!(
+        fs::read_dir(&path)
+            .expect("empty replacement directory should be readable")
+            .count(),
+        0,
+        "empty replacement directory must remain empty"
+    );
+    assert!(moved.is_dir(), "renamed original root must also survive");
+    assert!(
+        marker.is_file(),
+        "ownership marker survives a rejected cleanup"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn fixture_root_preserves_unowned_marker() {
+    let parent = temp_dir("guard_unowned_marker_parent");
+    let label = "guard_unowned_marker";
+    let pid = std::process::id();
+    let first_root = parent.path().join(format!("{label}-{pid}"));
+    let foreign_marker = marker_for_root(&first_root);
+    let foreign_content = b"foreign-owner\n";
+    fs::write(&foreign_marker, foreign_content).expect("foreign marker should write");
+    let root = claimed_child(parent.path(), label);
+    let claimed = root.path().to_path_buf();
+    assert!(
+        !first_root.exists(),
+        "id-0 root must never remain created when its marker is unowned"
+    );
+    assert_eq!(
+        fs::read(&foreign_marker).expect("foreign marker should remain readable"),
+        foreign_content,
+        "foreign marker content must be unchanged after claim"
+    );
+    assert_ne!(
+        claimed.as_path(),
+        first_root.as_path(),
+        "claim must skip the candidate with a pre-existing marker"
+    );
+    drop(root);
+    assert_eq!(
+        fs::read(&foreign_marker).expect("foreign marker should remain readable after drop"),
+        foreign_content,
+        "foreign marker content must be unchanged after drop"
+    );
+    assert!(
+        !first_root.exists(),
+        "id-0 root must never be created when its marker is unowned"
+    );
+}
+
+#[cfg(all(unix, target_os = "linux"))]
+#[test]
+fn fixture_root_rejects_swap_during_clearing() {
+    if !common::fixture::cleanup_supported() {
+        println!(
+            "fixture_root_rejects_swap_during_clearing skipped: fixture cleanup requires verified handle identity"
+        );
+        return;
+    }
+    let parent = temp_dir("guard_swap_clear_parent");
+    let root = claimed_child(parent.path(), "guard_swap_clear");
+    let canonical_root = fs::canonicalize(root.path()).expect("claimed root should canonicalize");
+    let marker = root.marker_path().to_path_buf();
+    let moved = canonical_root
+        .parent()
+        .expect("claimed root should have a parent")
+        .join("moved-original");
+    assert!(
+        !moved.exists(),
+        "claimed parent must have no pre-existing sibling"
+    );
+    fs::write(root.join("owned-file"), b"owned").expect("owned file should write");
+    let mut after_clear = |canonical: &Path| {
+        fs::rename(canonical, &moved).expect("claimed root should move during clearing");
+        fs::create_dir(canonical).expect("empty replacement should be created during clearing");
+    };
+    let cleaned = root.cleanup_with(common::fixture::CleanupHooks {
+        after_clear: Some(&mut after_clear),
+        before_marker_removal: None,
+    });
+    drop(root);
+    assert!(
+        !cleaned,
+        "cleanup must reject a root swapped during clearing"
+    );
+    assert!(
+        canonical_root.is_dir(),
+        "empty replacement directory must survive rejected cleanup"
+    );
+    assert_eq!(
+        fs::read_dir(&canonical_root)
+            .expect("empty replacement directory should be readable")
+            .count(),
+        0,
+        "empty replacement directory must remain empty"
+    );
+    assert!(moved.is_dir(), "renamed original root must also survive");
+    assert!(
+        marker.is_file(),
+        "ownership marker survives a rejected cleanup"
+    );
+}
+
+#[cfg(all(unix, target_os = "linux"))]
+#[test]
+fn fixture_root_preserves_swapped_marker_before_removal() {
+    if !common::fixture::cleanup_supported() {
+        println!(
+            "fixture_root_preserves_swapped_marker_before_removal skipped: fixture cleanup requires verified handle identity"
+        );
+        return;
+    }
+    let parent = temp_dir("guard_swap_marker_parent");
+    let root = claimed_child(parent.path(), "guard_swap_marker");
+    let canonical_marker =
+        fs::canonicalize(root.marker_path()).expect("marker should canonicalize");
+    // This control overwrites the marker in place, so it demonstrates the
+    // token comparison, not the identity comparison (in-place writes keep the
+    // inode). The node-identity comparison is exercised by the retargeted-alias
+    // controls.
+    let mut before_marker_removal = |marker_path: &Path| {
+        fs::write(marker_path, b"foreign-marker")
+            .expect("foreign marker content should be written");
+    };
+    let cleaned = root.cleanup_with(common::fixture::CleanupHooks {
+        after_clear: None,
+        before_marker_removal: Some(&mut before_marker_removal),
+    });
+    drop(root);
+    assert!(
+        !cleaned,
+        "cleanup must reject a marker swapped before removal"
+    );
+    assert_eq!(
+        fs::read(&canonical_marker).expect("foreign marker must survive rejected cleanup"),
+        b"foreign-marker",
+        "foreign marker content must be preserved"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn fixture_root_preserves_root_after_alias_retarget_empty_replacement() {
+    use std::os::unix::fs::symlink;
+
+    if !common::fixture::cleanup_supported() {
+        println!(
+            "fixture_root_preserves_root_after_alias_retarget_empty_replacement skipped: fixture cleanup requires verified handle identity"
+        );
+        return;
+    }
+    let parent = temp_dir("alias_empty_parent");
+    let a = parent.path().join("a");
+    let b = parent.path().join("b");
+    let alias = parent.path().join("alias");
+    fs::create_dir(&a).expect("directory a");
+    fs::create_dir(&b).expect("directory b");
+    symlink(&a, &alias).expect("alias symlink to a");
+    let root = common::fixture::claim_unique("identity_binding", |_| alias.join("root"));
+    fs::write(root.join("owned"), b"untouched").expect("owned data should write");
+    let token = root.token().to_string();
+    let b_marker = b.join(".root.karpal-owner");
+    fs::hard_link(root.marker_path(), &b_marker).expect("marker hard link into b");
+    fs::create_dir(b.join("root")).expect("empty replacement b/root");
+    fs::remove_file(&alias).expect("remove alias to a");
+    symlink(&b, &alias).expect("retarget alias to b");
+    drop(root);
+    assert_eq!(
+        fs::read(a.join("root").join("owned")).expect("original data must survive"),
+        b"untouched",
+        "duplicate original data must be preserved in a/root"
+    );
+    assert_eq!(
+        fs::read_to_string(a.join(".root.karpal-owner")).expect("original marker must survive"),
+        token,
+        "original marker in a must be preserved"
+    );
+    assert!(
+        b.join("root").is_dir(),
+        "replacement b/root must survive rejected cleanup"
+    );
+    assert_eq!(
+        fs::read_dir(b.join("root"))
+            .expect("replacement directory readable")
+            .count(),
+        0,
+        "replacement b/root must remain empty"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn fixture_root_preserves_moved_root_after_alias_retarget() {
+    use std::os::unix::fs::symlink;
+
+    if !common::fixture::cleanup_supported() {
+        println!(
+            "fixture_root_preserves_moved_root_after_alias_retarget skipped: fixture cleanup requires verified handle identity"
+        );
+        return;
+    }
+    let parent = temp_dir("alias_moved_parent");
+    let a = parent.path().join("a");
+    let b = parent.path().join("b");
+    let alias = parent.path().join("alias");
+    fs::create_dir(&a).expect("directory a");
+    fs::create_dir(&b).expect("directory b");
+    symlink(&a, &alias).expect("alias symlink to a");
+    let root = common::fixture::claim_unique("identity_binding", |_| alias.join("root"));
+    fs::write(root.join("owned"), b"untouched").expect("owned data should write");
+    let token = root.token().to_string();
+    let b_marker = b.join(".root.karpal-owner");
+    fs::hard_link(root.marker_path(), &b_marker).expect("marker hard link into b");
+    fs::rename(a.join("root"), b.join("root")).expect("move original root to b");
+    fs::create_dir(a.join("root")).expect("empty replacement a/root");
+    fs::remove_file(&alias).expect("remove alias to a");
+    symlink(&b, &alias).expect("retarget alias to b");
+    drop(root);
+    assert_eq!(
+        fs::read(b.join("root").join("owned")).expect("moved original data must survive"),
+        b"untouched",
+        "original data now at b/root must remain intact"
+    );
+    assert_eq!(
+        fs::read_to_string(a.join(".root.karpal-owner")).expect("original marker must survive"),
+        token,
+        "original marker in a must be preserved"
+    );
+    assert!(
+        a.join("root").is_dir(),
+        "replacement a/root must survive rejected cleanup"
+    );
+    assert_eq!(
+        fs::read_dir(a.join("root"))
+            .expect("replacement directory readable")
+            .count(),
+        0,
+        "replacement a/root must remain empty"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn fixture_root_rejects_replacement_identity() {
+    let parent = temp_dir("guard_replacement_parent");
+    let root = claimed_child(parent.path(), "guard_replacement");
+    let path = root.path().to_path_buf();
+    let moved = parent.path().join("moved-original");
+    let marker = root.marker_path().to_path_buf();
+    assert!(
+        !moved.exists(),
+        "claimed parent must have no pre-existing sibling"
+    );
+    fs::rename(&path, &moved).expect("claimed root should move");
+    fs::create_dir(&path).expect("replacement directory should be created");
+    fs::write(path.join("not-owned"), b"keep").expect("replacement sentinel should be written");
+    drop(root);
+    assert_eq!(
+        fs::read(path.join("not-owned")).expect("replacement sentinel must survive drop"),
+        b"keep"
+    );
+    assert!(moved.is_dir(), "renamed original root must also survive");
+    assert!(
+        marker.is_file(),
+        "ownership marker survives a rejected cleanup"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn fixture_root_rejects_symlink_identity() {
+    use std::os::unix::fs::symlink;
+
+    let parent = temp_dir("guard_symlink_parent");
+    let root = claimed_child(parent.path(), "guard_symlink");
+    let path = root.path().to_path_buf();
+    let moved = parent.path().join("moved-original");
+    let target = parent.path().join("target");
+    assert!(
+        !moved.exists(),
+        "claimed parent must have no pre-existing sibling"
+    );
+    assert!(
+        !target.exists(),
+        "claimed parent must have no pre-existing target"
+    );
+    fs::rename(&path, &moved).expect("claimed root should move");
+    fs::create_dir(&target).expect("symlink target should be created");
+    fs::write(target.join("not-owned"), b"keep").expect("target sentinel should be written");
+    symlink(&target, &path).expect("replacement symlink should be created");
+    drop(root);
+    assert_eq!(
+        fs::read(target.join("not-owned")).expect("symlink target sentinel must survive drop"),
+        b"keep"
+    );
+    assert!(
+        fs::symlink_metadata(&path)
+            .expect("planted symlink should remain")
+            .file_type()
+            .is_symlink(),
+        "replacement symlink must not be treated as owned"
+    );
+    assert!(moved.is_dir(), "renamed original root must also survive");
+}
+
+#[cfg(unix)]
+#[test]
+fn fixture_root_rejects_reused_inode_replacement() {
+    let parent = temp_dir("guard_inode_reuse_parent");
+    let root = claimed_child(parent.path(), "guard_inode_reuse");
+    let path = root.path().to_path_buf();
+    fs::remove_dir(&path).expect("claimed empty root should be removed");
+    // Recreating at the same path may reuse the old inode. The open handle
+    // must still detect that the original directory is gone.
+    fs::create_dir(&path).expect("replacement at same path should be created");
+    fs::write(path.join("not-owned"), b"keep").expect("replacement sentinel should be written");
+    drop(root);
+    assert_eq!(
+        fs::read(path.join("not-owned")).expect("replacement sentinel must survive drop"),
+        b"keep"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn fixture_root_fails_closed_without_handle_identity() {
+    let parent = temp_dir("guard_fail_closed_parent");
+    let root = common::fixture::claim_unique_without_handle_identity("fail-closed", |id| {
+        parent
+            .path()
+            .join(format!("node-{}-{id}", std::process::id()))
+    });
+    let path = root.path().to_path_buf();
+    let marker = root.marker_path().to_path_buf();
+    fs::write(root.join("owned-file"), b"owned").expect("owned file should write");
+    drop(root);
+    assert!(
+        path.is_dir(),
+        "without handle-relative identity cleanup must fail closed"
+    );
+    assert_eq!(
+        fs::read(path.join("owned-file")).expect("owned data must survive fail-closed drop"),
+        b"owned"
+    );
+    assert!(
+        marker.is_file(),
+        "ownership marker must survive fail-closed drop"
+    );
+}
+
+#[cfg(not(unix))]
+#[test]
+fn fixture_root_fails_closed_on_non_unix() {
+    let root = temp_dir("guard_non_unix");
+    let path = root.to_path_buf();
+    let marker = root.marker_path().to_path_buf();
+    fs::write(root.join("owned-file"), b"owned").expect("owned file should write");
+    drop(root);
+    assert!(path.is_dir(), "non-Unix must not recursively clean up");
+    assert_eq!(
+        fs::read(path.join("owned-file")).expect("owned data must survive non-Unix drop"),
+        b"owned"
+    );
+    assert!(
+        marker.is_file(),
+        "ownership marker must survive non-Unix drop"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn fixture_root_rejects_tampered_marker() {
+    let root = temp_dir("guard_marker");
+    let path = root.path().to_path_buf();
+    let marker = root.marker_path().to_path_buf();
+    fs::write(root.join("owned-file"), b"owned").expect("owned file should write");
+    fs::write(&marker, b"replaced-marker").expect("marker tamper should write");
+    drop(root);
+    assert_eq!(
+        fs::read(path.join("owned-file")).expect("owned data must survive marker tamper"),
+        b"owned"
+    );
+    assert!(path.is_dir(), "root must not be removed on marker mismatch");
+    fs::remove_file(path.join("owned-file")).expect("test-owned file should be removable");
+    fs::remove_dir(&path).expect("test-created empty root should be removable");
+    fs::remove_file(&marker).expect("test-created marker should be removable");
+}
+
+#[cfg(unix)]
+#[test]
+fn sh_fixture_rejects_replacement_and_symlink_identity() {
+    use std::os::unix::fs::symlink;
+
+    {
+        let _data = sh::acquire();
+        let parent = temp_dir("sh_replacement_parent");
+        let tool = sh::sh_tool("printf 'unsat\\n'\nexit 0\n");
+        let root = tool
+            .parent()
+            .expect("sh tool should live in claimed root")
+            .to_path_buf();
+        let marker = marker_for_root(&root);
+        let moved = parent.path().join("moved-original");
+        assert!(
+            !moved.exists(),
+            "claimed parent must have no pre-existing sibling"
+        );
+        fs::rename(&root, &moved).expect("sh root should move");
+        fs::create_dir(&root).expect("replacement directory should be created");
+        fs::write(root.join("not-owned"), b"keep").expect("replacement sentinel should be written");
+        sh::cleanup();
+        assert_eq!(
+            fs::read(root.join("not-owned")).expect("sh replacement sentinel must survive cleanup"),
+            b"keep"
+        );
+        assert!(moved.is_dir(), "renamed original sh root must survive");
+        fs::remove_file(root.join("not-owned")).expect("test replacement sentinel removable");
+        fs::remove_dir(&root).expect("test replacement root removable");
+        fs::remove_file(&marker).expect("test replacement marker removable");
+    }
+    {
+        let _data = sh::acquire();
+        let parent = temp_dir("sh_symlink_parent");
+        let tool = sh::sh_tool("printf 'unsat\\n'\nexit 0\n");
+        let root = tool
+            .parent()
+            .expect("sh tool should live in claimed root")
+            .to_path_buf();
+        let marker = marker_for_root(&root);
+        let moved = parent.path().join("moved-original");
+        let target = parent.path().join("target");
+        assert!(
+            !moved.exists(),
+            "claimed parent must have no pre-existing sibling"
+        );
+        assert!(
+            !target.exists(),
+            "claimed parent must have no pre-existing target"
+        );
+        fs::rename(&root, &moved).expect("sh root should move");
+        fs::create_dir(&target).expect("symlink target should be created");
+        fs::write(target.join("not-owned"), b"keep").expect("target sentinel should be written");
+        symlink(&target, &root).expect("replacement symlink should be created");
+        sh::cleanup();
+        assert_eq!(
+            fs::read(target.join("not-owned"))
+                .expect("symlink target sentinel must survive cleanup"),
+            b"keep"
+        );
+        assert!(
+            fs::symlink_metadata(&root)
+                .expect("planted symlink should remain")
+                .file_type()
+                .is_symlink(),
+            "sh cleanup must reject a symlink identity"
+        );
+        assert!(moved.is_dir(), "renamed original sh root must survive");
+        let _ = fs::remove_file(&root);
+        let _ = fs::remove_file(&marker);
     }
 }
 
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
+#[cfg(unix)]
+#[test]
+fn sh_cleanup_before_setup_does_not_initialize_root() {
+    let _data = sh::acquire();
+    sh::cleanup();
+    let tmp = std::env::temp_dir();
+    let prefix = format!("karpal-verify-sh-{}-", std::process::id());
+    let owned_roots = || {
+        fs::read_dir(&tmp)
+            .expect("temp dir readable")
+            .filter_map(|entry| entry.ok())
+            .filter_map(|entry| {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                name.starts_with(&prefix).then_some(name)
+            })
+            .collect::<Vec<_>>()
+    };
+    let before = owned_roots();
+    sh::cleanup();
+    let after = owned_roots();
+    assert_eq!(
+        before, after,
+        "cleanup must never initialize or claim a fixture root"
+    );
 }
 
-fn temp_dir(name: &str) -> TempDir {
-    let dir = std::env::temp_dir().join(format!("karpal-verify-u10-{name}-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).expect("temporary directory should be created");
-    TempDir(dir)
+#[cfg(unix)]
+#[test]
+fn sh_fixture_preserves_legacy_pid_sentinel() {
+    if std::env::var_os("KARPAL_SH_SENTINEL_CHILD").is_some() {
+        let _data = sh::acquire();
+        let tool = sh::sh_tool("printf 'unsat\\n'\nexit 0\n");
+        let root = tool
+            .parent()
+            .expect("sh tool should live in claimed root")
+            .to_path_buf();
+        assert!(
+            root.file_name()
+                .expect("sh root name")
+                .to_string_lossy()
+                .starts_with("karpal-verify-sh-"),
+            "sh fixture must use a unique claimed root: {}",
+            root.display()
+        );
+        println!("KARPAL_SH_OWNED_ROOT={}", root.display());
+        sh::cleanup();
+        if common::fixture::cleanup_supported() {
+            assert!(!root.exists(), "claimed sh root should be removed");
+        } else {
+            assert!(
+                root.is_dir(),
+                "unsupported platforms must preserve the claimed sh root"
+            );
+        }
+        return;
+    }
+
+    let parent = common::fixture::claim_unique("sh-sentinel-parent", |id| {
+        std::env::temp_dir().join(format!(
+            "karpal-verify-u39-sh-sentinel-{}-{id}",
+            std::process::id()
+        ))
+    });
+    let parent_path =
+        fs::canonicalize(parent.path()).unwrap_or_else(|_| parent.path().to_path_buf());
+    let script = "set -eu\n\
+                  p=\"$TMPDIR/karpal-verify-$$\"\n\
+                  mkdir \"$p\"\n\
+                  printf 'keep\\n' > \"$p/not-owned\"\n\
+                  printf '%s\\n' \"$p\" > \"$TMPDIR/sentinel-path\"\n\
+                  exec \"$1\" --exact \"$2\" --nocapture\n";
+    let exe = std::env::current_exe().expect("current test binary");
+    let output = std::process::Command::new("/bin/sh")
+        .arg("-c")
+        .arg(script)
+        .arg("sh")
+        .arg(exe)
+        .arg("sh_fixture_preserves_legacy_pid_sentinel")
+        .env("TMPDIR", &parent_path)
+        .env("KARPAL_SH_SENTINEL_CHILD", "1")
+        .output()
+        .expect("sh sentinel child should spawn");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "sh sentinel child failed:\nstdout={stdout}\nstderr={stderr}"
+    );
+    let sentinel = fs::read_to_string(parent.path().join("sentinel-path"))
+        .expect("child should record legacy sentinel path");
+    let sentinel = PathBuf::from(sentinel.trim());
+    assert_eq!(
+        fs::read(sentinel.join("not-owned")).expect("legacy PID sentinel must survive"),
+        b"keep\n"
+    );
+    let owned = stdout
+        .lines()
+        .find_map(|line| line.strip_prefix("KARPAL_SH_OWNED_ROOT="))
+        .expect("child should report its claimed root");
+    let owned = PathBuf::from(owned.trim());
+    assert_ne!(owned.as_path(), sentinel.as_path());
+    if common::fixture::cleanup_supported() {
+        assert!(!owned.exists(), "child's claimed root must be cleaned");
+    } else {
+        assert!(
+            owned.is_dir(),
+            "child's claimed root must be preserved when cleanup is unsupported"
+        );
+    }
 }
 
 #[cfg(unix)]
@@ -139,11 +794,12 @@ fn fixture_batch(
 }
 
 #[cfg(unix)]
-const SMT_OK: &str = "cat \"$1\" >/dev/null\nprintf 'unsat\\n'\nexit 0\n";
+const SMT_OK: &str = "cat \"$1\" >/dev/null || exit $?\nprintf 'unsat\\n'\nexit 0\n";
 #[cfg(unix)]
-const LEAN_OK: &str = "cat \"$1\" >/dev/null\nexit 0\n";
+const LEAN_OK: &str = "cat \"$1\" >/dev/null || exit $?\nexit 0\n";
 #[cfg(unix)]
-const KANI_OK: &str = "cat \"$3\" >/dev/null\nprintf 'VERIFICATION:- SUCCESSFUL\\n'\nexit 0\n";
+const KANI_OK: &str =
+    "cat \"$3\" >/dev/null || exit $?\nprintf 'VERIFICATION:- SUCCESSFUL\\n'\nexit 0\n";
 
 #[test]
 fn distinct_oversized_obligations_have_distinct_canonical_bytes() {
@@ -249,7 +905,6 @@ fn artifact_batches_refuse_an_invalid_bundle() {
     );
     assert!(matches!(written, Err(ArtifactError::Invalid(_))));
     assert_eq!(fs::read_dir(&root).expect("root readable").count(), 0);
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -371,6 +1026,14 @@ fn defined_module_plan_binds_all_backends_with_stable_positions_and_trust() {
     assert_eq!(lean_binding.statement_digests(), expected.as_slice());
 
     let report = execute_report(&bundle, &batch, &LocalProcessRunner::new());
+    common::execution::assert_report_execution(
+        &report,
+        &common::execution::ReportOracle::fixture_success()
+            .require_kani_rows(true)
+            .require_lean_module(true)
+            .trusted(true),
+        "defined module plan report control",
+    );
     assert!(
         report.is_success(),
         "defined mixed rows preserve trust: {:?}",
@@ -404,6 +1067,8 @@ fn a_module_certificate_is_served_only_for_a_theorem_in_the_plan() {
         .expect("Lean plan should exist")
         .clone();
     let result = LocalProcessRunner::new().run(&lean_plan);
+    common::execution::assert_lean_stdout(&result, "", "module certificate Lean control");
+    common::execution::assert_trusted_success(&result, "module certificate Lean control");
     let first = &bundle.obligations()[0];
     let cert = result
         .certificate_for(0, first)
@@ -434,6 +1099,23 @@ fn an_observed_digest_change_invalidates_the_receipt() {
         .expect("Lean plan should exist")
         .clone();
     let mut result = LocalProcessRunner::new().run(&lean_plan);
+    common::execution::assert_lean_stdout(&result, "", "observed digest Lean control");
+    common::execution::assert_trusted_success(&result, "observed digest Lean control");
+    assert_eq!(
+        result.status,
+        ExecutionStatus::Success,
+        "fixture Lean control must execute successfully: {}",
+        result.stderr
+    );
+    assert_eq!(result.exit_code, Some(0));
+    assert!(result.is_trusted_success());
+    assert!(
+        result
+            .certificate_for(0, &bundle.obligations()[0])
+            .expect("listed theorem should not error")
+            .is_some(),
+        "intended checking control must certify before mutation"
+    );
     let altered = sha256_hex(b"not the module bytes");
     result.artifact_digest_at_execution = Some(altered.clone());
     assert!(!result.is_trusted_success());
@@ -478,6 +1160,9 @@ fn a_statement_mismatch_is_a_wrong_subject_failure() {
             })
         );
         let kani = row.kani_result.as_ref().expect("Kani result");
+        assert_eq!(kani.status, ExecutionStatus::Failure);
+        assert_eq!(kani.exit_code, None);
+        assert_eq!(kani.stdout, "");
         assert_eq!(kani.rejection_reason(), Some("statement"));
     }
     assert!(!report.is_success());
@@ -500,6 +1185,44 @@ fn a_result_of_another_kind_in_a_slot_is_a_failure() {
 
     let report = execute_report(&bundle, &artifacts, &LocalProcessRunner::new());
     let row = &report.obligations[0];
+    let first_kani = row
+        .kani_result
+        .as_ref()
+        .expect("first Kani control result must exist");
+    common::execution::assert_kani(
+        first_kani,
+        ExecutionStatus::Success,
+        common::execution::KANI_SUCCESS,
+        "first Kani control in kind-slot report",
+    );
+    assert_eq!(
+        first_kani.status,
+        ExecutionStatus::Success,
+        "first Kani control must execute successfully: {}",
+        first_kani.stderr
+    );
+    assert_eq!(first_kani.exit_code, Some(0), "first Kani control exit");
+    assert_eq!(
+        first_kani.stdout, "VERIFICATION:- SUCCESSFUL\n",
+        "first Kani control stdout"
+    );
+    assert!(first_kani.is_trusted_success(), "first Kani control trust");
+    let first_lean = report
+        .lean_module
+        .as_ref()
+        .and_then(|module| module.result.as_ref())
+        .expect("first Lean control result must exist");
+    common::execution::assert_lean_stdout(first_lean, "", "first Lean control in kind-slot report");
+    common::execution::assert_trusted_success(first_lean, "first Lean control in kind-slot report");
+    assert_eq!(
+        first_lean.status,
+        ExecutionStatus::Success,
+        "first Lean control must execute successfully: {}",
+        first_lean.stderr
+    );
+    assert_eq!(first_lean.exit_code, Some(0), "first Lean control exit");
+    assert_eq!(first_lean.stdout, "", "first Lean control stdout");
+    assert!(first_lean.is_trusted_success(), "first Lean control trust");
     let result = row.result.as_ref().expect("row should carry a result");
     assert_eq!(result.status, ExecutionStatus::Failure);
     assert!(!row.succeeded());
@@ -523,7 +1246,38 @@ fn a_result_of_another_kind_in_a_slot_is_a_failure() {
         .expect("Kani plan should exist")
         .clone();
     let kani_result = LocalProcessRunner::new().run(&kani_plan);
+    common::execution::assert_kani(
+        &kani_result,
+        ExecutionStatus::Success,
+        common::execution::KANI_SUCCESS,
+        "kind report Kani control",
+    );
+    assert_eq!(
+        kani_result.status,
+        ExecutionStatus::Success,
+        "fixture Kani control must execute successfully: {}",
+        kani_result.stderr
+    );
+    assert_eq!(kani_result.exit_code, Some(0));
+    assert_eq!(
+        kani_result.stdout, "VERIFICATION:- SUCCESSFUL\n",
+        "Kani control stdout"
+    );
+    assert!(kani_result.is_trusted_success());
     let mut report = execute_report(&bundle, &batch, &LocalProcessRunner::new());
+    common::execution::assert_report_execution(
+        &report,
+        &common::execution::ReportOracle::fixture_success()
+            .require_kani_rows(true)
+            .require_lean_module(true)
+            .trusted(true),
+        "kind slot baseline report control",
+    );
+    assert!(
+        report.is_success(),
+        "baseline fixture must succeed before slot substitution: {:?}",
+        report.failed_backend_details()
+    );
     report.obligations[0].result = Some(kani_result);
     report.obligations[0].kani_result = None;
     report.lean_module = None;
@@ -535,18 +1289,19 @@ fn a_result_of_another_kind_in_a_slot_is_a_failure() {
     assert!(!report.is_success());
 }
 
+#[cfg(unix)]
 #[test]
 fn the_executed_bytes_are_the_hashed_bytes() {
     let _data = sh::acquire();
     let root = temp_dir("hashed_bytes");
     let input = root.join("input.smt2");
     let alternative = root.join("alternative.smt2");
-    let marker = root.join("marker");
     let bytes = b"(assert (not true))\n";
     fs::write(&input, bytes).expect("input should be written");
     fs::write(&alternative, b"(assert (not false))\n").expect("alternative should be written");
-    let script = format!("touch '{}'\nprintf 'unsat\\n'\nexit 0\n", marker.display());
-    let tool = sh::sh_tool(&script);
+    let script = "root=${0%/*}; if [ \"$root\" = \"$0\" ]; then root=.; fi; [ -n \"$root\" ] && [ -d \"$root\" ] || exit 43\ntouch \"$root/marker\" || exit $?\nprintf 'unsat\\n'\nexit 0\n";
+    let tool = sh::sh_tool(script);
+    let marker = tool.with_file_name("marker");
     let plan = InvocationPlan {
         kind: CommandKind::Smt,
         executable: tool.to_str().expect("fixture path UTF-8").into(),
@@ -564,25 +1319,23 @@ fn the_executed_bytes_are_the_hashed_bytes() {
         result.stderr
     );
     assert!(!marker.exists(), "the fixture must not have been spawned");
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[cfg(unix)]
 #[test]
 fn the_runner_executes_a_snapshot_of_the_hashed_bytes() {
     let _data = sh::acquire();
-    let root = temp_dir("snapshot");
-    let record = root.join("recorded_path");
-    let script = format!(
-        "if [ \"$1\" = \"--version\" ]; then echo 'fixture 1'; exit 0; fi\n\
-         printf '%s\\n' \"$1\" > '{}'\n\
-         cat \"$1\" > /dev/null\n\
+    let _swappable_root = temp_dir("snapshot");
+    let root = temp_dir("snapshot_test");
+    let script = "if [ \"$1\" = \"--version\" ]; then echo 'fixture 1'; exit 0; fi\n\
+         dir=${0%/*}; if [ \"$dir\" = \"$0\" ]; then dir=.; fi; [ -n \"$dir\" ] && [ -d \"$dir\" ] || exit 43\n\
+         printf '%s\\n' \"$1\" > \"$dir/recorded_path\"\n\
+         cat \"$1\" > /dev/null || exit $?\n\
          printf 'rewritten by solver\\n' > \"$1\"\n\
          printf 'unsat\\n'\n\
-         exit 0\n",
-        record.display()
-    );
-    let tool = sh::sh_tool(&script);
+         exit 0\n";
+    let tool = sh::sh_tool(script);
+    let record = tool.with_file_name("recorded_path");
     let smt = SmtConfig::new(tool.to_str().expect("fixture path UTF-8"));
     let bundle = bundle_of(named_goal("same", true));
     let batch = write_bundle_artifacts(
@@ -606,7 +1359,12 @@ fn the_runner_executes_a_snapshot_of_the_hashed_bytes() {
         .expect("plan is bound");
     assert_eq!(expected, sha256_hex(&original));
     let result = LocalProcessRunner::new().run(&plan);
-
+    common::execution::assert_smt(
+        &result,
+        ExecutionStatus::Unsat,
+        common::execution::SMT_UNSAT,
+        "snapshot hashed bytes control",
+    );
     assert_eq!(result.status, ExecutionStatus::Unsat);
     assert!(result.is_trusted_success());
     assert_eq!(
@@ -629,9 +1387,9 @@ fn the_runner_executes_a_snapshot_of_the_hashed_bytes() {
     assert_ne!(recorded, original_string);
     assert_eq!(fs::read(&input).expect("original still readable"), original);
     assert!(!PathBuf::from(&recorded).exists());
-    let _ = fs::remove_dir_all(&root);
 }
 
+#[cfg(unix)]
 #[test]
 fn the_version_probe_cannot_change_the_executed_bytes() {
     let _data = sh::acquire();
@@ -656,13 +1414,22 @@ fn the_version_probe_cannot_change_the_executed_bytes() {
     let true_copy = layout.smt_dir.join("true_copy.smt2");
     fs::copy(&target, &true_copy).expect("true script copy should succeed");
 
-    let script = format!(
-        "if [ \"$1\" = \"--version\" ]; then cp '{}' '{}'; echo fixture; exit 0; fi\n\
-         if grep -q '(assert (not true))' \"$1\"; then echo unsat; else echo sat; fi\n",
-        true_copy.display(),
-        target
-    );
-    let tool = sh::sh_tool(&script);
+    let script = "if [ \"$1\" = \"--version\" ]; then\n\
+         dir=${0%/*}; if [ \"$dir\" = \"$0\" ]; then dir=.; fi; [ -n \"$dir\" ] && [ -d \"$dir\" ] || exit 43\n\
+         { IFS= read -r from; IFS= read -r to; } < \"$dir/version-paths\" || exit $?\n\
+         cp \"$from\" \"$to\" || exit $?\n\
+         echo fixture; exit 0\n\
+         fi\n\
+         grep -q '(assert (not true))' \"$1\"\n\
+         status=$?\n\
+         if [ \"$status\" -eq 0 ]; then echo unsat; elif [ \"$status\" -eq 1 ]; then echo sat; else exit \"$status\"; fi\n";
+    let tool = sh::sh_tool(script);
+    let version_paths = tool.with_file_name("version-paths");
+    fs::write(
+        &version_paths,
+        format!("{}\n{}\n", true_copy.display(), target),
+    )
+    .expect("version probe paths should be written");
     let smt = SmtConfig::new(tool.to_str().expect("fixture path UTF-8"));
 
     let mut false_batch = write_bundle_artifacts(
@@ -679,9 +1446,26 @@ fn the_version_probe_cannot_change_the_executed_bytes() {
     let false_report = execute_report(&false_bundle, &false_batch, &LocalProcessRunner::new());
     let false_row = &false_report.obligations[0];
     let false_result = false_row.result.as_ref().expect("false row result");
+    common::execution::assert_smt(
+        false_result,
+        ExecutionStatus::Sat,
+        common::execution::SMT_SAT,
+        "version probe false control",
+    );
+    assert_eq!(
+        false_result.backend_version.as_deref(),
+        Some("fixture"),
+        "the false execution version probe must succeed"
+    );
     assert!(!false_result.is_trusted_success());
     assert!(false_row.certificate.is_none());
     assert!(!false_row.succeeded());
+
+    assert_eq!(
+        fs::read(&target).expect("target after probe"),
+        fs::read(&true_copy).expect("true copy"),
+        "the version probe must actually rewrite the target source from true_copy"
+    );
 
     let mut true_artifacts = write_bundle_artifacts(
         &true_bundle,
@@ -697,6 +1481,17 @@ fn the_version_probe_cannot_change_the_executed_bytes() {
     let true_report = execute_report(&true_bundle, &true_artifacts, &LocalProcessRunner::new());
     let true_row = &true_report.obligations[0];
     let true_result = true_row.result.as_ref().expect("true row result");
+    common::execution::assert_smt(
+        true_result,
+        ExecutionStatus::Unsat,
+        common::execution::SMT_UNSAT,
+        "version probe true control",
+    );
+    assert_eq!(
+        true_result.backend_version.as_deref(),
+        Some("fixture"),
+        "the true execution version probe must succeed"
+    );
     assert!(true_result.is_trusted_success());
     assert_eq!(
         true_result.artifact_digest_at_execution.as_deref(),
@@ -720,17 +1515,17 @@ fn the_version_probe_cannot_change_the_executed_bytes() {
                 .as_str()
         )
     );
-    let _ = fs::remove_dir_all(&root);
 }
 
+#[cfg(unix)]
 #[test]
 fn a_missing_input_is_a_failure_not_a_run() {
     let _data = sh::acquire();
     let root = temp_dir("missing_input");
     let missing = root.join("missing.smt2");
-    let marker = root.join("marker");
-    let script = format!("touch '{}'\nprintf 'unsat\\n'\nexit 0\n", marker.display());
-    let tool = sh::sh_tool(&script);
+    let script = "root=${0%/*}; if [ \"$root\" = \"$0\" ]; then root=.; fi; [ -n \"$root\" ] && [ -d \"$root\" ] || exit 43\ntouch \"$root/marker\" || exit $?\nprintf 'unsat\\n'\nexit 0\n";
+    let tool = sh::sh_tool(script);
+    let marker = tool.with_file_name("marker");
     let plan = InvocationPlan {
         kind: CommandKind::Smt,
         executable: tool.to_str().expect("fixture path UTF-8").into(),
@@ -748,7 +1543,6 @@ fn a_missing_input_is_a_failure_not_a_run() {
         result.stderr
     );
     assert!(!marker.exists(), "the fixture must not have been spawned");
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -770,10 +1564,10 @@ fn a_lean_module_name_is_one_path_component() {
         );
         assert!(!root.join("Other.lean").exists());
         assert_eq!(fs::read_dir(&root).expect("root readable").count(), 0);
-        let _ = fs::remove_dir_all(&root);
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn the_report_has_no_module_fallback() {
     let _data = sh::acquire();
@@ -782,8 +1576,11 @@ fn the_report_has_no_module_fallback() {
     let false_bundle = bundle_of(named_goal("same", false));
     let true_bundle = bundle_of(named_goal("same", true));
     let tool = sh::sh_tool(
-        "if [ \"$1\" = \"--version\" ]; then echo fixture; exit 0; fi\n\
-         if grep -q ' : True := by' \"$1\"; then exit 0; else echo 'error: false theorem'; exit 1; fi\n",
+        "fx() { echo \"fixture-failure: $1\" >&2; exit 97; }\n\
+         if [ \"$1\" = \"--version\" ]; then echo fixture || fx echo; exit 0; fi\n\
+         grep -q ' : True := by' \"$1\"\n\
+         status=$?\n\
+         if [ \"$status\" -eq 0 ]; then exit 0; elif [ \"$status\" -eq 1 ]; then echo 'error: false theorem' || fx echo; exit 1; else fx \"grep status $status\"; fi\n",
     );
     let lean = LeanConfig::new(tool.to_str().expect("fixture path UTF-8"));
     let mut batch =
@@ -804,7 +1601,25 @@ fn the_report_has_no_module_fallback() {
         .as_ref()
         .and_then(|module| module.result.as_ref())
         .expect("lean module should have a result");
+    common::execution::assert_process_failure(
+        first_lean,
+        1,
+        "error: false theorem\n",
+        ExecutionStatus::Failure,
+        "no module fallback first control",
+    );
     assert_eq!(first_lean.status, ExecutionStatus::Failure);
+    assert_eq!(
+        first_lean.backend_version.as_deref(),
+        Some("fixture"),
+        "the Lean control version probe must succeed"
+    );
+    assert_eq!(
+        first_lean.exit_code,
+        Some(1),
+        "grep no-match must be the intended Lean failure, not grep error"
+    );
+    assert!(first_lean.stdout.contains("error: false theorem"));
     assert!(!first_lean.is_trusted_success());
     assert!(first.obligations[0].lean_certificate.is_none());
     assert!(
@@ -825,6 +1640,12 @@ fn the_report_has_no_module_fallback() {
         .and_then(|module| module.result.as_ref())
         .expect("lean module should have a result");
     assert_eq!(second_lean.status, ExecutionStatus::Failure);
+    assert_eq!(second_lean.exit_code, None);
+    assert_eq!(second_lean.stdout, "");
+    assert_eq!(
+        second_lean.exit_code, None,
+        "changed source must be refused before spawning the checker"
+    );
     assert!(!second_lean.is_trusted_success());
     assert_ne!(
         second_lean.artifact_digest_at_execution.as_deref(),
@@ -843,7 +1664,6 @@ fn the_report_has_no_module_fallback() {
             .and_then(|module| module.certificate.as_ref())
             .is_none()
     );
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[cfg(unix)]
@@ -885,6 +1705,12 @@ fn an_unbound_plan_yields_no_certificate() {
     };
     let real = LocalProcessRunner::new().run(&real_plan);
     sh::cleanup();
+    common::execution::assert_smt(
+        &real,
+        ExecutionStatus::Unsat,
+        common::execution::SMT_UNSAT,
+        "unbound local control",
+    );
     assert!(real.is_observed());
     assert!(real.is_trusted_success());
     assert_eq!(

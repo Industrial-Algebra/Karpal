@@ -3,51 +3,33 @@
 
 #![cfg(feature = "std")]
 
+mod common;
+
+#[cfg(unix)]
 use std::{
     fs,
     path::{Path, PathBuf},
-    sync::atomic::{AtomicUsize, Ordering},
 };
 
+#[cfg(unix)]
 use karpal_verify::{
     ArtifactLayout, CommandKind, ExecutionResult, ExecutionStatus, LeanConfig, LocalProcessRunner,
     Obligation, ObligationBundle, Origin, SlotCheck, SmtConfig, Sort, SymbolDeclaration, Term,
     TrustError, VerificationReport, VerificationTier, VerifierRunner, execute_report,
+    write_bundle_artifacts,
+};
+use karpal_verify::{
     json::{JSON_MAX_DEPTH, decode_top_level_string_field_with_work, key_comparison_bound},
-    parse_lean_output, write_bundle_artifacts,
+    parse_lean_output,
 };
 
-static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
-
-struct TempDir(PathBuf);
-
-impl TempDir {
-    fn new(label: &str) -> Self {
-        const MAX_ATTEMPTS: usize = 1024;
-        let base = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-        let pid = std::process::id();
-        for attempt in 0..MAX_ATTEMPTS {
-            let id = base + attempt;
-            let root =
-                std::env::temp_dir().join(format!("karpal-verify-json-policy-{label}-{pid}-{id}"));
-            match fs::create_dir(&root) {
-                Ok(()) => return Self(root),
-                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                Err(error) => panic!("fixture root {}: {error}", root.display()),
-            }
-        }
-        panic!("could not claim a unique fixture root for {label} after {MAX_ATTEMPTS} attempts");
-    }
-
-    fn path(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
+#[cfg(unix)]
+fn temp_dir(label: &str) -> common::fixture::OwnedFixtureDir {
+    let pid = std::process::id();
+    common::fixture::claim_unique("json-transcript-policy", |id| {
+        let base = format!("karpal-verify-json-policy-{label}-{pid}");
+        std::env::temp_dir().join(common::fixture::candidate_name(&base, id))
+    })
 }
 
 #[cfg(unix)]
@@ -68,10 +50,6 @@ fn write_tool(root: &Path, name: &str, body: &str) -> PathBuf {
 }
 
 #[cfg(unix)]
-fn shell_quote(value: &str) -> String {
-    value.replace('\'', "'\\''")
-}
-
 fn law_obligation() -> Obligation {
     Obligation::for_property::<karpal_proof::IsAssociative>(
         "law",
@@ -95,16 +73,15 @@ struct LeanFixture {
 
 #[cfg(unix)]
 fn run_lean_line(line: &str, to_stderr: bool) -> LeanFixture {
-    let root = TempDir::new("lean-line");
-    let redirect = if to_stderr { " >&2" } else { "" };
-    let tool = write_tool(
-        root.path(),
-        "lean-tool.sh",
-        &format!(
-            "cat \"$1\" >/dev/null\nprintf '%s\\n' '{}'{redirect}\nexit 0\n",
-            shell_quote(line)
-        ),
-    );
+    let root = temp_dir("lean-line");
+    fs::write(root.path().join("lean-output"), format!("{line}\n"))
+        .expect("lean fixture output should be written");
+    let body = if to_stderr {
+        "cat \"$1\" >/dev/null || exit $?\ncat \"${0%/*}/lean-output\" >&2 || exit $?\nexit 0\n"
+    } else {
+        "cat \"$1\" >/dev/null || exit $?\ncat \"${0%/*}/lean-output\" || exit $?\nexit 0\n"
+    };
+    let tool = write_tool(root.path(), "lean-tool.sh", body);
     let obligation = law_obligation();
     let bundle =
         ObligationBundle::new("policy", Origin::new("crate", "item")).with(obligation.clone());
@@ -121,6 +98,27 @@ fn run_lean_line(line: &str, to_stderr: bool) -> LeanFixture {
     let plan = batch.plans.first().expect("Lean plan should exist").clone();
     let result = LocalProcessRunner::new().run(&plan);
     let report = execute_report(&bundle, &batch, &LocalProcessRunner::new());
+    let line_output = format!("{line}\n");
+    let (expected_stdout, expected_stderr) = if to_stderr {
+        ("", line_output.as_str())
+    } else {
+        (line_output.as_str(), "")
+    };
+    common::execution::assert_lean(
+        &result,
+        expected_stdout,
+        expected_stderr,
+        "Lean direct fixture",
+    );
+    let oracle = common::execution::ReportOracle::fixture_success()
+        .require_smt_rows(false)
+        .require_kani_rows(false)
+        .require_lean_module(true)
+        .with_lean(common::execution::LeanExpectation::new(
+            expected_stdout,
+            expected_stderr,
+        ));
+    common::execution::assert_report_execution(&report, &oracle, "Lean report fixture");
     LeanFixture {
         result,
         report,

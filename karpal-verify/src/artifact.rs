@@ -1003,10 +1003,11 @@ mod tests {
         let bundle =
             ObligationBundle::semigroup_in("sum", Origin::new("karpal-core", "Sum<i32>"), &sig)
                 .expect("roles should resolve");
-        let temp = std::env::temp_dir().join("karpal_verify_artifacts_test");
-        if temp.exists() {
-            let _ = fs::remove_dir_all(&temp);
-        }
+        let pid = std::process::id();
+        let temp = crate::fixture::claim_unique("artifacts-write", |id| {
+            let base = format!("karpal-verify-artifacts-test-{pid}");
+            std::env::temp_dir().join(crate::fixture::candidate_name(&base, id))
+        });
         let layout = ArtifactLayout::new(&temp);
 
         let batch = write_bundle_artifacts(
@@ -1027,13 +1028,12 @@ mod tests {
         assert!(batch.lean_export.is_some());
         assert!(batch.lean_project.is_some());
         assert!(batch.lean_manifest.is_some());
-        let manifest = fs::read_to_string(temp.join("lean").join("KarpalVerify.manifest.json"))
-            .expect("lean manifest should be readable");
+        let manifest =
+            fs::read_to_string(temp.path().join("lean").join("KarpalVerify.manifest.json"))
+                .expect("lean manifest should be readable");
         assert!(manifest.contains("\"schema_version\":\"1\""));
-        assert!(temp.join("lakefile.lean").exists());
-        assert!(temp.join("lean-toolchain").exists());
-
-        let _ = fs::remove_dir_all(&temp);
+        assert!(temp.path().join("lakefile.lean").exists());
+        assert!(temp.path().join("lean-toolchain").exists());
     }
 
     #[cfg(all(feature = "std", unix))]

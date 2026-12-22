@@ -3,6 +3,7 @@
 
 #![cfg(feature = "std")]
 
+mod common;
 #[path = "common/sh.rs"]
 mod sh;
 
@@ -10,17 +11,21 @@ use std::path::Path;
 #[cfg(unix)]
 use std::sync::Mutex;
 
+#[cfg(unix)]
 use karpal_verify::{
-    ArtifactBatch, ArtifactKind, ArtifactLayout, CommandKind, DryRunner, ExecutionAuthority,
-    ExecutionResult, ExecutionResultFields, ExecutionStatus, LeanConfig, LocalProcessRunner,
-    Obligation, ObligationBundle, ObligationReport, Origin, SmtConfig, SmtOutput, SmtVerdict, Sort,
-    SymbolDeclaration, Term, TrustError, VerificationReport, VerificationTier, VerifierRunner,
-    dry_run_bundle_artifacts, parse_lean_output, write_bundle_artifacts,
+    ArtifactBatch, ExecutionAuthority, LocalProcessRunner, SmtVerdict, SymbolDeclaration, Term,
+    TrustError, VerificationTier, dry_run_bundle_artifacts, parse_lean_output,
+};
+use karpal_verify::{
+    ArtifactKind, ArtifactLayout, CommandKind, DryRunner, ExecutionResult, ExecutionResultFields,
+    ExecutionStatus, LeanConfig, Obligation, ObligationBundle, ObligationReport, Origin, SmtConfig,
+    SmtOutput, Sort, VerificationReport, VerifierRunner, write_bundle_artifacts,
 };
 
 #[cfg(unix)]
 static SPAWN_LOCK: Mutex<()> = Mutex::new(());
 
+#[cfg(unix)]
 fn test_obligation() -> Obligation {
     Obligation::for_property::<karpal_proof::IsAssociative>(
         "law",
@@ -84,7 +89,17 @@ fn run_script(kind: CommandKind, script: &str) -> ExecutionResult {
 #[cfg(unix)]
 #[test]
 fn unsat_on_a_failing_process_is_failure_without_certificate() {
-    let result = run_script(CommandKind::Smt, "printf 'unsat\\n'\nexit 1\n");
+    let result = run_script(
+        CommandKind::Smt,
+        "fx() { echo \"fixture-failure: $1\" >&2; exit 97; }\nprintf 'unsat\\n' || fx printf\nexit 1\n",
+    );
+    common::execution::assert_process_failure(
+        &result,
+        1,
+        "unsat\n",
+        ExecutionStatus::Failure,
+        "failing SMT process fixture",
+    );
     assert_eq!(result.status, ExecutionStatus::Failure);
     assert_eq!(result.exit_code, Some(1));
     assert_eq!(
@@ -98,6 +113,12 @@ fn unsat_on_a_failing_process_is_failure_without_certificate() {
 #[test]
 fn contradictory_statuses_are_untrusted() {
     let result = run_script(CommandKind::Smt, "printf 'sat\\nunsat\\n'\nexit 0\n");
+    common::execution::assert_execution(
+        &result,
+        ExecutionStatus::Failure,
+        "sat\nunsat\n",
+        "contradictory statuses fixture",
+    );
     assert_eq!(result.status, ExecutionStatus::Failure);
     let verdict = result
         .smt_output
@@ -119,6 +140,12 @@ fn error_response_is_untrusted() {
     let result = run_script(
         CommandKind::Smt,
         "printf '(error \"invalid input\")\\nunsat\\n'\nexit 0\n",
+    );
+    common::execution::assert_execution(
+        &result,
+        ExecutionStatus::Failure,
+        "(error \"invalid input\")\nunsat\n",
+        "error response fixture",
     );
     assert_eq!(result.status, ExecutionStatus::Failure);
     let verdict = result
@@ -142,6 +169,12 @@ fn get_model_error_after_unsat_is_untrusted() {
         CommandKind::Smt,
         "printf 'unsat\\n(error \"model is not available\")\\n'\nexit 0\n",
     );
+    common::execution::assert_execution(
+        &result,
+        ExecutionStatus::Failure,
+        "unsat\n(error \"model is not available\")\n",
+        "get model error fixture",
+    );
     assert_eq!(result.status, ExecutionStatus::Failure);
 }
 
@@ -149,6 +182,12 @@ fn get_model_error_after_unsat_is_untrusted() {
 #[test]
 fn missing_status_is_untrusted() {
     let result = run_script(CommandKind::Smt, "printf 'hello\\n'\nexit 0\n");
+    common::execution::assert_execution(
+        &result,
+        ExecutionStatus::Failure,
+        "hello\n",
+        "missing status fixture",
+    );
     assert_eq!(result.status, ExecutionStatus::Failure);
     let verdict = result
         .smt_output
@@ -173,8 +212,13 @@ fn missing_status_is_untrusted() {
 #[test]
 fn single_unsat_on_success_is_trusted() {
     let result = run_script(CommandKind::Smt, "printf 'unsat\\n'\nexit 0\n");
-    assert_eq!(result.status, ExecutionStatus::Unsat);
-    assert!(result.is_trusted_success());
+    common::execution::assert_smt(
+        &result,
+        ExecutionStatus::Unsat,
+        common::execution::SMT_UNSAT,
+        "single unsat control",
+    );
+    common::execution::assert_trusted_success(&result, "single unsat control");
     assert!(
         result
             .certificate_for(0, &test_obligation())
@@ -187,7 +231,12 @@ fn single_unsat_on_success_is_trusted() {
 #[test]
 fn sat_and_unknown_are_not_successes_for_an_unsat_policy() {
     let sat = run_script(CommandKind::Smt, "printf 'sat\\n'\nexit 0\n");
-    assert_eq!(sat.status, ExecutionStatus::Sat);
+    common::execution::assert_smt(
+        &sat,
+        ExecutionStatus::Sat,
+        common::execution::SMT_SAT,
+        "sat response control",
+    );
     assert!(
         sat.certificate_for(0, &test_obligation())
             .expect("statement is bound")
@@ -195,6 +244,12 @@ fn sat_and_unknown_are_not_successes_for_an_unsat_policy() {
     );
 
     let unknown = run_script(CommandKind::Smt, "printf 'unknown\\n'\nexit 0\n");
+    common::execution::assert_smt(
+        &unknown,
+        ExecutionStatus::Unknown,
+        "unknown\n",
+        "unknown response control",
+    );
     assert_eq!(unknown.status, ExecutionStatus::Unknown);
     assert!(
         unknown
@@ -210,6 +265,12 @@ fn lean_sorry_warning_is_failure_without_certificate() {
     let result = run_script(
         CommandKind::Lean,
         "printf '%s\\n' \"sample.lean:4:2: warning: declaration uses 'sorry'\"\nexit 0\n",
+    );
+    common::execution::assert_lean(
+        &result,
+        "sample.lean:4:2: warning: declaration uses 'sorry'\n",
+        "",
+        "lean sorry control",
     );
     assert_eq!(result.status, ExecutionStatus::Failure);
     assert_eq!(
@@ -234,6 +295,12 @@ fn lean_error_is_failure() {
         CommandKind::Lean,
         "printf '%s\\n' 'sample.lean:4:2: error: unknown identifier'\nexit 0\n",
     );
+    common::execution::assert_lean(
+        &result,
+        "sample.lean:4:2: error: unknown identifier\n",
+        "",
+        "lean error control",
+    );
     assert_eq!(result.status, ExecutionStatus::Failure);
 }
 
@@ -241,6 +308,8 @@ fn lean_error_is_failure() {
 #[test]
 fn lean_clean_output_is_trusted_success() {
     let result = run_script(CommandKind::Lean, "exit 0\n");
+    common::execution::assert_lean_stdout(&result, "", "lean clean control");
+    common::execution::assert_trusted_success(&result, "lean clean control");
     assert_eq!(result.status, ExecutionStatus::Success);
     assert!(result.is_trusted_success());
 }
@@ -251,14 +320,13 @@ fn opaque_rows_keep_smt_and_lean_plans_without_kani() {
         Obligation::associativity("law", Origin::new("crate", "item"), Sort::Int, "op");
     let bundle =
         ObligationBundle::new("opaque_policy", Origin::new("crate", "item")).with(obligation);
-    let root = std::env::temp_dir().join(format!(
-        "karpal-verify-runner-policy-opaque-{}",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&root);
+    let root = common::fixture::claim_unique("runner_policy_opaque", |id| {
+        let base = format!("karpal-verify-runner-policy-opaque-{}", std::process::id());
+        std::env::temp_dir().join(common::fixture::candidate_name(&base, id))
+    });
     let batch = write_bundle_artifacts(
         &bundle,
-        &ArtifactLayout::new(&root),
+        &ArtifactLayout::new(root.path()),
         "OpaquePolicy",
         &SmtConfig::default(),
         &LeanConfig::default(),
@@ -274,7 +342,6 @@ fn opaque_rows_keep_smt_and_lean_plans_without_kani() {
             .iter()
             .any(|plan| plan.kind == CommandKind::Lean)
     );
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -367,12 +434,15 @@ fn lean_sorry_count_gates_trust_even_with_a_success_status() {
     let obligation = test_obligation();
     let bundle =
         ObligationBundle::new("policy", Origin::new("crate", "item")).with(obligation.clone());
+    let lean_root = common::fixture::claim_unique("runner-policy-lean", |id| {
+        std::env::temp_dir().join(format!(
+            "karpal-verify-runner-policy-lean-{}-{id}",
+            std::process::id()
+        ))
+    });
     let batch = dry_run_bundle_artifacts(
         &bundle,
-        &ArtifactLayout::new(std::env::temp_dir().join(format!(
-            "karpal-verify-runner-policy-lean-{}",
-            std::process::id()
-        ))),
+        &ArtifactLayout::new(lean_root.path()),
         "Policy",
         &SmtConfig::default(),
         &LeanConfig::new("/nonexistent/lean"),
@@ -423,6 +493,12 @@ fn lean_sorry_count_gates_trust_even_with_a_success_status() {
         CommandKind::Lean,
         "printf '%s\n' 'sample.lean:4:2: warning: declaration uses lemma'\nexit 0\n",
     );
+    common::execution::assert_lean(
+        &checked,
+        "sample.lean:4:2: warning: declaration uses lemma\n",
+        "",
+        "lemma warning control",
+    );
     assert!(
         checked
             .certificate_for(0, &obligation)
@@ -446,6 +522,12 @@ fn strict_transcript_candidates_are_untrusted_observed_failures() {
         CommandKind::Lean,
         "printf '%s\\n' '[{\"severity\":\"error\",\"message\":\"failed\"}]'\nexit 0\n",
     );
+    common::execution::assert_execution(
+        &root_array,
+        ExecutionStatus::Failure,
+        "[{\"severity\":\"error\",\"message\":\"failed\"}]\n",
+        "root array fixture",
+    );
     assert_eq!(root_array.status, ExecutionStatus::Failure);
     assert!(!root_array.is_trusted_success());
     let output = root_array
@@ -464,6 +546,12 @@ fn strict_transcript_candidates_are_untrusted_observed_failures() {
         CommandKind::Lean,
         "printf '\\357\\273\\277{\"severity\":\"error\",\"message\":\"failed\"}\\n'\nexit 0\n",
     );
+    common::execution::assert_execution(
+        &bom,
+        ExecutionStatus::Failure,
+        "\u{feff}{\"severity\":\"error\",\"message\":\"failed\"}\n",
+        "bom fixture",
+    );
     assert_eq!(bom.status, ExecutionStatus::Failure);
     assert!(!bom.is_trusted_success());
     let output = bom
@@ -477,6 +565,12 @@ fn strict_transcript_candidates_are_untrusted_observed_failures() {
     let multiline_reason = run_script(
         CommandKind::Smt,
         "printf 'unsat\\n(:reason-unknown\\ntimeout\\n)\\n'\nexit 0\n",
+    );
+    common::execution::assert_execution(
+        &multiline_reason,
+        ExecutionStatus::Failure,
+        "unsat\n(:reason-unknown\ntimeout\n)\n",
+        "multiline reason fixture",
     );
     assert_eq!(multiline_reason.status, ExecutionStatus::Failure);
     assert!(!multiline_reason.is_trusted_success());
@@ -495,6 +589,12 @@ fn strict_transcript_candidates_are_untrusted_observed_failures() {
         CommandKind::Lean,
         "printf '%s\\n' '{\"severity\":\"info\",\"message\":\"ok\"}'\nexit 0\n",
     );
+    common::execution::assert_lean_stdout(
+        &valid_json,
+        "{\"severity\":\"info\",\"message\":\"ok\"}\n",
+        "strict valid JSON control",
+    );
+    common::execution::assert_trusted_success(&valid_json, "strict valid JSON control");
     assert_eq!(valid_json.status, ExecutionStatus::Success);
     assert!(valid_json.is_trusted_success());
 }
@@ -515,42 +615,12 @@ fn direct_obligation(name: &str) -> Obligation {
 }
 
 #[cfg(unix)]
-static NEXT_DIR_ID: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-
-#[cfg(unix)]
-struct TempDir(std::path::PathBuf);
-
-#[cfg(unix)]
-impl TempDir {
-    fn new(label: &str) -> Self {
-        const MAX_ATTEMPTS: usize = 1024;
-        let base = NEXT_DIR_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let pid = std::process::id();
-        for attempt in 0..MAX_ATTEMPTS {
-            let id = base + attempt;
-            let root = std::env::temp_dir()
-                .join(format!("karpal-verify-runner-policy-{label}-{pid}-{id}"));
-            match std::fs::create_dir(&root) {
-                Ok(()) => return Self(root),
-                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                Err(error) => panic!("direct fixture root {}: {error}", root.display()),
-            }
-        }
-        panic!(
-            "could not claim a unique direct fixture root for {label} after {MAX_ATTEMPTS} attempts"
-        );
-    }
-
-    fn path(&self) -> &Path {
-        &self.0
-    }
-}
-
-#[cfg(unix)]
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
+fn direct_temp_dir(label: &str) -> common::fixture::OwnedFixtureDir {
+    let pid = std::process::id();
+    common::fixture::claim_unique("runner-policy", |id| {
+        let base = format!("karpal-verify-runner-policy-{label}-{pid}");
+        std::env::temp_dir().join(common::fixture::candidate_name(&base, id))
+    })
 }
 
 #[cfg(unix)]
@@ -559,7 +629,7 @@ fn direct_batch(root: &Path, bundle: &ObligationBundle, module: &str) -> Artifac
     let tool = root.join("tool.sh");
     std::fs::write(
         &tool,
-        "#!/bin/sh\nset -e\ncase \"$1\" in --version|-version) printf 'fixture 1\\n'; exit 0;; --harness) cat \"$3\" >/dev/null; printf 'VERIFICATION:- SUCCESSFUL\\n'; exit 0;; *) cat \"$1\" >/dev/null; printf 'unsat\\n'; exit 0;; esac\n",
+        "#!/bin/sh\nset -e\ncase \"$1\" in --version|-version) printf 'fixture 1\\n'; exit 0;; --harness) cat \"$3\" >/dev/null || exit $?; printf 'VERIFICATION:- SUCCESSFUL\\n'; exit 0;; *) cat \"$1\" >/dev/null || exit $?; printf 'unsat\\n'; exit 0;; esac\n",
     )
     .expect("direct tool write");
     let mut permissions = std::fs::metadata(&tool).expect("metadata").permissions();
@@ -582,6 +652,7 @@ fn direct_batch(root: &Path, bundle: &ObligationBundle, module: &str) -> Artifac
     batch
 }
 
+#[cfg(unix)]
 fn assert_position_mismatch(error: TrustError, context: &str) {
     match error {
         TrustError::Mismatch { expected, found } => {
@@ -608,7 +679,7 @@ fn direct_certificate_requires_smt_kani_position() {
         .with(direct_obligation("beta"));
     let alpha = &bundle.obligations()[0];
     let beta = &bundle.obligations()[1];
-    let root = TempDir::new("direct-position");
+    let root = direct_temp_dir("direct-position");
     let batch = direct_batch(root.path(), &bundle, "M");
 
     for kind in [CommandKind::Smt, CommandKind::Kani] {
@@ -626,7 +697,26 @@ fn direct_certificate_requires_smt_kani_position() {
             .clone();
 
         let control0 = LocalProcessRunner::new().run(&plan0);
-        assert!(control0.is_trusted_success(), "{kind:?} row 0 control");
+        match kind {
+            CommandKind::Smt => {
+                common::execution::assert_smt(
+                    &control0,
+                    ExecutionStatus::Unsat,
+                    common::execution::SMT_UNSAT,
+                    "direct SMT row 0 control",
+                );
+            }
+            CommandKind::Kani => {
+                common::execution::assert_kani(
+                    &control0,
+                    ExecutionStatus::Success,
+                    common::execution::KANI_SUCCESS,
+                    "direct Kani row 0 control",
+                );
+            }
+            CommandKind::Lean => unreachable!(),
+        }
+        common::execution::assert_trusted_success(&control0, "direct row 0 control");
         assert!(
             control0
                 .certificate_for(0, alpha)
@@ -638,6 +728,21 @@ fn direct_certificate_requires_smt_kani_position() {
             let mut mutated = plan0.clone();
             mutated.obligation_id = obligation_id;
             let result = LocalProcessRunner::new().run(&mutated);
+            match kind {
+                CommandKind::Smt => common::execution::assert_smt(
+                    &result,
+                    ExecutionStatus::Unsat,
+                    common::execution::SMT_UNSAT,
+                    "direct mutated SMT control",
+                ),
+                CommandKind::Kani => common::execution::assert_kani(
+                    &result,
+                    ExecutionStatus::Success,
+                    common::execution::KANI_SUCCESS,
+                    "direct mutated Kani control",
+                ),
+                CommandKind::Lean => unreachable!(),
+            }
             assert!(result.is_observed(), "{kind:?} observed");
             assert_position_mismatch(
                 result
@@ -648,7 +753,22 @@ fn direct_certificate_requires_smt_kani_position() {
         }
 
         let control1 = LocalProcessRunner::new().run(&plan1);
-        assert!(control1.is_trusted_success(), "{kind:?} row 1 control");
+        match kind {
+            CommandKind::Smt => common::execution::assert_smt(
+                &control1,
+                ExecutionStatus::Unsat,
+                common::execution::SMT_UNSAT,
+                "direct SMT row 1 control",
+            ),
+            CommandKind::Kani => common::execution::assert_kani(
+                &control1,
+                ExecutionStatus::Success,
+                common::execution::KANI_SUCCESS,
+                "direct Kani row 1 control",
+            ),
+            CommandKind::Lean => unreachable!(),
+        }
+        common::execution::assert_trusted_success(&control1, "direct row 1 control");
         assert!(
             control1
                 .certificate_for(1, beta)
@@ -666,6 +786,21 @@ fn direct_certificate_requires_smt_kani_position() {
             let mut mutated = plan1.clone();
             mutated.obligation_id = obligation_id;
             let result = LocalProcessRunner::new().run(&mutated);
+            match kind {
+                CommandKind::Smt => common::execution::assert_smt(
+                    &result,
+                    ExecutionStatus::Unsat,
+                    common::execution::SMT_UNSAT,
+                    "direct row 1 mutated SMT control",
+                ),
+                CommandKind::Kani => common::execution::assert_kani(
+                    &result,
+                    ExecutionStatus::Success,
+                    common::execution::KANI_SUCCESS,
+                    "direct row 1 mutated Kani control",
+                ),
+                CommandKind::Lean => unreachable!(),
+            }
             assert!(result.is_observed(), "{kind:?} row 1 observed");
             assert_position_mismatch(
                 result
@@ -683,7 +818,7 @@ fn receipt_precedence_precedes_identity() {
     let bundle =
         ObligationBundle::new("one", Origin::new("crate", "item")).with(direct_obligation("alpha"));
     let obligation = &bundle.obligations()[0];
-    let root = TempDir::new("receipt-precedence");
+    let root = direct_temp_dir("receipt-precedence");
     let batch = direct_batch(root.path(), &bundle, "M");
     let plan = batch
         .plans
@@ -694,8 +829,20 @@ fn receipt_precedence_precedes_identity() {
     let mut plan9 = plan.clone();
     plan9.obligation_id = Some(9);
     let control = LocalProcessRunner::new().run(&plan);
-    assert!(control.is_trusted_success());
+    common::execution::assert_smt(
+        &control,
+        ExecutionStatus::Unsat,
+        common::execution::SMT_UNSAT,
+        "receipt precedence SMT control",
+    );
+    common::execution::assert_trusted_success(&control, "receipt precedence SMT control");
     let identity_invalid = LocalProcessRunner::new().run(&plan9);
+    common::execution::assert_smt(
+        &identity_invalid,
+        ExecutionStatus::Unsat,
+        common::execution::SMT_UNSAT,
+        "receipt precedence identity-invalid control",
+    );
     assert!(identity_invalid.is_observed());
     assert!(identity_invalid.is_trusted_success());
     assert_position_mismatch(
@@ -720,6 +867,12 @@ fn receipt_precedence_precedes_identity() {
         .next()
         .expect("foreign result");
     assert_eq!(rejected.rejection_reason(), Some("foreign plan"));
+    common::execution::assert_smt(
+        &rejected,
+        ExecutionStatus::Unsat,
+        common::execution::SMT_UNSAT,
+        "receipt precedence foreign result",
+    );
     assert_eq!(
         rejected.certificate_for(0, obligation),
         Err(TrustError::Rejected {
@@ -752,6 +905,12 @@ fn receipt_precedence_precedes_identity() {
     unbound_plan.binding = None;
     unbound_plan.obligation_id = Some(9);
     let unbound = LocalProcessRunner::new().run(&unbound_plan);
+    common::execution::assert_smt(
+        &unbound,
+        ExecutionStatus::Unsat,
+        common::execution::SMT_UNSAT,
+        "receipt precedence unbound result",
+    );
     assert!(unbound.is_observed());
     assert!(unbound.observation_matches());
     assert_eq!(unbound.authority(), ExecutionAuthority::ObservedOnly);
@@ -770,6 +929,14 @@ fn receipt_precedence_precedes_identity() {
         *last = missing_path;
     }
     let not_checking = LocalProcessRunner::new().run(&not_checking_plan);
+    assert_eq!(not_checking.status, ExecutionStatus::Failure);
+    assert_eq!(not_checking.exit_code, None);
+    assert_eq!(not_checking.stdout, "");
+    assert!(
+        not_checking.stderr.starts_with("artifact missing:"),
+        "unexpected not-checking stderr: {}",
+        not_checking.stderr
+    );
     assert!(not_checking.is_observed());
     assert!(not_checking.observation_matches());
     assert_eq!(not_checking.authority(), ExecutionAuthority::ObservedOnly);

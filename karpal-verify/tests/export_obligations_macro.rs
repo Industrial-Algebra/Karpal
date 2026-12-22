@@ -1,6 +1,8 @@
 // Copyright (C) 2026 Industrial Algebra
 // SPDX-License-Identifier: Apache-2.0
 
+#![cfg(feature = "derive")]
+
 use karpal_verify::{ObligationBundle, export_obligations};
 
 struct AdditiveViaReexport;

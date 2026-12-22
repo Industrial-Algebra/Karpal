@@ -3,6 +3,60 @@
 
 #![cfg(all(feature = "std", unix))]
 
+mod common;
+
+// Observational exceptions — what a deadline execution can and cannot show.
+// The production deadline precedence is unchanged. The exit status is not
+// observable through the runner in four distinct cases:
+//
+// 1. Termination mid-hold: at the deadline the runner kills the child in the
+//    main wait loop (`src/runner.rs:2078-2095` for an exit observed after the
+//    deadline, `2100-2118` for a still-running child) or kills a sleeping
+//    version probe (`src/runner.rs:4247-4265`), so a script stopped mid-hold
+//    has no observable post-hold exit status through the runner;
+//    `deadline_failure` reports `exit_code: None`.
+// 2. Late observation: a process that exits on its own inside the last polling
+//    interval before the deadline is observed after `Instant::now() >=
+//    deadline_at` in the same wait loop (`src/runner.rs:2076-2096`, poll step
+//    `2120`) and is reported as a deadline failure with `exit_code: None`
+//    without propagating the status it exited with.
+// 3. Pipe expiry: when the main script exits while a descendant keeps the
+//    pipes open until the deadline, `stdout_capture.wait` and
+//    `stderr_capture.wait` (`src/runner.rs:2144-2145`) expire and the branch at
+//    `src/runner.rs:2146-2161` returns a deadline failure with `exit_code:
+//    None`, so the main script's exit status is not observable through the
+//    runner.
+// 4. Discarded probe streams: `probe_backend_version` spawns probes with
+//    stderr `Stdio::null()` (`src/runner.rs:4238`); on expiry it discards the
+//    captured stdout (`src/runner.rs:4250-4263`, `4274-4276`). Probe stderr is
+//    never retained, and stdout produced before a sleeping hold is lost on
+//    expiry. A successful probe's output is trimmed to its first non-empty
+//    line (`src/runner.rs:4277-4282`), and the version fixture
+//    `the_version_probe_cannot_change_the_executed_bytes` checks the retained
+//    text rather than raw probe bytes.
+//
+// R14 serial measurements (eight runs per site under their stated
+// conditions, not guarantees): immediate pre-hold newline, space and stderr
+// mutations were detected 8/8 at every main-process timeout site and 0/8 at
+// both sleeping-probe sites (discarded probe streams, phenomenon 4);
+// immediate pre-hold exit 43 was reported as Some(43) 8/8 at every
+// non-probe timeout site (the two probe sites cannot report the probe's exit
+// status as the runner result's exit code). Phenomenon 2 applies to every
+// budget: a process that exits inside the last polling margin before any
+// deadline is reported as a deadline failure with `exit_code: None`. With
+// marker creation delayed (`delay.sh`), the 600 ms checker site detected the
+// injected marker delay of 490 ms as exit 43, while injected marker delays of
+// 500 to 530 ms were not detected and passed as a deadline failure. These are
+// injected marker delays, not measured exit timestamps: per `timing.sh` the
+// checker has not even spawned until about 50 ms into the budget, before its
+// additional delay. The final polling interval is relative to the last actual
+// poll: the main wait loop checks `try_wait` and then sleeps
+// `remaining.min(100 ms)` (`src/runner.rs:2120`), so an exit during that final
+// sleep after the last actual poll is only observed on the next `try_wait`
+// after the deadline. The 600 ms budget is a measured improvement, not a
+// guarantee. Full evidence: docs/plans/audit-0.10-karpal-verify-u39.md
+// ("Observational exceptions") and target/gates/u39-16-logs/FINDINGS.md.
+
 use std::{
     ffi::{OsStr, OsString},
     fs,
@@ -12,8 +66,7 @@ use std::{
     },
     path::{Path, PathBuf},
     process::Command,
-    sync::atomic::{AtomicUsize, Ordering},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use karpal_verify::{
@@ -23,27 +76,73 @@ use karpal_verify::{
     dry_run_bundle_artifacts, hash::sha256_hex, write_bundle_artifacts,
 };
 
-static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
-
-struct FixtureDirGuard(PathBuf);
-
-impl Drop for FixtureDirGuard {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
-fn temp_root(label: &str) -> PathBuf {
-    let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+fn temp_root(label: &str) -> common::fixture::OwnedFixtureDir {
     let base = std::env::temp_dir();
     let base = fs::canonicalize(&base).unwrap_or(base);
-    let root = base.join(format!(
-        "karpal-verify-u26-{label}-{}-{id}",
-        std::process::id()
-    ));
-    let _ = fs::remove_dir_all(&root);
-    fs::create_dir_all(&root).expect("test root should be created");
-    root
+    let pid = std::process::id();
+    common::fixture::claim_unique("invocation_authority", |id| {
+        base.join(format!("karpal-verify-u26-{label}-{pid}-{id}"))
+    })
+}
+
+#[test]
+fn fixture_root_preserves_preexisting_sentinel() {
+    if std::env::var_os("KARPAL_FIXTURE_SENTINEL_CHILD").is_some() {
+        let label = std::env::var("KARPAL_FIXTURE_SENTINEL_LABEL").expect("sentinel child label");
+        let root = temp_root(&label);
+        let owned = root.to_path_buf();
+        fs::write(root.join("owned-marker"), b"owned").expect("owned marker should write");
+        println!("KARPAL_SENTINEL_OWNED_ROOT={}", owned.display());
+        drop(root);
+        if common::fixture::cleanup_supported() {
+            assert!(
+                !owned.exists(),
+                "owned fixture root should be removed on drop"
+            );
+        } else {
+            assert!(
+                owned.is_dir(),
+                "unsupported platforms must preserve the claimed root"
+            );
+        }
+        return;
+    }
+    common::fixture::verify_preexisting_sentinel_survives(
+        "fixture_root_preserves_preexisting_sentinel",
+        "sentinel",
+        "karpal-verify-u26-sentinel-$$-0",
+    );
+}
+
+#[test]
+fn fixture_root_claims_and_cleans_owned_root() {
+    let root = temp_root("control");
+    let path = root.to_path_buf();
+    assert!(path.is_dir(), "owned root should be created");
+    let marker = root.marker_path().to_path_buf();
+    assert!(marker.is_file(), "ownership marker should exist");
+    assert_eq!(
+        fs::read_to_string(&marker).expect("ownership marker readable"),
+        root.token()
+    );
+    fs::write(root.join("owned-file"), b"owned").expect("owned file should write");
+    drop(root);
+    if common::fixture::cleanup_supported() {
+        assert!(!path.exists(), "owned root should be removed on drop");
+        assert!(
+            !marker.exists(),
+            "ownership marker should be removed on drop"
+        );
+    } else {
+        assert!(
+            path.is_dir(),
+            "unsupported platforms must preserve the claimed root"
+        );
+        assert!(
+            marker.is_file(),
+            "unsupported platforms must preserve the ownership marker"
+        );
+    }
 }
 
 fn write_executable(path: &Path, body: &str) {
@@ -156,13 +255,8 @@ fn a_probe_created_positional_input_is_refused_before_probe() {
     let check_marker = root.join("check-marker");
     let extra_input = root.join("probe-created.smt2");
     let fixture = root.join("tool.sh");
-    let script = format!(
-        "case \"$1\" in --version|-version) touch '{}'; touch '{}'; printf 'fixture 1\\n'; exit 0;; esac\ntouch '{}'\nprintf 'unsat\\n'\nexit 0",
-        probe_marker.display(),
-        extra_input.display(),
-        check_marker.display()
-    );
-    write_executable(&fixture, &script);
+    let script = "root=${0%/*}; if [ \"$root\" = \"$0\" ]; then root=.; fi; [ -n \"$root\" ] && [ -d \"$root\" ] || exit 43\ncase \"$1\" in --version|-version) touch \"$root/probe-marker\" || exit $?; touch \"$root/probe-created.smt2\" || exit $?; printf 'fixture 1\\n'; exit 0;; esac\ntouch \"$root/check-marker\" || exit $?\nprintf 'unsat\\n'\nexit 0";
+    write_executable(&fixture, script);
     let batch = smt_batch(&root, &fixture);
     let mut plan = batch.plan(CommandKind::Smt, 0).expect("SMT plan").clone();
     let input = plan.input_files[0].clone();
@@ -183,7 +277,6 @@ fn a_probe_created_positional_input_is_refused_before_probe() {
         !extra_input.exists(),
         "the probe must not have created the positional input"
     );
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -202,36 +295,25 @@ fn lake_env_probes_outside_the_check_tree_and_executes_bound_bytes() {
     let read_lakefile = root.join("read-lakefile");
     let read_toolchain = root.join("read-toolchain");
     let fixture = root.join("lake-tool.sh");
-    let script = format!(
-        "if [ \"$1\" = \"--version\" ] || [ \"$1\" = \"-version\" ]; then\n\
-           pwd > '{probe_pwd}'\n\
-           touch '{probe_marker}'\n\
-           touch '{mutation_marker}'\n\
-           printf 'MUTATED' >> '{module_src}'\n\
-           printf 'MUTATED' >> '{lakefile_src}'\n\
-           printf 'MUTATED' >> '{toolchain_src}'\n\
-           printf 'fixture 1\\n'\n\
+    let script = "root=${0%/*}; if [ \"$root\" = \"$0\" ]; then root=.; fi; [ -n \"$root\" ] && [ -d \"$root\" ] || exit 43\n\
+         fx() { echo \"fixture-failure: $1\" >&2; exit 97; }\n\
+         if [ \"$1\" = \"--version\" ] || [ \"$1\" = \"-version\" ]; then\n\
+           pwd > \"$root/probe-pwd\" || fx \"pwd probe\"\n\
+           touch \"$root/probe-marker\" || fx \"touch probe-marker\"\n\
+           touch \"$root/mutation-marker\" || fx \"touch mutation-marker\"\n\
+           printf 'MUTATED' >> \"$root/artifacts/lean/Lake.lean\" || fx \"printf mutation module\"\n\
+           printf 'MUTATED' >> \"$root/artifacts/lakefile.lean\" || fx \"printf mutation lakefile\"\n\
+           printf 'MUTATED' >> \"$root/artifacts/lean-toolchain\" || fx \"printf mutation toolchain\"\n\
+           printf 'fixture 1\\n' || fx \"printf probe version\"\n\
            exit 0\n\
          fi\n\
-         pwd > '{check_pwd}'\n\
-         touch '{check_marker}'\n\
-         cat \"$3\" > '{read_module}'\n\
-         cat lakefile.lean > '{read_lakefile}'\n\
-         cat lean-toolchain > '{read_toolchain}'\n\
-         exit 0",
-        probe_pwd = probe_pwd_log.display(),
-        probe_marker = probe_marker.display(),
-        mutation_marker = mutation_marker.display(),
-        module_src = module_path.display(),
-        lakefile_src = lakefile_path.display(),
-        toolchain_src = toolchain_path.display(),
-        check_pwd = check_pwd_log.display(),
-        check_marker = check_marker.display(),
-        read_module = read_module.display(),
-        read_lakefile = read_lakefile.display(),
-        read_toolchain = read_toolchain.display(),
-    );
-    write_executable(&fixture, &script);
+         pwd > \"$root/check-pwd\" || fx \"pwd check\"\n\
+         touch \"$root/check-marker\" || fx \"touch check-marker\"\n\
+         cat \"$3\" > \"$root/read-module\" || fx \"cat module\"\n\
+         cat lakefile.lean > \"$root/read-lakefile\" || fx \"cat lakefile\"\n\
+         cat lean-toolchain > \"$root/read-toolchain\" || fx \"cat toolchain\"\n\
+         exit 0";
+    write_executable(&fixture, script);
     let lean = LeanConfig {
         executable: "lean".into(),
         args: Vec::new(),
@@ -277,6 +359,8 @@ fn lake_env_probes_outside_the_check_tree_and_executes_bound_bytes() {
     assert_eq!(binding_digests, digests);
 
     let result = LocalProcessRunner::new().run(&plan);
+    common::execution::assert_lean_stdout(&result, "", "lake env bound execution control");
+    common::execution::assert_trusted_success(&result, "lake env bound execution control");
     assert_eq!(
         result.status,
         ExecutionStatus::Success,
@@ -345,7 +429,6 @@ fn lake_env_probes_outside_the_check_tree_and_executes_bound_bytes() {
         !Path::new(&probe_pwd).exists(),
         "probe root must be cleaned"
     );
-    let _ = fs::remove_dir_all(&root);
 
     // Edited-cwd refusal: the changed cwd no longer describes the original
     // contained project, and is refused before any probe or staging.
@@ -353,12 +436,8 @@ fn lake_env_probes_outside_the_check_tree_and_executes_bound_bytes() {
     let edited_probe = edited_root.join("probe-marker");
     let edited_check = edited_root.join("check-marker");
     let edited_fixture = edited_root.join("lake-tool.sh");
-    let edited_script = format!(
-        "touch '{}'\ntouch '{}'\nexit 0",
-        edited_probe.display(),
-        edited_check.display()
-    );
-    write_executable(&edited_fixture, &edited_script);
+    let edited_script = "root=${0%/*}; if [ \"$root\" = \"$0\" ]; then root=.; fi; [ -n \"$root\" ] && [ -d \"$root\" ] || exit 43\ntouch \"$root/probe-marker\" || exit $?\ntouch \"$root/check-marker\" || exit $?\nexit 0";
+    write_executable(&edited_fixture, edited_script);
     let batch = lean_batch(&edited_root, &edited_fixture, LeanDriver::LakeEnv, "Edited");
     let mut plan = plan_of_kind(&batch, CommandKind::Lean);
     let elsewhere = edited_root.join("elsewhere");
@@ -384,7 +463,6 @@ fn lake_env_probes_outside_the_check_tree_and_executes_bound_bytes() {
         &edited_check,
         "the input is not the last argument",
     );
-    let _ = fs::remove_dir_all(&edited_root);
 
     // In an isolated TMPDIR the probe observes only its own owned root; the
     // check tree is created strictly after the probe completes.
@@ -418,7 +496,6 @@ fn lake_env_probes_outside_the_check_tree_and_executes_bound_bytes() {
             .count(),
         0
     );
-    let _ = fs::remove_dir_all(&order_root);
 }
 
 #[test]
@@ -455,12 +532,8 @@ fn lean_version_only_bound_plan_cannot_certify() {
     let probe_marker = root.join("probe-marker");
     let check_marker = root.join("check-marker");
     let fixture = root.join("lean-tool.sh");
-    let script = format!(
-        "case \"$1\" in --version|-version) touch '{}'; printf 'fixture 1\\n'; exit 0;; esac\ntouch '{}'\nexit 0",
-        probe_marker.display(),
-        check_marker.display()
-    );
-    write_executable(&fixture, &script);
+    let script = "root=${0%/*}; if [ \"$root\" = \"$0\" ]; then root=.; fi; [ -n \"$root\" ] && [ -d \"$root\" ] || exit 43\ncase \"$1\" in --version|-version) touch \"$root/probe-marker\" || exit $?; printf 'fixture 1\\n'; exit 0;; esac\ntouch \"$root/check-marker\" || exit $?\nexit 0";
+    write_executable(&fixture, script);
     let batch = lean_batch(&root, &fixture, LeanDriver::Direct, "U26");
     let plan = plan_of_kind(&batch, CommandKind::Lean);
     let input = plan.input_files[0].clone();
@@ -492,7 +565,6 @@ fn lean_version_only_bound_plan_cannot_certify() {
     );
     assert!(!probe_marker.exists());
     assert!(!check_marker.exists());
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -501,12 +573,8 @@ fn lake_absolute_executable_has_executable_role() {
     let probe_marker = root.join("probe-marker");
     let check_marker = root.join("check-marker");
     let fixture = root.join("lake-tool.sh");
-    let script = format!(
-        "case \"$1\" in --version|-version) touch '{}'; printf 'fixture 1\\n'; exit 0;; esac\ntouch '{}'\nexit 0",
-        probe_marker.display(),
-        check_marker.display()
-    );
-    write_executable(&fixture, &script);
+    let script = "root=${0%/*}; if [ \"$root\" = \"$0\" ]; then root=.; fi; [ -n \"$root\" ] && [ -d \"$root\" ] || exit 43\ncase \"$1\" in --version|-version) touch \"$root/probe-marker\" || exit $?; printf 'fixture 1\\n'; exit 0;; esac\ntouch \"$root/check-marker\" || exit $?\nexit 0";
+    write_executable(&fixture, script);
     let lean = LeanConfig {
         executable: path_string(&fixture),
         args: Vec::new(),
@@ -530,6 +598,8 @@ fn lake_absolute_executable_has_executable_role() {
         Some(LeanDriver::LakeEnv)
     );
     let result = LocalProcessRunner::new().run(&plan);
+    common::execution::assert_lean_stdout(&result, "", "lake absolute executable control");
+    common::execution::assert_trusted_success(&result, "lake absolute executable control");
     assert_eq!(
         result.status,
         ExecutionStatus::Success,
@@ -872,6 +942,15 @@ fn lake_absolute_executable_has_executable_role() {
         let plan = plan_of_kind(&batch, CommandKind::Lean);
         assert_eq!(plan.args[1], path_string(&executable_path));
         let result = LocalProcessRunner::new().run(&plan);
+        common::execution::assert_lean_stdout(
+            &result,
+            "",
+            &format!("tool case Lean control {name}"),
+        );
+        common::execution::assert_trusted_success(
+            &result,
+            &format!("tool case Lean control {name}"),
+        );
         assert_eq!(
             result.status,
             ExecutionStatus::Success,
@@ -891,7 +970,6 @@ fn lake_absolute_executable_has_executable_role() {
         executable_results[0], executable_results[1],
         "tool.lean and tool must succeed identically"
     );
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -978,13 +1056,10 @@ fn relative_temp_directory_yields_absolute_snapshot() {
         fs::read(parent_root.join("snapshot-content")).expect("parent snapshot content"),
         parent_source
     );
-    let _ = fs::remove_dir_all(&parent_root);
 
     // A NONEXISTENT NON-UTF-8 TMPDIR whose raw spelling contains `..` still
     // fails the UTF-8 check BEFORE normalization, and creates nothing.
-    let traversal_path = temp_root("nonutf-traversal");
-    let _traversal_cleanup = FixtureDirGuard(traversal_path.clone());
-    let traversal_root = traversal_path;
+    let traversal_root = temp_root("nonutf-traversal");
     let traversal_tmp = traversal_root.join("relative-tmp");
     fs::create_dir_all(&traversal_tmp).expect("traversal tmp dir");
     let traversal_bad = OsString::from_vec(b"bad-\xff/../relative-tmp".to_vec());
@@ -1065,7 +1140,6 @@ fn relative_temp_directory_yields_absolute_snapshot() {
         fs::read(symlink_root.join("snapshot-content")).expect("symlink snapshot content"),
         symlink_source
     );
-    let _ = fs::remove_dir_all(&symlink_root);
 
     // A NONEXISTENT NON-UTF-8 TMPDIR: exact string refusal, no marker and no
     // created path.
@@ -1145,10 +1219,6 @@ fn relative_temp_directory_yields_absolute_snapshot() {
     );
     assert!(!missing_root.join("probe-marker").exists());
     assert!(!missing_root.join("check-marker").exists());
-    let _ = fs::remove_dir_all(&root);
-    let _ = fs::remove_dir_all(&non_existing_root);
-    let _ = fs::remove_dir_all(&existing_root);
-    let _ = fs::remove_dir_all(&missing_root);
 }
 
 #[test]
@@ -1162,16 +1232,14 @@ fn nested_layout_root_is_used_for_plan_and_execution() {
     };
     let check_marker = root.join("check-marker");
     let fixture = root.join("lake-tool.sh");
-    let script = format!(
-        "case \"$1\" in --version|-version) printf 'fixture 1\\n'; exit 0;; esac\n\
+    let script = "root=${0%/*}; if [ \"$root\" = \"$0\" ]; then root=.; fi; [ -n \"$root\" ] && [ -d \"$root\" ] || exit 43\n\
+         case \"$1\" in --version|-version) printf 'fixture 1\\n'; exit 0;; esac\n\
          [ -f lakefile.lean ] || exit 4\n\
          [ -f lean-toolchain ] || exit 5\n\
          [ -f \"$3\" ] || exit 6\n\
-         touch '{}'\n\
-         exit 0",
-        check_marker.display()
-    );
-    write_executable(&fixture, &script);
+         touch \"$root/check-marker\" || exit $?\n\
+         exit 0";
+    write_executable(&fixture, script);
     let lean = LeanConfig {
         executable: "lean".into(),
         args: Vec::new(),
@@ -1220,6 +1288,8 @@ fn nested_layout_root_is_used_for_plan_and_execution() {
         ]
     );
     let result = LocalProcessRunner::new().run(&lean_plan);
+    common::execution::assert_lean_stdout(&result, "", "nested layout Lean control");
+    common::execution::assert_trusted_success(&result, "nested layout Lean control");
     assert_eq!(
         result.status,
         ExecutionStatus::Success,
@@ -1260,7 +1330,7 @@ fn nested_layout_root_is_used_for_plan_and_execution() {
     // path conflicts are rejected before any write.
     let outside = temp_root("layout-outside");
     let mut bad = ArtifactLayout::new(root.join("bad-outside"));
-    bad.smt_dir = outside.clone();
+    bad.smt_dir = outside.to_path_buf();
     assert!(matches!(
         bad.validate(),
         Err(ArtifactError::InvalidLayout { .. })
@@ -1341,7 +1411,6 @@ fn nested_layout_root_is_used_for_plan_and_execution() {
 
     // `./near` and empty roots are typed InvalidLayout errors before any write.
     let near_relative = root.join("near-relative");
-    let _ = fs::remove_dir_all(&near_relative);
     let near_spec = near_relative
         .strip_prefix(&root)
         .expect("relative")
@@ -1473,8 +1542,8 @@ fn nested_layout_root_is_used_for_plan_and_execution() {
     // Hand-edited absolute input / cwd inconsistency is refused before probe.
     let probe_marker = root.join("edited-probe");
     let edited_fixture = root.join("edited-tool.sh");
-    let edited_script = format!("touch '{}'\nexit 0", probe_marker.display());
-    write_executable(&edited_fixture, &edited_script);
+    let edited_script = "root=${0%/*}; if [ \"$root\" = \"$0\" ]; then root=.; fi; [ -n \"$root\" ] && [ -d \"$root\" ] || exit 43\ntouch \"$root/edited-probe\" || exit $?\nexit 0";
+    write_executable(&edited_fixture, edited_script);
     let edited_bundle = test_bundle("edited");
     let edited_lean = LeanConfig {
         executable: "lean".into(),
@@ -1501,8 +1570,6 @@ fn nested_layout_root_is_used_for_plan_and_execution() {
         &root.join("edited-check-never"),
         "unsupported invocation: relative module must be relative",
     );
-    let _ = fs::remove_dir_all(&root);
-    let _ = fs::remove_dir_all(&outside);
 }
 
 #[test]
@@ -1522,26 +1589,22 @@ fn non_utf8_snapshot_refusal_has_documented_string_boundary() {
     assert!(!root.join("probe-marker").exists());
     assert!(!root.join("check-marker").exists());
     assert_eq!(fs::read_dir(&bad).expect("bad dir readable").count(), 0);
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[test]
 fn every_admitted_and_refused_argument_production_is_pinned() {
     let root = temp_root("argument-table");
     let log = root.join("argv-log");
-    let marker = root.join("marker");
     let fixture = root.join("tool.sh");
-    let script = format!(
-        "case \"$1\" in --version|-version) printf 'fixture 1\\n'; exit 0;; esac\n\
-         printf '%s\\n' \"$@\" > '{log}'\n\
-         pwd >> '{log}'\n\
-         touch '{marker}'\n\
-         case \"$1\" in --harness) printf 'VERIFICATION:- SUCCESSFUL\\n';; env) :;; *) printf 'unsat\\n';; esac\n\
-         exit 0",
-        log = log.display(),
-        marker = marker.display()
-    );
-    write_executable(&fixture, &script);
+    let script = "root=${0%/*}; if [ \"$root\" = \"$0\" ]; then root=.; fi; [ -n \"$root\" ] && [ -d \"$root\" ] || exit 43\n\
+         fx() { echo \"fixture-failure: $1\" >&2; exit 97; }\n\
+         case \"$1\" in --version|-version) printf 'fixture 1\\n' || fx \"printf version\"; exit 0;; esac\n\
+         printf '%s\\n' \"$@\" > \"$root/argv-log\" || fx \"printf argv\"\n\
+         pwd >> \"$root/argv-log\" || fx \"pwd\"\n\
+         touch \"$root/marker\" || fx \"touch marker\"\n\
+         case \"$1\" in --harness) printf 'VERIFICATION:- SUCCESSFUL\\n' || fx \"printf harness\";; env) :;; *) printf 'unsat\\n' || fx \"printf unsat\";; esac\n\
+         exit 0";
+    write_executable(&fixture, script);
     let fixture_string = path_string(&fixture);
 
     // SMT without option.
@@ -1558,6 +1621,12 @@ fn every_admitted_and_refused_argument_production_is_pinned() {
     let plan = plan_of_kind(&batch, CommandKind::Smt);
     assert_eq!(plan.args.len(), 1);
     let result = LocalProcessRunner::new().run(&plan);
+    common::execution::assert_smt(
+        &result,
+        ExecutionStatus::Unsat,
+        common::execution::SMT_UNSAT,
+        "admitted SMT no-flag control",
+    );
     assert_eq!(
         result.status,
         ExecutionStatus::Unsat,
@@ -1590,6 +1659,12 @@ fn every_admitted_and_refused_argument_production_is_pinned() {
     assert_eq!(plan.args.len(), 2);
     assert_eq!(plan.args[0], "-smt2");
     let result = LocalProcessRunner::new().run(&plan);
+    common::execution::assert_smt(
+        &result,
+        ExecutionStatus::Unsat,
+        common::execution::SMT_UNSAT,
+        "admitted SMT flag control",
+    );
     assert_eq!(
         result.status,
         ExecutionStatus::Unsat,
@@ -1623,6 +1698,12 @@ fn every_admitted_and_refused_argument_production_is_pinned() {
     assert_eq!(binding.driver(), None);
     let selector = plan.args[1].clone();
     let result = LocalProcessRunner::new().run(&plan);
+    common::execution::assert_kani(
+        &result,
+        ExecutionStatus::Success,
+        common::execution::KANI_SUCCESS,
+        "admitted Kani control",
+    );
     assert_eq!(
         result.status,
         ExecutionStatus::Success,
@@ -1651,6 +1732,12 @@ fn every_admitted_and_refused_argument_production_is_pinned() {
     );
     assert_eq!(plan.binding.as_ref().expect("binding").selector(), None);
     let result = LocalProcessRunner::new().run(&plan);
+    common::execution::assert_execution(
+        &result,
+        ExecutionStatus::Success,
+        "unsat\n",
+        "admitted Lean Direct control",
+    );
     assert_eq!(
         result.status,
         ExecutionStatus::Success,
@@ -1709,6 +1796,8 @@ fn every_admitted_and_refused_argument_production_is_pinned() {
     let plan = plan_of_kind(&batch, CommandKind::Lean);
     assert_eq!(plan.args, vec!["env", "lean", "lean/U26.lean"]);
     let result = LocalProcessRunner::new().run(&plan);
+    common::execution::assert_lean_stdout(&result, "", "admitted LakeEnv control");
+    common::execution::assert_trusted_success(&result, "admitted LakeEnv control");
     assert_eq!(
         result.status,
         ExecutionStatus::Success,
@@ -1729,12 +1818,8 @@ fn every_admitted_and_refused_argument_production_is_pinned() {
     let probe_marker = refuse_root.join("probe-marker");
     let check_marker = refuse_root.join("check-marker");
     let refuse_fixture = refuse_root.join("tool.sh");
-    let refuse_script = format!(
-        "touch '{}'\ntouch '{}'\nexit 0",
-        probe_marker.display(),
-        check_marker.display()
-    );
-    write_executable(&refuse_fixture, &refuse_script);
+    let refuse_script = "root=${0%/*}; if [ \"$root\" = \"$0\" ]; then root=.; fi; [ -n \"$root\" ] && [ -d \"$root\" ] || exit 43\ntouch \"$root/probe-marker\" || exit $?\ntouch \"$root/check-marker\" || exit $?\nexit 0";
+    write_executable(&refuse_fixture, refuse_script);
     let refuse_batch = smt_batch(&refuse_root, &refuse_fixture);
     let smt_plan = plan_of_kind(&refuse_batch, CommandKind::Smt);
     let smt_input = smt_plan.input_files[0].clone();
@@ -1871,12 +1956,8 @@ fn every_admitted_and_refused_argument_production_is_pinned() {
     let kani_probe = kani_root.join("probe-marker");
     let kani_check = kani_root.join("check-marker");
     let kani_fixture = kani_root.join("tool.sh");
-    let kani_script = format!(
-        "touch '{}'\ntouch '{}'\nexit 0",
-        kani_probe.display(),
-        kani_check.display()
-    );
-    write_executable(&kani_fixture, &kani_script);
+    let kani_script = "root=${0%/*}; if [ \"$root\" = \"$0\" ]; then root=.; fi; [ -n \"$root\" ] && [ -d \"$root\" ] || exit 43\ntouch \"$root/probe-marker\" || exit $?\ntouch \"$root/check-marker\" || exit $?\nexit 0";
+    write_executable(&kani_fixture, kani_script);
     let kani_batch = write_bundle_artifacts(
         &test_bundle("u26"),
         &ArtifactLayout::new(kani_root.join("artifacts")),
@@ -1953,10 +2034,6 @@ fn every_admitted_and_refused_argument_production_is_pinned() {
         &check_marker,
         "unsupported invocation: SMT executable must be absolute or a bare PATH name",
     );
-
-    let _ = fs::remove_dir_all(&root);
-    let _ = fs::remove_dir_all(&refuse_root);
-    let _ = fs::remove_dir_all(&kani_root);
 }
 
 #[test]
@@ -1971,6 +2048,12 @@ fn silent_success_and_negative_version_fallback_are_nonfatal() {
     let silent_batch = smt_batch(&silent_root, &silent_fixture);
     let silent_plan = plan_of_kind(&silent_batch, CommandKind::Smt);
     let silent = LocalProcessRunner::new().run(&silent_plan);
+    common::execution::assert_smt(
+        &silent,
+        ExecutionStatus::Unsat,
+        common::execution::SMT_UNSAT,
+        "silent probe control",
+    );
     assert_eq!(
         silent.status,
         ExecutionStatus::Unsat,
@@ -1988,6 +2071,12 @@ fn silent_success_and_negative_version_fallback_are_nonfatal() {
     let fallback_batch = smt_batch(&fallback_root, &fallback_fixture);
     let fallback_plan = plan_of_kind(&fallback_batch, CommandKind::Smt);
     let fallback = LocalProcessRunner::new().run(&fallback_plan);
+    common::execution::assert_smt(
+        &fallback,
+        ExecutionStatus::Unsat,
+        common::execution::SMT_UNSAT,
+        "fallback probe control",
+    );
     assert_eq!(
         fallback.status,
         ExecutionStatus::Unsat,
@@ -1996,8 +2085,6 @@ fn silent_success_and_negative_version_fallback_are_nonfatal() {
     );
     assert_eq!(fallback.backend_version.as_deref(), Some("fallback 2"));
     assert!(fallback.is_trusted_success());
-    let _ = fs::remove_dir_all(&silent_root);
-    let _ = fs::remove_dir_all(&fallback_root);
 }
 
 #[test]
@@ -2021,6 +2108,12 @@ fn trusted_executable_limitation_is_documented_and_demonstrated() {
     let batch = smt_batch(&root, &fixture);
     let plan = plan_of_kind(&batch, CommandKind::Smt);
     let result = LocalProcessRunner::new().run(&plan);
+    common::execution::assert_smt(
+        &result,
+        ExecutionStatus::Unsat,
+        common::execution::SMT_UNSAT,
+        "trusted executable limitation control",
+    );
     assert_eq!(result.status, ExecutionStatus::Unsat);
     assert_eq!(result.stdout, "unsat\n");
     assert_eq!(result.stderr, "");
@@ -2033,7 +2126,6 @@ fn trusted_executable_limitation_is_documented_and_demonstrated() {
             .is_some(),
         "the trusted executable limitation accepts a fixture that never reads its input"
     );
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -2070,7 +2162,6 @@ fn every_exit_cleans_only_owned_paths() {
         2,
         "only non-owned paths should remain: {entries:?}"
     );
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -2082,18 +2173,20 @@ fn subsequent_run_rejects_each_changed_source_input_before_probe() {
         let probe_marker = case_root.join("probe-marker");
         let check_marker = case_root.join("check-marker");
         let fixture = case_root.join("lake-tool.sh");
-        let script = format!(
-            "touch '{}'\ntouch '{}'\nprintf 'fixture 1\\n'\nexit 0",
-            probe_marker.display(),
-            check_marker.display()
-        );
-        write_executable(&fixture, &script);
+        let script = "root=${0%/*}; if [ \"$root\" = \"$0\" ]; then root=.; fi; [ -n \"$root\" ] && [ -d \"$root\" ] || exit 43\ncase \"$1\" in --version|-version) printf 'fixture 1\\n'; exit 0;; esac\ntouch \"$root/probe-marker\" || exit $?\ntouch \"$root/check-marker\" || exit $?\nprintf 'fixture 1\\n'\nexit 0";
+        write_executable(&fixture, script);
         let batch = lean_batch(&case_root, &fixture, LeanDriver::LakeEnv, "Changed");
         let plan = plan_of_kind(&batch, CommandKind::Lean);
         let input = PathBuf::from(&plan.input_files[index]);
 
         // First execute successfully, then clear and verify all markers.
         let initial = LocalProcessRunner::new().run(&plan);
+        common::execution::assert_lean(
+            &initial,
+            "fixture 1\n",
+            "",
+            "changed-source initial control",
+        );
         assert_eq!(
             initial.status,
             ExecutionStatus::Success,
@@ -2136,7 +2229,6 @@ fn subsequent_run_rejects_each_changed_source_input_before_probe() {
         );
         assert!(!check_marker.exists());
     }
-    let _ = fs::remove_dir_all(&root);
 }
 
 // ---------------------------------------------------------------------------
@@ -2171,13 +2263,7 @@ fn child_smt_plan(root: &Path, fixture_body: &str) -> InvocationPlan {
     plan_of_kind(&batch, CommandKind::Smt)
 }
 
-fn child_fixture_script(root: &Path) -> String {
-    format!(
-        "touch '{probe}'\ntouch '{check}'\nprintf 'unsat\\n'\nexit 0",
-        probe = root.join("probe-marker").display(),
-        check = root.join("check-marker").display()
-    )
-}
+const CHILD_FIXTURE_SCRIPT: &str = "root=${0%/*}; if [ \"$root\" = \"$0\" ]; then root=.; fi; [ -n \"$root\" ] && [ -d \"$root\" ] || exit 43\ntouch \"$root/probe-marker\" || exit $?\ntouch \"$root/check-marker\" || exit $?\nprintf 'unsat\\n'\nexit 0";
 
 #[test]
 fn isolated_child_driver() {
@@ -2188,18 +2274,20 @@ fn isolated_child_driver() {
     match scenario.as_str() {
         "relative_tmp" => {
             let recorded = root.join("snapshot-record");
-            let content = root.join("snapshot-content");
-            let script = format!(
-                "case \"$1\" in --version|-version) printf 'fixture 1\\n'; exit 0;; esac\n\
-                 printf '%s\\n' \"$1\" > '{recorded}'\n\
+            let script = "root=${0%/*}; if [ \"$root\" = \"$0\" ]; then root=.; fi; [ -n \"$root\" ] && [ -d \"$root\" ] || exit 43\n\
+                 case \"$1\" in --version|-version) printf 'fixture 1\\n'; exit 0;; esac\n\
+                 printf '%s\\n' \"$1\" > \"$root/snapshot-record\"\n\
                  [ -f \"$1\" ] || exit 7\n\
-                 cat \"$1\" > '{content}'\n\
-                 printf 'unsat\\n'\nexit 0",
-                recorded = recorded.display(),
-                content = content.display()
-            );
-            let plan = child_smt_plan(&root, &script);
+                 cat \"$1\" > \"$root/snapshot-content\" || exit $?\n\
+                 printf 'unsat\\n'\nexit 0";
+            let plan = child_smt_plan(&root, script);
             let result = LocalProcessRunner::new().run(&plan);
+            common::execution::assert_smt(
+                &result,
+                ExecutionStatus::Unsat,
+                common::execution::SMT_UNSAT,
+                "relative TMPDIR snapshot control",
+            );
             assert_eq!(
                 result.status,
                 ExecutionStatus::Unsat,
@@ -2217,11 +2305,11 @@ fn isolated_child_driver() {
         | "nonexistent_nonutf_traversal"
         | "existing_nonutf"
         | "missing_valid" => {
-            let script = child_fixture_script(&root);
-            let plan = child_smt_plan(&root, &script);
+            let plan = child_smt_plan(&root, CHILD_FIXTURE_SCRIPT);
             let result = LocalProcessRunner::new().run(&plan);
             assert_eq!(result.status, ExecutionStatus::Failure);
             assert_eq!(result.exit_code, None);
+            assert_eq!(result.stdout, "");
             fs::write(root.join("child-stderr"), &result.stderr).expect("write child stderr");
             assert!(!root.join("probe-marker").exists());
             assert!(!root.join("check-marker").exists());
@@ -2254,28 +2342,34 @@ fn isolated_child_driver() {
             let probe_empty_record = root.join("probe-empty-root-marker");
             let probe_version_record = root.join("probe-version-marker");
             let fixture = root.join("lake-tool.sh");
-            let script = format!(
-                "case \"$1\" in --version|-version)\n\
-                   parent=$(dirname \"$PWD\")\n\
-                   count=$(ls -A \"$parent\" | wc -l)\n\
+            let script = "root=${0%/*}; if [ \"$root\" = \"$0\" ]; then root=.; fi; [ -n \"$root\" ] && [ -d \"$root\" ] || exit 43\n\
+                 fx() { echo \"fixture-failure: $1\" >&2; exit 97; }\n\
+                 case \"$1\" in --version|-version)\n\
+                   parent=${PWD%/*}; if [ -z \"$parent\" ]; then parent=/; fi\n\
+                   parent_entries=$(ls -A \"$parent\") || fx \"ls parent\"\n\
+                   count=0\n\
+                   if [ -n \"$parent_entries\" ]; then\n\
+                     count=$(printf '%s\\n' \"$parent_entries\" | wc -l) || fx \"wc parent\"\n\
+                   fi\n\
+                   case \"$count\" in ''|*[!0-9]*) fx \"wc parent output: $count\";; esac\n\
                    [ \"$count\" -eq 1 ] || exit 11\n\
-                   case \"$(basename \"$PWD\")\" in karpal-verify-probe-*) ;; *) exit 12;; esac\n\
-                   [ -z \"$(ls -A .)\" ] || exit 14\n\
-                   touch '{}'\n\
-                   printf 'fixture 1\\n' > '{}'\n\
-                   printf 'fixture 1\\n'\n\
+                   probe_name=$(basename \"$PWD\") || fx \"basename\"\n\
+                   case \"$probe_name\" in ''|*[!A-Za-z0-9._-]*) fx \"basename output: $probe_name\";; esac\n\
+                   case \"$probe_name\" in karpal-verify-probe-*) ;; *) exit 12;; esac\n\
+                   root_entries=$(ls -A .; ls_status=$?; printf 'X'; exit $ls_status) || fx \"ls probe root\"\n\
+                   root_entries=${root_entries%X}\n\
+                   [ -z \"$root_entries\" ] || exit 14\n\
+                   touch \"$root/probe-empty-root-marker\" || fx \"touch probe-empty-root-marker\"\n\
+                   printf 'fixture 1\\n' > \"$root/probe-version-marker\" || fx \"printf probe-version-marker\"\n\
+                   printf 'fixture 1\\n' || fx \"printf probe version\"\n\
                    exit 0\n\
                  esac\n\
                  [ -f lakefile.lean ] || exit 4\n\
                  [ -f lean-toolchain ] || exit 5\n\
                  [ -f \"$3\" ] || exit 6\n\
-                 touch '{}'\n\
-                 exit 0",
-                probe_empty_record.display(),
-                probe_version_record.display(),
-                check_marker.display()
-            );
-            write_executable(&fixture, &script);
+                 touch \"$root/check-marker\" || fx \"touch check-marker\"\n\
+                 exit 0";
+            write_executable(&fixture, script);
             let lean = LeanConfig {
                 executable: "lean".into(),
                 args: Vec::new(),
@@ -2293,6 +2387,8 @@ fn isolated_child_driver() {
             .expect("order artifacts");
             let plan = plan_of_kind(&batch, CommandKind::Lean);
             let result = LocalProcessRunner::new().run(&plan);
+            common::execution::assert_lean_stdout(&result, "", "lake order control");
+            common::execution::assert_trusted_success(&result, "lake order control");
             assert_eq!(
                 result.status,
                 ExecutionStatus::Success,
@@ -2335,13 +2431,19 @@ fn isolated_child_driver() {
             let normal_root = root.join("normal");
             fs::create_dir_all(&normal_root).expect("normal root");
             let normal_fixture = normal_root.join("tool.sh");
-            let normal_script = "case \"$1\" in --version|-version) printf 'fixture 1\\n'; exit 0;; esac\ncat \"$1\" >/dev/null\nprintf 'unsat\\n'\nexit 0";
+            let normal_script = "case \"$1\" in --version|-version) printf 'fixture 1\\n'; exit 0;; esac\ncat \"$1\" >/dev/null || exit $?\nprintf 'unsat\\n'\nexit 0";
             write_executable(&normal_fixture, normal_script);
             let normal_batch = smt_batch(&normal_root, &normal_fixture);
             let normal_plan = plan_of_kind(&normal_batch, CommandKind::Smt);
             let normal_source = fs::read(&normal_plan.input_files[0])
                 .expect("normal bound source should be readable");
             let result = LocalProcessRunner::new().run(&normal_plan);
+            common::execution::assert_smt(
+                &result,
+                ExecutionStatus::Unsat,
+                common::execution::SMT_UNSAT,
+                "cleanup normal control",
+            );
             assert_eq!(result.status, ExecutionStatus::Unsat);
             assert_eq!(
                 fs::read(&normal_plan.input_files[0]).expect("normal bound source preserved"),
@@ -2365,6 +2467,8 @@ fn isolated_child_driver() {
             let source = fs::read(&spawn_plan.input_files[0]).expect("spawn source");
             let result = LocalProcessRunner::new().run(&spawn_plan);
             assert_eq!(result.status, ExecutionStatus::Failure);
+            assert_eq!(result.exit_code, None);
+            assert_eq!(result.stdout, "");
             assert_eq!(
                 fs::read(&spawn_plan.input_files[0]).expect("source"),
                 source
@@ -2378,20 +2482,35 @@ fn isolated_child_driver() {
             let timeout_probe = timeout_root.join("probe-marker");
             let timeout_check = timeout_root.join("check-marker");
             let timeout_fixture = timeout_root.join("tool.sh");
-            let timeout_script = format!(
-                "case \"$1\" in --version|-version) touch '{}'; printf 'fixture 1\\n'; exit 0;; esac\ntouch '{}'\nsleep 2\nprintf 'unsat\\n'\nexit 0",
-                timeout_probe.display(),
-                timeout_check.display()
-            );
-            write_executable(&timeout_fixture, &timeout_script);
+            // Observational exceptions 1 and 2: the runner kills the checker
+            // at the deadline (`src/runner.rs:2078-2095`, `2100-2118`), so the
+            // post-hold exit is not observable through the runner, and a
+            // process that exits inside the last polling margin before any
+            // deadline is reported as a deadline failure with `exit_code:
+            // None` (`2076-2096`, poll step `2120`). The 600 ms budget is a
+            // measured improvement for an immediate pre-hold exit, not a
+            // guarantee (see module note).
+            let timeout_script = "root=${0%/*}; if [ \"$root\" = \"$0\" ]; then root=.; fi; [ -n \"$root\" ] && [ -d \"$root\" ] || exit 43\ncase \"$1\" in --version|-version) touch \"$root/probe-marker\" || exit $?; printf 'fixture 1\\n'; exit 0;; esac\ntouch \"$root/check-marker\" || exit $?\nsleep 2\nprintf 'unsat\\n'\nexit 0";
+            write_executable(&timeout_fixture, timeout_script);
             let timeout_batch = smt_batch(&timeout_root, &timeout_fixture);
             let timeout_plan = plan_of_kind(&timeout_batch, CommandKind::Smt);
             let timeout_source = fs::read(&timeout_plan.input_files[0]).expect("timeout source");
+            let timeout_started = Instant::now();
             let result = LocalProcessRunner::new()
-                .with_deadline(Duration::from_millis(150))
+                .with_deadline(Duration::from_millis(600))
                 .run(&timeout_plan);
+            let timeout_elapsed = timeout_started.elapsed();
             assert_eq!(result.status, ExecutionStatus::Failure);
             assert_eq!(result.exit_code, None);
+            assert_eq!(result.stdout, "");
+            assert_eq!(
+                result.stderr, "deadline exceeded after 600ms",
+                "timeout stderr"
+            );
+            assert!(
+                timeout_elapsed >= Duration::from_millis(600),
+                "timeout checker must draw on the deadline: {timeout_elapsed:?}"
+            );
             assert!(timeout_probe.exists(), "timeout probe must have run");
             assert!(
                 timeout_check.exists(),
@@ -2410,20 +2529,33 @@ fn isolated_child_driver() {
             let probe_fixture = probe_root.join("tool.sh");
             let probe_marker = probe_root.join("probe-marker");
             let check_marker = probe_root.join("check-marker");
-            let probe_script = format!(
-                "case \"$1\" in --version|-version) touch '{}'; sleep 2; exit 0;; esac\ntouch '{}'\nprintf 'unsat\\n'\nexit 0",
-                probe_marker.display(),
-                check_marker.display()
-            );
-            write_executable(&probe_fixture, &probe_script);
+            // Observational exceptions 1, 2 and 4: the sleeping probe is
+            // killed at the deadline and its discarded streams are not
+            // observable (`src/runner.rs:4238`, `4247-4265`, `4274-4276`); the
+            // main checker never starts. The 600 ms budget is a measured
+            // improvement, not a guarantee; the polling-margin limitation
+            // applies to every budget (see module note).
+            let probe_script = "root=${0%/*}; if [ \"$root\" = \"$0\" ]; then root=.; fi; [ -n \"$root\" ] && [ -d \"$root\" ] || exit 43\ncase \"$1\" in --version|-version) touch \"$root/probe-marker\" || exit $?; sleep 2; exit 0;; esac\ntouch \"$root/check-marker\" || exit $?\nprintf 'unsat\\n'\nexit 0";
+            write_executable(&probe_fixture, probe_script);
             let probe_batch = smt_batch(&probe_root, &probe_fixture);
             let probe_plan = plan_of_kind(&probe_batch, CommandKind::Smt);
             let probe_source = fs::read(&probe_plan.input_files[0]).expect("probe source");
+            let probe_started = Instant::now();
             let result = LocalProcessRunner::new()
-                .with_deadline(Duration::from_millis(150))
+                .with_deadline(Duration::from_millis(600))
                 .run(&probe_plan);
+            let probe_elapsed = probe_started.elapsed();
             assert_eq!(result.status, ExecutionStatus::Failure);
             assert_eq!(result.exit_code, None);
+            assert_eq!(result.stdout, "");
+            assert_eq!(
+                result.stderr, "deadline exceeded after 600ms",
+                "probe expiry stderr"
+            );
+            assert!(
+                probe_elapsed >= Duration::from_millis(600),
+                "probe expiry must draw on the deadline: {probe_elapsed:?}"
+            );
             assert!(probe_marker.exists(), "probe must have started");
             assert!(
                 !check_marker.exists(),
@@ -2444,27 +2576,77 @@ fn isolated_child_driver() {
             fs::create_dir_all(&sync_dir).expect("sync dir");
             let roots_log = lake_root.join("roots.log");
             let lake_fixture = lake_root.join("lake-tool.sh");
-            let lake_script = format!(
-                "case \"$1\" in --version|-version) printf 'fixture 1\\n'; exit 0;; esac\n\
-                 printf '%s\\n' \"$PWD\" >> '{roots}'\n\
+            let lake_script = "root=${0%/*}; if [ \"$root\" = \"$0\" ]; then root=.; fi; [ -n \"$root\" ] && [ -d \"$root\" ] || exit 43\n\
+                 fx() { echo \"fixture-failure: $1\" >&2; exit 97; }\n\
+                 roots=\"$root/roots.log\"\n\
+                 sync=\"$root/sync\"\n\
+                 case \"$1\" in --version|-version) printf 'fixture 1\\n' || fx \"printf version\"; exit 0;; esac\n\
+                 printf '%s\\n' \"$PWD\" >> \"$roots\" || fx \"printf roots\"\n\
                  i=0\n\
-                 while [ \"$(wc -l < '{roots}')\" -lt 2 ]; do i=$((i+1)); [ \"$i\" -gt 4000 ] && exit 9; sleep 0.002; done\n\
+                 while :; do\n\
+                   root_count=$(wc -l < \"$roots\") || fx \"wc roots\"\n\
+                   case \"$root_count\" in ''|*[!0-9]*) fx \"wc roots output: $root_count\";; esac\n\
+                   [ \"$root_count\" -lt 2 ] || break\n\
+                   i=$((i+1)); [ \"$i\" -gt 4000 ] && exit 9; sleep 0.002\n\
+                 done\n\
                  other=\"\"\n\
-                 while IFS= read -r line; do [ \"$line\" != \"$PWD\" ] && other=\"$line\"; done < '{roots}'\n\
+                 while IFS= read -r line; do [ \"$line\" != \"$PWD\" ] && other=\"$line\"; done < \"$roots\"\n\
                  [ -n \"$other\" ] || exit 8\n\
                  [ -f \"$other/$3\" ] || exit 10\n\
                  [ -f \"$other/lakefile.lean\" ] || exit 15\n\
                  [ -f \"$other/lean-toolchain\" ] || exit 16\n\
-                 touch '{sync}/alive-'\"$(basename \"$PWD\")\"\n\
-                 cat \"$3\" lakefile.lean lean-toolchain > '{sync}/staged-'$$\n\
+                 probe_leaf=$(basename \"$PWD\") || fx \"basename\"\n\
+                 case \"$probe_leaf\" in ''|*[!A-Za-z0-9._-]*) fx \"basename output: $probe_leaf\";; esac\n\
+                 touch \"$sync/alive-$probe_leaf\" || fx \"touch alive\"\n\
+                 cat \"$3\" lakefile.lean lean-toolchain > \"$sync/staged-$$\" || fx \"cat staged\"\n\
                  i=0\n\
-                 while [ \"$(ls '{sync}'/alive-* 2>/dev/null | wc -l)\" -lt 2 ] || [ \"$(ls '{sync}'/staged-* 2>/dev/null | wc -l)\" -lt 2 ]; do i=$((i+1)); [ \"$i\" -gt 4000 ] && exit 13; sleep 0.002; done\n\
+                 while :; do\n\
+                   alive_matches=0\n\
+                   for alive_item in \"$sync\"/alive-*; do\n\
+                     [ -e \"$alive_item\" ] || continue\n\
+                     alive_matches=$((alive_matches+1))\n\
+                   done\n\
+                   if [ \"$alive_matches\" -eq 0 ]; then\n\
+                     alive_count=0\n\
+                   else\n\
+                     alive_list=$(ls \"$sync\"/alive-* 2>\"$sync/.ls-alive-err-$$\") || fx \"ls alive\"\n\
+                     [ ! -s \"$sync/.ls-alive-err-$$\" ] || fx \"ls alive stderr\"\n\
+                     alive_lines=$(printf '%s\\n' \"$alive_list\" | wc -l) || fx \"wc alive\"\n\
+                     case \"$alive_lines\" in ''|*[!0-9]*) fx \"wc alive output: $alive_lines\";; esac\n\
+                     alive_count=0\n\
+                     while IFS= read -r alive_item; do\n\
+                       case \"$alive_item\" in \"$sync\"/alive-*) alive_count=$((alive_count+1));; *) fx \"ls alive output: $alive_item\";; esac\n\
+                     done <<EOF\n\
+$alive_list\n\
+EOF\n\
+                     [ \"$alive_count\" -eq \"$alive_lines\" ] || fx \"wc alive count mismatch\"\n\
+                   fi\n\
+                   staged_matches=0\n\
+                   for staged_item in \"$sync\"/staged-*; do\n\
+                     [ -e \"$staged_item\" ] || continue\n\
+                     staged_matches=$((staged_matches+1))\n\
+                   done\n\
+                   if [ \"$staged_matches\" -eq 0 ]; then\n\
+                     staged_count=0\n\
+                   else\n\
+                     staged_list=$(ls \"$sync\"/staged-* 2>\"$sync/.ls-staged-err-$$\") || fx \"ls staged\"\n\
+                     [ ! -s \"$sync/.ls-staged-err-$$\" ] || fx \"ls staged stderr\"\n\
+                     staged_lines=$(printf '%s\\n' \"$staged_list\" | wc -l) || fx \"wc staged\"\n\
+                     case \"$staged_lines\" in ''|*[!0-9]*) fx \"wc staged output: $staged_lines\";; esac\n\
+                     staged_count=0\n\
+                     while IFS= read -r staged_item; do\n\
+                       case \"$staged_item\" in \"$sync\"/staged-*) staged_count=$((staged_count+1));; *) fx \"ls staged output: $staged_item\";; esac\n\
+                     done <<EOF2\n\
+$staged_list\n\
+EOF2\n\
+                     [ \"$staged_count\" -eq \"$staged_lines\" ] || fx \"wc staged count mismatch\"\n\
+                   fi\n\
+                   [ \"$alive_count\" -lt 2 ] || [ \"$staged_count\" -lt 2 ] || break\n\
+                   i=$((i+1)); [ \"$i\" -gt 4000 ] && exit 13; sleep 0.002\n\
+                 done\n\
                  sleep 0.05\n\
-                 exit 0",
-                roots = roots_log.display(),
-                sync = sync_dir.display()
-            );
-            write_executable(&lake_fixture, &lake_script);
+                 exit 0";
+            write_executable(&lake_fixture, lake_script);
             let lake = LeanConfig {
                 executable: "lean".into(),
                 args: Vec::new(),
@@ -2500,6 +2682,10 @@ fn isolated_child_driver() {
             });
             let first = first.join().expect("first join");
             let second = second.join().expect("second join");
+            common::execution::assert_lean_stdout(&first, "", "overlap first control");
+            common::execution::assert_trusted_success(&first, "overlap first control");
+            common::execution::assert_lean_stdout(&second, "", "overlap second control");
+            common::execution::assert_trusted_success(&second, "overlap second control");
             assert_eq!(
                 first.status,
                 ExecutionStatus::Success,

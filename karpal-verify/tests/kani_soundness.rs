@@ -3,6 +3,9 @@
 
 #![cfg(feature = "alloc")]
 
+#[path = "common/fixture.rs"]
+mod fixture;
+
 use karpal_proof::IsAssociative;
 use karpal_verify::{
     Obligation, ObligationBundle, ObligationError, Origin, Parameter, Sort, SymbolDeclaration,
@@ -58,19 +61,28 @@ mod kani {
 }
 "#;
 
-    fn artifact_paths(label: &str) -> (PathBuf, PathBuf) {
+    fn artifact_paths(label: &str) -> (super::fixture::OwnedFixtureDir, PathBuf, PathBuf) {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        let pid = std::process::id();
+        let dir = super::fixture::claim_unique("kani-soundness", |attempt| {
+            std::env::temp_dir().join(format!(
+                "karpal_kani_2024_{}_{}_{}-{attempt}",
+                pid, label, id
+            ))
+        });
         let stem = format!("karpal_kani_2024_{}_{}_{}", std::process::id(), label, id);
-        let dir = std::env::temp_dir();
-        (
-            dir.join(format!("{stem}.rs")),
-            dir.join(format!("{stem}.bin")),
-        )
+        let source_path = dir.join(format!("{stem}.rs"));
+        let binary_path = dir.join(format!("{stem}.bin"));
+        (dir, source_path, binary_path)
     }
 
-    fn build(source: &str, harness_name: &str, label: &str) -> Result<PathBuf, String> {
-        let (source_path, binary_path) = artifact_paths(label);
+    fn build(
+        source: &str,
+        harness_name: &str,
+        label: &str,
+    ) -> Result<(super::fixture::OwnedFixtureDir, PathBuf), String> {
+        let (dir, source_path, binary_path) = artifact_paths(label);
         let body = source
             .lines()
             .filter(|line| line.trim() != "#[kani::proof]")
@@ -86,21 +98,18 @@ mod kani {
             .arg(&binary_path)
             .output()
             .map_err(|error| format!("spawn rustc: {error}"))?;
-        let _ = fs::remove_file(&source_path);
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
-            let _ = fs::remove_file(&binary_path);
             return Err(format!(
                 "rustc failed for {}:\n{stderr}",
                 source_path.display()
             ));
         }
-        Ok(binary_path)
+        Ok((dir, binary_path))
     }
 
     pub fn compile(source: &str, harness_name: &str, label: &str) -> Result<(), String> {
-        let binary = build(source, harness_name, label)?;
-        let _ = fs::remove_file(binary);
+        let (_dir, _binary) = build(source, harness_name, label)?;
         Ok(())
     }
 
@@ -110,10 +119,8 @@ mod kani {
         label: &str,
         bool_value: Option<bool>,
     ) -> Result<(Option<i32>, String, String), String> {
-        let binary = build(source, harness_name, label)?;
-        let output = run_binary(&binary, bool_value);
-        let _ = fs::remove_file(binary);
-        output
+        let (_dir, binary) = build(source, harness_name, label)?;
+        run_binary(&binary, bool_value)
     }
 
     fn run_binary(

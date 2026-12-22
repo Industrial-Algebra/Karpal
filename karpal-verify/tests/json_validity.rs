@@ -3,63 +3,46 @@
 
 #![cfg(feature = "std")]
 
+mod common;
+
+#[cfg(unix)]
 use std::{
     fs,
-    ops::Deref,
-    path::PathBuf,
     sync::atomic::{AtomicUsize, Ordering},
 };
 
+#[cfg(unix)]
 use karpal_proof::Property;
+use karpal_verify::json;
+#[cfg(unix)]
 use karpal_verify::{
     ArtifactKind, ArtifactLayout, CommandKind, LeanConfig, LeanManifest, LeanManifestPrelude,
     LeanManifestProject, LeanManifestTheorem, LocalProcessRunner, Obligation, ObligationBundle,
     ObligationError, ObligationReport, Origin, SmtConfig, Sort, SymbolDeclaration, Term,
     VerificationReport, VerificationSession, VerificationTier, dry_run_bundle_artifacts,
-    execute_report, export_lean_module, json, write_bundle_artifacts,
+    execute_report, export_lean_module, write_bundle_artifacts,
 };
 
+#[cfg(unix)]
 struct TrickyProperty;
 
+#[cfg(unix)]
 impl Property for TrickyProperty {
     const NAME: &'static str = "tricky property";
 }
 
+#[cfg(unix)]
 static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
 
-struct TempDir(PathBuf);
-
-impl Deref for TempDir {
-    type Target = std::path::Path;
-
-    fn deref(&self) -> &std::path::Path {
-        &self.0
-    }
-}
-
-impl AsRef<std::path::Path> for TempDir {
-    fn as_ref(&self) -> &std::path::Path {
-        &self.0
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
-fn temp_dir(label: &str) -> TempDir {
+#[cfg(unix)]
+fn temp_dir(label: &str) -> common::fixture::OwnedFixtureDir {
     let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
     let base = std::env::temp_dir();
-    let root = base.join(format!(
-        "karpal_verify_json_{label}_{}_{}",
-        std::process::id(),
-        id
-    ));
-    let _ = fs::remove_dir_all(&root);
-    fs::create_dir_all(&root).expect("json test temp root");
-    TempDir(root)
+    let pid = std::process::id();
+    common::fixture::claim_unique("json_validity", |attempt| {
+        let leaf = format!("karpal_verify_json_{label}_{pid}_{id}");
+        base.join(common::fixture::candidate_name(&leaf, attempt))
+    })
 }
 
 #[cfg(unix)]
@@ -190,21 +173,17 @@ fn control_character_manifest_round_trip_and_cr_origin_refusal() {
     let smt_tool = write_tool(
         &tools,
         "smt-tool.sh",
-        "cat \"$1\" >/dev/null\nprintf 'unsat\\n'\nexit 0\n",
+        "cat \"$1\" >/dev/null || exit $?\nprintf 'unsat\\n'\nexit 0\n",
     );
     let lean_stdout = format!(
         "{{\"severity\":\"info\",\"message\":{}}}",
         json::string(&name)
     );
-    let lean_stdout_path = root.join("lean-stdout.json");
-    fs::write(&lean_stdout_path, lean_stdout).expect("lean fixture stdout write");
+    fs::write(tools.join("lean-output.json"), &lean_stdout).expect("lean fixture stdout write");
     let lean_tool = write_tool(
         &tools,
         "lean-tool.sh",
-        &format!(
-            "cat \"$1\" >/dev/null\ncat '{}'\nexit 0\n",
-            lean_stdout_path.display()
-        ),
+        "cat \"$1\" >/dev/null || exit $?\ncat \"${0%/*}/lean-output.json\" || exit $?\nexit 0\n",
     );
     let session_bundle = ObligationBundle::semigroup(
         name.clone(),
@@ -219,6 +198,19 @@ fn control_character_manifest_round_trip_and_cr_origin_refusal() {
     let output = session
         .verify_with_ci_outputs(&LocalProcessRunner::new())
         .expect("session sidecar outputs should be written");
+    common::execution::assert_report_execution(
+        &output.report,
+        &common::execution::ReportOracle::fixture_success()
+            .require_kani_rows(false)
+            .require_lean_module(true)
+            .with_lean(common::execution::LeanExpectation::exact(&lean_stdout).trusted(true)),
+        "json validity session control",
+    );
+    assert!(
+        output.report.is_success(),
+        "actual checking fixture should succeed: {:?}",
+        output.report.failed_backend_details()
+    );
     let session_json_text =
         fs::read_to_string(&output.report_files.json_path).expect("report json should be readable");
     let session_json: serde_json::Value =
@@ -280,13 +272,17 @@ fn opaque_absence_is_explicit_and_defined_sessions_keep_kani_json_valid() {
     let smt_tool = write_tool(
         &tools,
         "smt-tool.sh",
-        "cat \"$1\" >/dev/null\nprintf 'unsat\\n'\nexit 0\n",
+        "cat \"$1\" >/dev/null || exit $?\nprintf 'unsat\\n'\nexit 0\n",
     );
-    let lean_tool = write_tool(&tools, "lean-tool.sh", "cat \"$1\" >/dev/null\nexit 0\n");
+    let lean_tool = write_tool(
+        &tools,
+        "lean-tool.sh",
+        "cat \"$1\" >/dev/null || exit $?\nexit 0\n",
+    );
     let kani_tool = write_tool(
         &tools,
         "kani-tool.sh",
-        "cat \"$3\" >/dev/null\nprintf 'VERIFICATION:- SUCCESSFUL\\n'\nexit 0\n",
+        "cat \"$3\" >/dev/null || exit $?\nprintf 'VERIFICATION:- SUCCESSFUL\\n'\nexit 0\n",
     );
     let defined = ObligationBundle::new("defined_json", Origin::new("karpal-core", "Defined"))
         .with(
@@ -316,6 +312,14 @@ fn opaque_absence_is_explicit_and_defined_sessions_keep_kani_json_valid() {
         }
     }
     let report = execute_report(&defined, &artifacts, &LocalProcessRunner::new());
+    common::execution::assert_report_execution(
+        &report,
+        &common::execution::ReportOracle::fixture_success()
+            .require_kani_rows(true)
+            .require_lean_module(true)
+            .trusted(true),
+        "defined session report control",
+    );
     assert!(report.is_success());
     let report_file = root.join("defined-summary.json");
     fs::write(&report_file, report.to_json()).expect("defined report file write");

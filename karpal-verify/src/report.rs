@@ -3347,48 +3347,16 @@ mod tests {
     }
 
     #[cfg(unix)]
-    struct FixtureDir(std::path::PathBuf);
-
-    #[cfg(unix)]
-    impl std::ops::Deref for FixtureDir {
-        type Target = std::path::Path;
-
-        fn deref(&self) -> &std::path::Path {
-            &self.0
-        }
-    }
-
-    #[cfg(unix)]
-    impl AsRef<std::path::Path> for FixtureDir {
-        fn as_ref(&self) -> &std::path::Path {
-            &self.0
-        }
-    }
-
-    #[cfg(unix)]
-    impl Drop for FixtureDir {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-
-    #[cfg(unix)]
-    fn fixture_dir(label: &str) -> FixtureDir {
+    fn fixture_dir(label: &str) -> crate::fixture::OwnedFixtureDir {
         use std::sync::atomic::{AtomicUsize, Ordering};
         static NEXT: AtomicUsize = AtomicUsize::new(0);
-        for _ in 0..1024 {
-            let id = NEXT.fetch_add(1, Ordering::Relaxed);
-            let root = std::env::temp_dir().join(format!(
-                "karpal-verify-report-{label}-{}-{id}",
-                std::process::id()
-            ));
-            match std::fs::create_dir(&root) {
-                Ok(()) => return FixtureDir(root),
-                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                Err(error) => panic!("report fixture root: {error}"),
-            }
-        }
-        panic!("report fixture root: exhausted 1024 fresh-directory attempts");
+        let base = std::env::temp_dir();
+        let pid = std::process::id();
+        let start = NEXT.fetch_add(1, Ordering::Relaxed);
+        crate::fixture::claim_unique("report", |attempt| {
+            let id = start.wrapping_add(attempt);
+            base.join(format!("karpal-verify-report-{label}-{pid}-{id}"))
+        })
     }
 
     #[cfg(unix)]
@@ -3415,20 +3383,19 @@ mod tests {
         };
         let smt_tool = write_tool(
             "smt-tool.sh",
-            "case \"$1\" in --version|-version) echo 'tool 1.0'; exit 0;; esac\ncat \"$1\" >/dev/null\nprintf 'unsat\\n'\nexit 0\n",
+            "case \"$1\" in --version|-version) echo 'tool 1.0'; exit 0;; esac\ncat \"$1\" >/dev/null || exit $?\nprintf 'unsat\\n'\nexit 0\n",
         );
         let lean_stdout =
             r#"{"severity":"warning","message":"unsolved goals in theorem associativity"}"#;
+        std::fs::write(layout.root.join("lean-output"), format!("{lean_stdout}\n"))
+            .expect("lean fixture output should be written");
         let lean_tool = write_tool(
             "lean-tool.sh",
-            &format!(
-                "case \"$1\" in --version|-version) echo 'tool 1.0'; exit 0;; esac\ncat \"$1\" >/dev/null\nprintf '%s\\n' '{}'\nexit 0\n",
-                lean_stdout
-            ),
+            "case \"$1\" in --version|-version) echo 'tool 1.0'; exit 0;; esac\ncat \"$1\" >/dev/null || exit $?\ncat \"${0%/*}/lean-output\" || exit $?\nexit 0\n",
         );
         let kani_tool = write_tool(
             "kani-tool.sh",
-            "case \"$1\" in --version|-version) echo 'tool 1.0'; exit 0;; esac\ncat \"$3\" >/dev/null\nprintf 'VERIFICATION:- SUCCESSFUL\\n'\nexit 0\n",
+            "case \"$1\" in --version|-version) echo 'tool 1.0'; exit 0;; esac\ncat \"$3\" >/dev/null || exit $?\nprintf 'VERIFICATION:- SUCCESSFUL\\n'\nexit 0\n",
         );
         let mut artifacts = crate::artifact::write_bundle_artifacts(
             &bundle,
@@ -3445,6 +3412,17 @@ mod tests {
         }
 
         let report = execute_report(&bundle, &artifacts, &crate::LocalProcessRunner::new());
+        crate::execution::assert_report_execution(
+            &report,
+            &crate::execution::ReportOracle::fixture_success()
+                .require_kani_rows(false)
+                .require_lean_module(true)
+                .with_lean(
+                    crate::execution::LeanExpectation::exact(&format!("{lean_stdout}\n"))
+                        .trusted(true),
+                ),
+            "report successful execution control",
+        );
         assert_eq!(report.success_count(), 1);
         assert!(report.obligations[0].certificate.is_some());
         assert_eq!(
@@ -3710,7 +3688,7 @@ mod tests {
         let lean_tool = layout.root.join("lean-tool.sh");
         std::fs::write(
             &lean_tool,
-            "#!/bin/sh\ncase \"$1\" in --version|-version) echo 'tool 1.0'; exit 0;; esac\ncat \"$1\" >/dev/null\nexit 0\n",
+            "#!/bin/sh\ncase \"$1\" in --version|-version) echo 'tool 1.0'; exit 0;; esac\ncat \"$1\" >/dev/null || exit $?\nexit 0\n",
         )
         .expect("fixture script should write");
         let mut permissions = std::fs::metadata(&lean_tool)
@@ -3730,6 +3708,15 @@ mod tests {
             .plans
             .retain(|plan| plan.kind == CommandKind::Lean);
         let mut report = execute_report(&bundle, &artifacts, &crate::LocalProcessRunner::new());
+        crate::execution::assert_report_execution(
+            &report,
+            &crate::execution::ReportOracle::fixture_success()
+                .require_smt_rows(false)
+                .require_kani_rows(false)
+                .require_lean_module(true)
+                .with_lean(crate::execution::LeanExpectation::clean().trusted(true)),
+            "report receipt-first Lean control",
+        );
         {
             let raw = report
                 .lean_module
@@ -3738,6 +3725,8 @@ mod tests {
                 .result
                 .as_mut()
                 .expect("module result");
+            assert_eq!(raw.status, ExecutionStatus::Success);
+            assert!(raw.is_trusted_success());
             assert!(raw.observation_matches());
             let depth = 4096;
             raw.stdout = format!(

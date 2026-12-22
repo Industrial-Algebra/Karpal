@@ -3,6 +3,8 @@
 
 #![cfg(feature = "std")]
 
+mod common;
+
 use std::fs;
 
 use karpal_proof::IsAssociative;
@@ -30,13 +32,12 @@ fn digest(obligation: &Obligation) -> String {
     sha256_hex(obligation.canonical().as_bytes())
 }
 
-fn temp_root(label: &str) -> std::path::PathBuf {
-    let root = std::env::temp_dir().join(format!(
-        "karpal_verify_backend_support_{label}_{}",
-        std::process::id()
-    ));
-    let _ = fs::remove_dir_all(&root);
-    root
+fn temp_root(label: &str) -> common::fixture::OwnedFixtureDir {
+    let pid = std::process::id();
+    common::fixture::claim_unique("artifact-backend-support", |id| {
+        let base = format!("karpal_verify_backend_support_{label}_{pid}");
+        std::env::temp_dir().join(common::fixture::candidate_name(&base, id))
+    })
 }
 
 fn opaque_row(name: &str, symbol: &str) -> Obligation {
@@ -178,8 +179,6 @@ fn unsupported_kani_rows_are_absent_without_renumbering() {
     assert_eq!(dry, written, "dry run and written batches must agree");
     assert!(dry.plan(CommandKind::Kani, 0).is_none());
     assert!(dry.plan(CommandKind::Kani, 1).is_some());
-
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -246,8 +245,6 @@ fn a_bundle_with_only_unsupported_kani_rows_has_no_kani_artifacts() {
     assert_eq!(dry, written);
     assert_eq!(dry.records.len(), 7);
     assert_eq!(dry.plans.len(), 4);
-
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -296,7 +293,6 @@ fn public_mixed_bundle_export_and_error_precedence_are_preserved() {
             ObligationError::DuplicateDeclaration { .. }
         ))
     ));
-    let _ = fs::remove_dir_all(&malformed_root);
 
     let competing = ObligationBundle::new("competing_malformed", origin())
         .with(
@@ -344,7 +340,6 @@ fn public_mixed_bundle_export_and_error_precedence_are_preserved() {
             "write writer DuplicateDeclaration must win over Kani/SMT refusal, got {other:?}"
         ),
     }
-    let _ = fs::remove_dir_all(&competing_root);
 
     for (label, sort) in [
         ("real", Sort::Real),
@@ -402,7 +397,6 @@ fn public_mixed_bundle_export_and_error_precedence_are_preserved() {
             ),
             "{label}: write writer must reject with Lean backend: {written:?}"
         );
-        let _ = fs::remove_dir_all(&root);
     }
 
     let collision_bundle = ObligationBundle::new("smt_collision", origin()).with(
@@ -450,7 +444,6 @@ fn public_mixed_bundle_export_and_error_precedence_are_preserved() {
         ),
         "SMT collision must stay ArtifactError::Invalid: {written:?}"
     );
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -529,6 +522,4 @@ fn dry_and_written_supported_bindings_are_identical() {
             }
         }
     }
-
-    let _ = fs::remove_dir_all(&root);
 }
