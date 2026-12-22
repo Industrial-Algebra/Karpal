@@ -1762,8 +1762,12 @@ fn the_generated_kani_expression_compiles() {
         .expect("kani::assert line should carry a message separator");
     let expression = &inner[..split];
 
-    let dir = std::env::temp_dir();
-    let stem = format!("karpal_verify_kani_expression_{}", std::process::id());
+    let pid = std::process::id();
+    let dir = common::fixture::claim_unique("law-semantics-kani", |id| {
+        let base = format!("karpal_verify_kani_expression_{pid}");
+        std::env::temp_dir().join(common::fixture::candidate_name(&base, id))
+    });
+    let stem = format!("karpal_verify_kani_expression_{pid}");
     let source_path = dir.join(format!("{stem}.rs"));
     let output_path = dir.join(format!("lib{stem}.rlib"));
     let source = format!(
@@ -1778,8 +1782,6 @@ fn the_generated_kani_expression_compiles() {
         .output()
         .unwrap_or_else(|error| panic!("failed to spawn rustc: {error}"));
     let stderr = String::from_utf8_lossy(&output.stderr);
-    let _ = std::fs::remove_file(&source_path);
-    let _ = std::fs::remove_file(&output_path);
     assert!(
         output.status.success(),
         "generated Kani expression should compile: {stderr}"

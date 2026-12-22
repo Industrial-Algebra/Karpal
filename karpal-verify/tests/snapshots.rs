@@ -3,8 +3,61 @@
 
 #![cfg(all(feature = "std", unix))]
 
+mod common;
 #[path = "common/sh.rs"]
 mod sh;
+
+// Observational exceptions — what a deadline execution can and cannot show.
+// The production deadline precedence is unchanged. The exit status is not
+// observable through the runner in four distinct cases:
+//
+// 1. Termination mid-hold: at the deadline the runner kills the child in the
+//    main wait loop (`src/runner.rs:2078-2095` for an exit observed after the
+//    deadline, `2100-2118` for a still-running child) or kills a sleeping
+//    version probe (`src/runner.rs:4247-4265`), so a script stopped mid-hold
+//    has no observable post-hold exit status through the runner;
+//    `deadline_failure` reports `exit_code: None`.
+// 2. Late observation: a process that exits on its own inside the last polling
+//    interval before the deadline is observed after `Instant::now() >=
+//    deadline_at` in the same wait loop (`src/runner.rs:2076-2096`, poll step
+//    `2120`) and is reported as a deadline failure with `exit_code: None`
+//    without propagating the status it exited with.
+// 3. Pipe expiry: when the main script exits while a descendant keeps the
+//    pipes open until the deadline, `stdout_capture.wait` and
+//    `stderr_capture.wait` (`src/runner.rs:2144-2145`) expire and the branch at
+//    `src/runner.rs:2146-2161` returns a deadline failure with `exit_code:
+//    None`, so the main script's exit status is not observable through the
+//    runner.
+// 4. Discarded probe streams: `probe_backend_version` spawns probes with
+//    stderr `Stdio::null()` (`src/runner.rs:4238`); on expiry it discards the
+//    captured stdout (`src/runner.rs:4250-4263`, `4274-4276`). Probe stderr is
+//    never retained, and stdout produced before a sleeping hold is lost on
+//    expiry. A successful probe's output is trimmed to its first non-empty
+//    line (`src/runner.rs:4277-4282`), and the version fixture
+//    `the_version_probe_cannot_change_the_executed_bytes` checks the retained
+//    text rather than raw probe bytes.
+//
+// R14 serial measurements (eight runs per site under their stated
+// conditions, not guarantees): immediate pre-hold newline, space and stderr
+// mutations were detected 8/8 at every main-process timeout site and 0/8 at
+// both sleeping-probe sites (discarded probe streams, phenomenon 4);
+// immediate pre-hold exit 43 was reported as Some(43) 8/8 at every
+// non-probe timeout site (the two probe sites cannot report the probe's exit
+// status as the runner result's exit code). Phenomenon 2 applies to every
+// budget: a process that exits inside the last polling margin before any
+// deadline is reported as a deadline failure with `exit_code: None`. With
+// marker creation delayed (`delay.sh`), the 600 ms checker site detected the
+// injected marker delay of 490 ms as exit 43, while injected marker delays of
+// 500 to 530 ms were not detected and passed as a deadline failure. These are
+// injected marker delays, not measured exit timestamps: per `timing.sh` the
+// checker has not even spawned until about 50 ms into the budget, before its
+// additional delay. The final polling interval is relative to the last actual
+// poll: the main wait loop checks `try_wait` and then sleeps
+// `remaining.min(100 ms)` (`src/runner.rs:2120`), so an exit during that final
+// sleep after the last actual poll is only observed on the next `try_wait`
+// after the deadline. The 600 ms budget is a measured improvement, not a
+// guarantee. Full evidence: docs/plans/audit-0.10-karpal-verify-u39.md
+// ("Observational exceptions") and target/gates/u39-16-logs/FINDINGS.md.
 
 use std::{
     ffi::OsString,
@@ -20,6 +73,8 @@ use karpal_verify::{
     ArtifactLayout, CommandKind, ExecutionStatus, InvocationPlan, LeanConfig, LocalProcessRunner,
     Obligation, ObligationBundle, Origin, SmtConfig, Sort, VerifierRunner, write_bundle_artifacts,
 };
+
+use common::execution::{SMT_UNSAT, assert_lean, assert_smt};
 
 static TMP_LOCK: Mutex<()> = Mutex::new(());
 
@@ -55,12 +110,74 @@ impl Drop for TmpEnv {
     }
 }
 
-fn test_root(name: &str) -> PathBuf {
-    let root =
-        std::env::temp_dir().join(format!("karpal-verify-u21-{name}-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&root);
-    fs::create_dir_all(&root).expect("test root should be created");
-    root
+fn test_root(name: &str) -> common::fixture::OwnedFixtureDir {
+    let pid = std::process::id();
+    common::fixture::claim_unique("snapshots", |id| {
+        let base = format!("karpal-verify-u21-{name}-{pid}");
+        std::env::temp_dir().join(common::fixture::candidate_name(&base, id))
+    })
+}
+
+#[test]
+fn fixture_root_preserves_preexisting_sentinel() {
+    let _lock = lock();
+    if std::env::var_os("KARPAL_FIXTURE_SENTINEL_CHILD").is_some() {
+        let label = std::env::var("KARPAL_FIXTURE_SENTINEL_LABEL").expect("sentinel child label");
+        let root = test_root(&label);
+        let owned = root.to_path_buf();
+        fs::write(root.join("owned-marker"), b"owned").expect("owned marker should write");
+        println!("KARPAL_SENTINEL_OWNED_ROOT={}", owned.display());
+        drop(root);
+        if common::fixture::cleanup_supported() {
+            assert!(
+                !owned.exists(),
+                "owned fixture root should be removed on drop"
+            );
+        } else {
+            assert!(
+                owned.is_dir(),
+                "unsupported platforms must preserve the claimed root"
+            );
+        }
+        return;
+    }
+    common::fixture::verify_preexisting_sentinel_survives(
+        "fixture_root_preserves_preexisting_sentinel",
+        "sentinel",
+        "karpal-verify-u21-sentinel-$$",
+    );
+}
+
+#[test]
+fn fixture_root_claims_and_cleans_owned_root() {
+    let _lock = lock();
+    let root = test_root("control");
+    let path = root.to_path_buf();
+    assert!(path.is_dir(), "owned root should be created");
+    let marker = root.marker_path().to_path_buf();
+    assert!(marker.is_file(), "ownership marker should exist");
+    assert_eq!(
+        fs::read_to_string(&marker).expect("ownership marker readable"),
+        root.token()
+    );
+    fs::write(root.join("owned-file"), b"owned").expect("owned file should write");
+    drop(root);
+    if common::fixture::cleanup_supported() {
+        assert!(!path.exists(), "owned root should be removed on drop");
+        assert!(
+            !marker.exists(),
+            "ownership marker should be removed on drop"
+        );
+    } else {
+        assert!(
+            path.is_dir(),
+            "unsupported platforms must preserve the claimed root"
+        );
+        assert!(
+            marker.is_file(),
+            "unsupported platforms must preserve the ownership marker"
+        );
+    }
 }
 
 fn write_executable(path: &Path, body: &str) {
@@ -133,30 +250,28 @@ fn every_invocation_owns_a_unique_snapshot() {
     let markers = root.join("markers");
     fs::create_dir_all(&markers).expect("marker directory should be created");
     let fixture = root.join("fixture.sh");
-    let markers_display = markers.display();
-    let body = format!(
-        r#"case "$1" in --version|-version) printf 'fixture\n'; exit 0;; esac
+    let body = r#"case "$1" in --version|-version) printf 'fixture\n'; exit 0;; esac
+fixture_root=${0%/*}; if [ "$fixture_root" = "$0" ]; then fixture_root=.; fi; [ -n "$fixture_root" ] && [ -d "$fixture_root" ] || exit 43
+markers="$fixture_root/markers"
 label="$1"
 snapshot="$2"
-printf '%s\n' "$@" > '{markers}/argv-'"$label"
-touch '{markers}/started-'"$label"
+printf '%s\n' "$@" > "$markers/argv-$label"
+touch "$markers/started-$label" || exit $?
 i=0
-while [ ! -e '{markers}/started-a' ] || [ ! -e '{markers}/started-b' ]; do
+while [ ! -e "$markers/started-a" ] || [ ! -e "$markers/started-b" ]; do
   i=$((i+1))
   if [ "$i" -gt 2000 ]; then exit 9; fi
   sleep 0.002
 done
 other=a
 if [ "$label" = "a" ]; then other=b; fi
-other_snapshot=$(sed -n '2p' '{markers}/argv-'"$other")
+other_snapshot=$(sed -n '2p' "$markers/argv-$other") || exit $?
 if [ -f "$snapshot" ] && [ -f "$other_snapshot" ]; then
-  touch '{markers}/alive-'"$label"
+  touch "$markers/alive-$label" || exit $?
 fi
 printf 'unsat\n'
-"#,
-        markers = markers_display
-    );
-    write_executable(&fixture, &body);
+"#;
+    write_executable(&fixture, body);
     let input = root.join("data.smt2");
     fs::write(&input, "identical bytes\n").expect("input should be written");
     let input_path = input.to_str().expect("input path is UTF-8").to_string();
@@ -191,17 +306,17 @@ printf 'unsat\n'
     });
     let result_a = thread_a.join().expect("thread a should join");
     let result_b = thread_b.join().expect("thread b should join");
-    assert_eq!(
-        result_a.status,
+    assert_smt(
+        &result_a,
         ExecutionStatus::Unsat,
-        "stderr: {}",
-        result_a.stderr
+        SMT_UNSAT,
+        "unique snapshot control a",
     );
-    assert_eq!(
-        result_b.status,
+    assert_smt(
+        &result_b,
         ExecutionStatus::Unsat,
-        "stderr: {}",
-        result_b.stderr
+        SMT_UNSAT,
+        "unique snapshot control b",
     );
 
     let argv_a = fs::read_to_string(markers.join("argv-a")).expect("argv-a should be recorded");
@@ -223,8 +338,6 @@ printf 'unsat\n'
     );
     assert!(!Path::new(&snapshot_a).exists());
     assert!(!Path::new(&snapshot_b).exists());
-
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -251,6 +364,8 @@ fn a_snapshot_is_removed_on_every_exit_path() {
         );
         let result = LocalProcessRunner::new().run(&plan);
         assert_eq!(result.status, ExecutionStatus::Failure);
+        assert_eq!(result.exit_code, None);
+        assert_eq!(result.stdout, "");
         assert_eq!(result.stderr, "plan does not pass its input file");
         assert!(
             directory_is_empty(&tmp),
@@ -262,6 +377,8 @@ fn a_snapshot_is_removed_on_every_exit_path() {
         plan.args.push("trailing".into());
         let result = LocalProcessRunner::new().run(&plan);
         assert_eq!(result.status, ExecutionStatus::Failure);
+        assert_eq!(result.exit_code, None);
+        assert_eq!(result.stdout, "");
         assert_eq!(result.stderr, "the input is not the last argument");
         assert!(
             directory_is_empty(&tmp),
@@ -274,6 +391,8 @@ fn a_snapshot_is_removed_on_every_exit_path() {
         plan.args = vec![bound_input.clone(), bound_input];
         let result = LocalProcessRunner::new().run(&plan);
         assert_eq!(result.status, ExecutionStatus::Failure);
+        assert_eq!(result.exit_code, None);
+        assert_eq!(result.stdout, "");
         assert_eq!(
             result.stderr,
             "ambiguous input: argument 0 also names the checked input"
@@ -290,53 +409,121 @@ fn a_snapshot_is_removed_on_every_exit_path() {
         let plan = unbound_plan(&fixture, vec![input_path.clone()], vec![input_path.clone()]);
         let result = LocalProcessRunner::new().run(&plan);
         assert_eq!(result.status, ExecutionStatus::Failure);
+        assert_eq!(result.exit_code, None);
+        assert_eq!(result.stdout, "");
         assert_eq!(result.stderr, "snapshot path is not valid UTF-8");
         assert!(
             directory_is_empty(&bad),
             "snapshot leaked after non-UTF-8 refusal"
         );
     }
-
-    let _ = fs::remove_dir_all(&root);
 }
 
+const PROC_STAT_TEMPLATE: &str = "/proc/$main/stat";
+
+fn procfs_process_state_observable() -> bool {
+    let self_stat = PROC_STAT_TEMPLATE.replace("$main", "self");
+    let Ok(contents) = fs::read_to_string(self_stat) else {
+        return false;
+    };
+    let Some((_, rest)) = contents
+        .lines()
+        .next()
+        .and_then(|line| line.rsplit_once(')'))
+    else {
+        return false;
+    };
+    rest.split_whitespace().next().is_some()
+}
+
+/// Observational limit (capture race): output written by the fixture
+/// immediately before the process is stopped may not be captured, because
+/// SIGSTOP suspends the capture threads along with the runner and the deadline
+/// path samples the buffers without waiting. A change to that output is missed
+/// under pinned concurrent load (16 of 60 in the spec reviewer's measurement)
+/// and noticed unpinned (60 of 60) and serial (24 of 24). A settling delay was
+/// tried and removed because it could stop the test binary indefinitely and
+/// then pass; a real fix needs confirmed suspension before the fixture
+/// completes plus a bounded independent resume safeguard, which is deferred.
+/// This limit is not claimed to be unreachable or harmless.
 #[test]
 fn completion_observed_after_the_deadline_is_a_failure() {
     let _lock = lock();
+    if !procfs_process_state_observable() {
+        println!(
+            "completion_observed_after_the_deadline_is_a_failure skipped: procfs process-state observation is unavailable"
+        );
+        return;
+    }
     let root = test_root("late-completion");
     let fixture = root.join("tool");
+    let witness = root.join("completion-witness");
+    // Observational exception 2 (late observation): the script stops the
+    // runner, exits on its own after the deadline, and the runner observes the
+    // exit only after `Instant::now() >= deadline_at` (`src/runner.rs:2076-2096`),
+    // reporting a deadline failure with `exit_code: None`; the exit status is
+    // not observable through the runner (see module note). The watcher needs
+    // procfs process-state observation to resume the runner only after this
+    // shell has exited, so the test skips with a printed note when that
+    // facility is unavailable. The completion witness written immediately
+    // before the final exit proves the result was not reached by terminating a
+    // running child at the deadline. The 600 ms budget is a measured
+    // improvement, not a guarantee; the polling-margin limitation (phenomenon
+    // 2) applies to every budget.
     write_executable(
         &fixture,
-        r#"case "$1" in --version|-version) printf 'fixture\n'; exit 0;; esac
+        &format!(
+            r#"case "$1" in --version|-version) printf 'fixture\n'; exit 0;; esac
 target="$PPID"
 main="$$"
 exec 1>&- 2>&-
 (
-  while [ -r "/proc/$main/stat" ]; do
-    read -r _ _ state _ < "/proc/$main/stat" 2>/dev/null || break
+  while [ -r "{proc_stat}" ]; do
+    read -r _ _ state _ < "{proc_stat}" 2>/dev/null || break
     [ "$state" = "Z" ] && break
   done
   kill -CONT "$target"
 ) &
 kill -STOP "$target"
-sleep 0.4
+sleep 1.2
+printf 'completed\n' > "$1"
 exit 0"#,
+            proc_stat = PROC_STAT_TEMPLATE,
+        ),
     );
-    let plan = unbound_plan(&fixture, Vec::new(), Vec::new());
+    let plan = unbound_plan(
+        &fixture,
+        vec![
+            witness
+                .to_str()
+                .expect("witness path should be UTF-8")
+                .to_string(),
+        ],
+        Vec::new(),
+    );
     let started = Instant::now();
     let result = LocalProcessRunner::new()
-        .with_deadline(Duration::from_millis(200))
+        .with_deadline(Duration::from_millis(600))
         .run(&plan);
     let elapsed = started.elapsed();
     assert_eq!(result.status, ExecutionStatus::Failure);
-    assert_eq!(result.stderr, "deadline exceeded after 200ms");
     assert_eq!(result.exit_code, None);
+    assert_eq!(result.stderr, "deadline exceeded after 600ms");
+    assert_eq!(result.stdout, "");
     assert!(!result.is_trusted_success());
     assert!(
-        elapsed >= Duration::from_millis(200),
+        elapsed >= Duration::from_millis(600),
         "the child must complete after the deadline: {elapsed:?}"
     );
-    let _ = fs::remove_dir_all(&root);
+    assert!(
+        witness.is_file(),
+        "the child must have completed and written its witness before exit"
+    );
+    assert_eq!(
+        fs::read_to_string(&witness).expect("completion witness should be readable"),
+        "completed\n",
+        "the completion witness must come from the script's final exit path"
+    );
 }
 
 #[test]
@@ -369,6 +556,8 @@ fn a_fifo_input_is_refused_without_waiting() {
     let elapsed = started.elapsed();
     writer.join().expect("FIFO writer thread should join");
     assert_eq!(result.status, ExecutionStatus::Failure);
+    assert_eq!(result.exit_code, None);
+    assert_eq!(result.stdout, "");
     assert_eq!(
         result.stderr,
         format!("input is not a regular file: {fifo_string}")
@@ -378,7 +567,6 @@ fn a_fifo_input_is_refused_without_waiting() {
         elapsed < Duration::from_millis(100),
         "the FIFO must be refused without opening: {elapsed:?}"
     );
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -399,6 +587,8 @@ fn a_directory_input_is_refused_without_waiting() {
         .run(&plan);
     let elapsed = started.elapsed();
     assert_eq!(result.status, ExecutionStatus::Failure);
+    assert_eq!(result.exit_code, None);
+    assert_eq!(result.stdout, "");
     assert_eq!(
         result.stderr,
         format!("input is not a regular file: {directory_string}")
@@ -408,7 +598,6 @@ fn a_directory_input_is_refused_without_waiting() {
         elapsed < Duration::from_millis(100),
         "the directory must be refused without opening: {elapsed:?}"
     );
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -424,8 +613,8 @@ fn a_representable_deadline_does_not_panic() {
     assert_eq!(result.status, ExecutionStatus::Failure);
     assert_eq!(result.stderr, "deadline out of range");
     assert_eq!(result.exit_code, None);
+    assert_eq!(result.stdout, "");
     assert!(!result.is_trusted_success());
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -436,7 +625,7 @@ fn a_non_utf8_snapshot_path_is_refused_before_spawn() {
     let fixture = root.join("tool");
     write_executable(
         &fixture,
-        &format!("touch '{}'\nprintf 'unsat\\n'", marker.display()),
+        "touch \"${0%/*}/marker\" || exit $?\nprintf 'unsat\\n'",
     );
     let input = root.join("input.smt2");
     fs::write(&input, "input bytes\n").expect("input should be written");
@@ -448,11 +637,12 @@ fn a_non_utf8_snapshot_path_is_refused_before_spawn() {
         LocalProcessRunner::new().run(&plan)
     };
     assert_eq!(result.status, ExecutionStatus::Failure);
+    assert_eq!(result.exit_code, None);
+    assert_eq!(result.stdout, "");
     assert_eq!(result.stderr, "snapshot path is not valid UTF-8");
     assert!(!marker.exists(), "the fixture must never have been spawned");
     assert!(directory_is_empty(&bad));
     sh::cleanup();
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -463,7 +653,7 @@ fn strict_transcript_rejection_still_cleans_the_owned_snapshot() {
     write_executable(
         &fixture,
         r#"case "$1" in --version|-version) printf 'fixture\n'; exit 0;; esac
-cat "$1" >/dev/null
+cat "$1" >/dev/null || exit $?
 printf '%s\n' '[{"severity":"error","message":"failed"}]'
 exit 0"#,
     );
@@ -485,7 +675,18 @@ exit 0"#,
         let _env = TmpEnv::set(&tmp);
         LocalProcessRunner::new().run(&plan)
     };
+    assert_lean(
+        &result,
+        "[{\"severity\":\"error\",\"message\":\"failed\"}]\n",
+        "",
+        "strict transcript rejection control",
+    );
     assert_eq!(result.status, ExecutionStatus::Failure);
+    assert_eq!(result.exit_code, Some(0));
+    assert_eq!(
+        result.stdout,
+        "[{\"severity\":\"error\",\"message\":\"failed\"}]\n"
+    );
     assert!(!result.is_trusted_success());
     assert_eq!(
         result
@@ -499,5 +700,4 @@ exit 0"#,
         directory_is_empty(&tmp),
         "snapshot leaked after strict transcript rejection"
     );
-    let _ = fs::remove_dir_all(&root);
 }

@@ -3,9 +3,10 @@
 
 #![cfg(all(feature = "std", unix))]
 
+mod common;
+
 use std::{
     fs,
-    ops::Deref,
     path::{Path, PathBuf},
     sync::atomic::{AtomicUsize, Ordering},
 };
@@ -21,39 +22,15 @@ use karpal_verify::{
 
 static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
 
-struct TempDir(PathBuf);
-
-impl Deref for TempDir {
-    type Target = Path;
-
-    fn deref(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl AsRef<Path> for TempDir {
-    fn as_ref(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
-fn temp_dir(label: &str) -> TempDir {
+fn temp_dir(label: &str) -> common::fixture::OwnedFixtureDir {
     let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
     let base = std::env::temp_dir();
     let base = fs::canonicalize(&base).unwrap_or(base);
-    let root = base.join(format!(
-        "karpal-verify-u24-{label}-{}-{id}",
-        std::process::id()
-    ));
-    let _ = fs::remove_dir_all(&root);
-    fs::create_dir_all(&root).expect("temp root should be created");
-    TempDir(root)
+    let pid = std::process::id();
+    common::fixture::claim_unique("execution_receipt", |attempt| {
+        let leaf = format!("karpal-verify-u24-{label}-{pid}-{id}");
+        base.join(common::fixture::candidate_name(&leaf, attempt))
+    })
 }
 
 fn write_executable(path: &Path, body: &str) {
@@ -78,6 +55,12 @@ fn path_string(path: &Path) -> String {
     path.to_str()
         .expect("fixture path should be UTF-8")
         .to_string()
+}
+
+fn capped_smt_stdout() -> String {
+    let mut stdout = String::from("unsat\n");
+    stdout.push_str(&" ".repeat(OUTPUT_CAP - 6));
+    stdout
 }
 
 fn defined_associativity(name: &str, origin: Origin, tier: VerificationTier) -> Obligation {
@@ -218,7 +201,7 @@ fn post_execution_binding_or_digest_changes_invalidate_receipt() {
     let tool = fixture(
         &root,
         "smt-ok.sh",
-        "cat \"$1\" > /dev/null\nprintf 'unsat\\n'\nexit 0\n",
+        "cat \"$1\" > /dev/null || exit $?\nprintf 'unsat\\n'\nexit 0\n",
     );
     let batch = write_batch(&root, &bundle, &tool);
     let plan = batch
@@ -226,10 +209,16 @@ fn post_execution_binding_or_digest_changes_invalidate_receipt() {
         .expect("SMT plan should exist")
         .clone();
     let result = LocalProcessRunner::new().run(&plan);
+    common::execution::assert_smt(
+        &result,
+        ExecutionStatus::Unsat,
+        common::execution::SMT_UNSAT,
+        "post-execution SMT control",
+    );
+    common::execution::assert_trusted_success(&result, "post-execution SMT control");
     assert!(result.is_observed());
     assert!(result.observation_matches());
     assert_eq!(result.authority(), ExecutionAuthority::CheckingInvocation);
-    assert!(result.is_trusted_success());
     assert!(
         result
             .certificate_for(0, &obligation)
@@ -269,7 +258,7 @@ fn post_execution_binding_or_digest_changes_invalidate_receipt() {
     let second_tool = fixture(
         &root,
         "smt-other.sh",
-        "cat \"$1\" > /dev/null\nprintf 'unsat\\n'\nexit 0\n",
+        "cat \"$1\" > /dev/null || exit $?\nprintf 'unsat\\n'\nexit 0\n",
     );
     let second_batch = write_batch(&root.join("second"), &second_bundle, &second_tool);
     let second_plan = second_batch
@@ -321,13 +310,20 @@ fn every_observation_field_is_receipt_bound() {
         &fixture(
             &root,
             "smt-ok.sh",
-            "cat \"$1\" > /dev/null\nprintf 'unsat\\n'\nexit 0\n",
+            "cat \"$1\" > /dev/null || exit $?\nprintf 'unsat\\n'\nexit 0\n",
         ),
     )
     .plan(CommandKind::Smt, 0)
     .expect("SMT plan")
     .clone();
     let smt = LocalProcessRunner::new().run(&smt_plan);
+    common::execution::assert_smt(
+        &smt,
+        ExecutionStatus::Unsat,
+        common::execution::SMT_UNSAT,
+        "every-field SMT control",
+    );
+    common::execution::assert_trusted_success(&smt, "every-field SMT control");
     assert!(smt.is_observed());
     assert!(smt.observation_matches());
 
@@ -335,11 +331,17 @@ fn every_observation_field_is_receipt_bound() {
         &write_batch(
             &root.join("lean"),
             &bundle,
-            &fixture(&root, "lean-ok.sh", "cat \"$1\" > /dev/null\nexit 0\n"),
+            &fixture(
+                &root,
+                "lean-ok.sh",
+                "cat \"$1\" > /dev/null || exit $?\nexit 0\n",
+            ),
         ),
         CommandKind::Lean,
     );
     let lean = LocalProcessRunner::new().run(&lean_plan);
+    common::execution::assert_lean_stdout(&lean, "", "every-field Lean control");
+    common::execution::assert_trusted_success(&lean, "every-field Lean control");
     assert!(lean.is_observed());
     assert!(lean.observation_matches());
 
@@ -697,7 +699,7 @@ fn safe_unobserved_results_can_test_transcripts_but_never_certify() {
     let tool = fixture(
         &root,
         "smt-ok.sh",
-        "cat \"$1\" > /dev/null\nprintf 'unsat\\n'\nexit 0\n",
+        "cat \"$1\" > /dev/null || exit $?\nprintf 'unsat\\n'\nexit 0\n",
     );
     let script = root.join("unbound.smt2");
     fs::write(&script, b"(assert (not true))\n").expect("script should be written");
@@ -705,6 +707,12 @@ fn safe_unobserved_results_can_test_transcripts_but_never_certify() {
         .expect("unbound plan should build");
     assert!(real_unbound.binding.is_none());
     let result = LocalProcessRunner::new().run(&real_unbound);
+    common::execution::assert_smt(
+        &result,
+        ExecutionStatus::Unsat,
+        common::execution::SMT_UNSAT,
+        "safe-unobserved SMT control",
+    );
     assert!(result.is_observed());
     assert_eq!(result.authority(), ExecutionAuthority::ObservedOnly);
     assert!(result.is_trusted_success());
@@ -722,11 +730,18 @@ fn checking_authority_is_required_for_certification() {
     let tool = fixture(
         &root,
         "smt-ok.sh",
-        "cat \"$1\" > /dev/null\nprintf 'unsat\\n'\nexit 0\n",
+        "cat \"$1\" > /dev/null || exit $?\nprintf 'unsat\\n'\nexit 0\n",
     );
     let batch = write_batch(&root, &bundle, &tool);
     let plan = batch.plan(CommandKind::Smt, 0).expect("SMT plan").clone();
     let genuine = LocalProcessRunner::new().run(&plan);
+    common::execution::assert_smt(
+        &genuine,
+        ExecutionStatus::Unsat,
+        common::execution::SMT_UNSAT,
+        "checking-authority SMT control",
+    );
+    common::execution::assert_trusted_success(&genuine, "checking-authority SMT control");
     assert_eq!(genuine.authority(), ExecutionAuthority::CheckingInvocation);
     assert!(
         genuine
@@ -768,7 +783,7 @@ fn checking_authority_is_required_for_certification() {
     let rewritten_tool = fixture(
         &rewritten_root,
         "smt-ok.sh",
-        "touch 'marker'\nprintf 'unsat\\n'\nexit 0\n",
+        "touch 'marker' || exit $?\nprintf 'unsat\\n'\nexit 0\n",
     );
     let rewritten_batch = write_batch(&rewritten_root, &bundle, &rewritten_tool);
     let rewritten_plan = rewritten_batch
@@ -780,6 +795,14 @@ fn checking_authority_is_required_for_certification() {
         .expect("SMT record");
     fs::write(&record.path, "; rewritten\n").expect("artifact should be rewritten");
     let refused = LocalProcessRunner::new().run(&rewritten_plan);
+    assert_eq!(refused.status, ExecutionStatus::Failure);
+    assert_eq!(refused.exit_code, None);
+    assert_eq!(refused.stdout, "");
+    assert!(
+        refused.stderr.contains("artifact changed after export"),
+        "unexpected refusal stderr: {}",
+        refused.stderr
+    );
     assert!(refused.is_observed());
     assert_eq!(refused.authority(), ExecutionAuthority::ObservedOnly);
     assert!(!rewritten_root.join("marker").exists());
@@ -790,13 +813,24 @@ fn checking_authority_is_required_for_certification() {
 
     // Partial/failure outcome: the bound process exits with a failure status.
     let failure_root = temp_dir("authority-failure");
-    let failure_tool = fixture(&failure_root, "smt-fail.sh", "printf 'unsat\\n'\nexit 1\n");
+    let failure_tool = fixture(
+        &failure_root,
+        "smt-fail.sh",
+        "fx() { echo \"fixture-failure: $1\" >&2; exit 97; }\nprintf 'unsat\\n' || fx printf\nexit 1\n",
+    );
     let failure_batch = write_batch(&failure_root, &bundle, &failure_tool);
     let failure_plan = failure_batch
         .plan(CommandKind::Smt, 0)
         .expect("SMT plan")
         .clone();
     let failed = LocalProcessRunner::new().run(&failure_plan);
+    common::execution::assert_process_failure(
+        &failed,
+        1,
+        "unsat\n",
+        ExecutionStatus::Failure,
+        "checking-authority failed process",
+    );
     assert!(failed.is_observed());
     assert_eq!(failed.status, ExecutionStatus::Failure);
     assert_eq!(failed.authority(), ExecutionAuthority::ObservedOnly);
@@ -810,7 +844,7 @@ fn checking_authority_is_required_for_certification() {
     let truncated_tool = fixture(
         &truncated_root,
         "smt-trunc.sh",
-        "printf 'unsat\\n'\nhead -c 4500000 /dev/zero | tr '\\0' ' '\nexit 0\n",
+        "set -o pipefail\nprintf 'unsat\\n'\nhead -c 4500000 /dev/zero | tr '\\0' ' ' || exit $?\nexit 0\n",
     );
     let truncated_batch = write_batch(&truncated_root, &bundle, &truncated_tool);
     let truncated_plan = truncated_batch
@@ -818,6 +852,14 @@ fn checking_authority_is_required_for_certification() {
         .expect("SMT plan")
         .clone();
     let truncated = LocalProcessRunner::new().run(&truncated_plan);
+    assert_eq!(truncated.exit_code, Some(0));
+    common::execution::assert_exact_stdout(
+        &truncated,
+        &capped_smt_stdout(),
+        "authority truncated stdout",
+    );
+    common::execution::assert_exact_stderr(&truncated, "", "authority truncated stderr");
+    assert_eq!(truncated.status, ExecutionStatus::Failure);
     assert!(truncated.is_observed());
     assert!(truncated.output_truncated);
     assert_eq!(truncated.authority(), ExecutionAuthority::ObservedOnly);
@@ -833,24 +875,31 @@ fn output_cap_plus_one_discarded_byte_is_failure_observed_only_and_not_checking(
     let bundle = one_bundle("law");
     let obligation = bundle.obligations()[0].clone();
     let body = format!(
-        "printf 'unsat\\n'\nhead -c {} /dev/zero | tr '\\0' ' '\nprintf 'X'\nexit 0\n",
+        "set -o pipefail\nprintf 'unsat\\n'\nhead -c {} /dev/zero | tr '\\0' ' ' || exit $?\nprintf 'X'\nexit 0\n",
         OUTPUT_CAP - 6
     );
     let tool = fixture(&root, "smt-cap-plus-one.sh", &body);
     let batch = write_batch(&root, &bundle, &tool);
     let plan = batch.plan(CommandKind::Smt, 0).expect("SMT plan").clone();
     let result = LocalProcessRunner::new().run(&plan);
+    assert_eq!(result.exit_code, Some(0));
+    common::execution::assert_exact_stdout(
+        &result,
+        &capped_smt_stdout(),
+        "output-cap-plus-one stdout",
+    );
+    common::execution::assert_exact_stderr(&result, "", "output-cap-plus-one stderr");
+    assert_eq!(
+        result.status,
+        ExecutionStatus::Failure,
+        "truncated capture is a failure outcome"
+    );
     assert!(result.is_observed());
     assert!(
         result.output_truncated,
         "one discarded byte must mark truncation"
     );
     assert_eq!(result.stdout.len(), OUTPUT_CAP);
-    assert_eq!(
-        result.status,
-        ExecutionStatus::Failure,
-        "truncated capture is a failure outcome"
-    );
     assert_eq!(result.authority(), ExecutionAuthority::ObservedOnly);
     assert!(!result.is_trusted_success());
     assert_eq!(
@@ -869,7 +918,11 @@ fn changed_observed_failure_cannot_become_dry() {
     let bundle = one_bundle("law");
     let obligation = bundle.obligations()[0].clone();
 
-    let smt_tool = fixture(&root, "smt-fail.sh", "printf 'sat\\n'\nexit 1\n");
+    let smt_tool = fixture(
+        &root,
+        "smt-fail.sh",
+        "fx() { echo \"fixture-failure: $1\" >&2; exit 97; }\nprintf 'sat\\n' || fx printf\nexit 1\n",
+    );
     let smt_batch = write_batch(&root.join("smt"), &bundle, &smt_tool);
     let smt_plan = smt_batch
         .plan(CommandKind::Smt, 0)
@@ -902,6 +955,25 @@ fn changed_observed_failure_cannot_become_dry() {
         .expect("Kani plan")
         .clone();
     let kani_failed = LocalProcessRunner::new().run(&kani_plan);
+    common::execution::assert_process_failure(
+        &smt_failed,
+        1,
+        "sat\n",
+        ExecutionStatus::Failure,
+        "changed-failure SMT fixture",
+    );
+    common::execution::assert_lean(
+        &lean_failed,
+        "KarpalVerify.lean:1:1: error: failed\n",
+        "",
+        "changed-failure Lean fixture",
+    );
+    common::execution::assert_kani(
+        &kani_failed,
+        ExecutionStatus::Failure,
+        common::execution::KANI_FAILED,
+        "changed-failure Kani fixture",
+    );
 
     for (kind, failed) in [
         (CommandKind::Smt, smt_failed),
@@ -988,7 +1060,7 @@ fn changed_observed_failure_cannot_become_dry() {
     let slot_tool = fixture(
         &slot_root,
         "mixed-backends.sh",
-        "if [ \"$1\" = \"--harness\" ]; then cat \"$3\" >/dev/null; printf 'VERIFICATION:- FAILED\\n'; exit 0; fi\ncase \"$1\" in *.lean) cat \"$1\" >/dev/null; printf 'KarpalVerify.lean:1:1: error: failed\\n'; exit 0;; *) cat \"$1\" >/dev/null; printf 'unsat\\n'; exit 0;; esac\n",
+        "if [ \"$1\" = \"--harness\" ]; then cat \"$3\" >/dev/null || exit $?; printf 'VERIFICATION:- FAILED\\n'; exit 0; fi\ncase \"$1\" in *.lean) cat \"$1\" >/dev/null || exit $?; printf 'KarpalVerify.lean:1:1: error: failed\\n'; exit 0;; *) cat \"$1\" >/dev/null || exit $?; printf 'unsat\\n'; exit 0;; esac\n",
     );
     let mut slot_batch = write_batch(&slot_root, &slot_bundle, &slot_tool);
     for plan in &mut slot_batch.plans {
@@ -997,6 +1069,40 @@ fn changed_observed_failure_cannot_become_dry() {
         }
     }
     let mut slot_report = execute_report(&slot_bundle, &slot_batch, &LocalProcessRunner::new());
+    let slot_smt = slot_report.obligations[0]
+        .result
+        .as_ref()
+        .expect("slot SMT control");
+    common::execution::assert_smt(
+        slot_smt,
+        ExecutionStatus::Unsat,
+        common::execution::SMT_UNSAT,
+        "slot SMT control",
+    );
+    common::execution::assert_trusted_success(slot_smt, "slot SMT control");
+    let slot_kani = slot_report.obligations[0]
+        .kani_result
+        .as_ref()
+        .expect("slot Kani control");
+    common::execution::assert_kani(
+        slot_kani,
+        ExecutionStatus::Failure,
+        common::execution::KANI_FAILED,
+        "slot Kani control",
+    );
+    common::execution::assert_untrusted_success(slot_kani, "slot Kani control");
+    let slot_lean = slot_report
+        .lean_module
+        .as_ref()
+        .and_then(|module| module.result.as_ref())
+        .expect("slot Lean control");
+    common::execution::assert_lean(
+        slot_lean,
+        "KarpalVerify.lean:1:1: error: failed\n",
+        "",
+        "slot Lean control",
+    );
+    common::execution::assert_untrusted_success(slot_lean, "slot Lean control");
     assert!(
         slot_report.obligations[0].certificate.is_some(),
         "successful SMT evidence is certified beside failed backends"
@@ -1064,13 +1170,21 @@ fn changed_observed_failure_cannot_become_dry() {
     let mixed_tool = fixture(
         &root,
         "mixed-ok.sh",
-        "cat \"$1\" > /dev/null\nprintf 'unsat\\n'\nexit 0\n",
+        "cat \"$1\" > /dev/null || exit $?\nprintf 'unsat\\n'\nexit 0\n",
     );
     let mut mixed_batch = write_batch(&root.join("mixed"), &mixed_bundle, &mixed_tool);
     mixed_batch
         .plans
         .retain(|plan| plan.kind == CommandKind::Smt);
     let mut mixed = execute_report(&mixed_bundle, &mixed_batch, &LocalProcessRunner::new());
+    common::execution::assert_report_execution(
+        &mixed,
+        &common::execution::ReportOracle::fixture_success()
+            .require_kani_rows(false)
+            .require_lean_module(false)
+            .trusted(true),
+        "mixed SMT report control",
+    );
     assert_eq!(mixed.success_count(), 2);
     mixed.obligations[1]
         .result
@@ -1097,13 +1211,16 @@ fn version_only_execution_is_observed_only_and_not_checking() {
     let tool = fixture(
         &root,
         "version-tool.sh",
-        "cat \"$1\" >/dev/null\nprintf 'unsat\\n'\nexit 0\n",
+        "cat \"$1\" >/dev/null || exit $?\nprintf 'unsat\\n'\nexit 0\n",
     );
     let batch = write_batch(&root, &bundle, &tool);
     let mut plan = batch.plan(CommandKind::Smt, 0).expect("SMT plan").clone();
     plan.args = vec!["--version".into()];
     let result = LocalProcessRunner::new().run(&plan);
     assert_eq!(result.status, ExecutionStatus::Failure);
+    assert_eq!(result.exit_code, None);
+    assert_eq!(result.stdout, "");
+    assert_eq!(result.stderr, "the input is not the last argument");
     assert!(result.is_observed());
     assert_eq!(result.authority(), ExecutionAuthority::ObservedOnly);
     assert!(!result.is_trusted_success());
@@ -1125,7 +1242,7 @@ fn admitted_argv_variants_with_identical_bindings_are_foreign_plans() {
     let tool = fixture(
         &root,
         "smt-both-argv.sh",
-        "if [ \"$1\" = \"-smt2\" ]; then cat \"$2\" >/dev/null; else cat \"$1\" >/dev/null; fi\nprintf 'unsat\\n'\nexit 0\n",
+        "if [ \"$1\" = \"-smt2\" ]; then cat \"$2\" >/dev/null || exit $?; else cat \"$1\" >/dev/null || exit $?; fi\nprintf 'unsat\\n'\nexit 0\n",
     );
     let mut batch = write_batch(&root, &bundle, &tool);
     batch.plans.retain(|plan| plan.kind == CommandKind::Smt);
@@ -1142,6 +1259,20 @@ fn admitted_argv_variants_with_identical_bindings_are_foreign_plans() {
 
     let base_result = LocalProcessRunner::new().run(&base_plan);
     let flag_result = LocalProcessRunner::new().run(&flag_plan);
+    common::execution::assert_smt(
+        &base_result,
+        ExecutionStatus::Unsat,
+        common::execution::SMT_UNSAT,
+        "admitted argv base control",
+    );
+    common::execution::assert_smt(
+        &flag_result,
+        ExecutionStatus::Unsat,
+        common::execution::SMT_UNSAT,
+        "admitted argv flag control",
+    );
+    common::execution::assert_trusted_success(&base_result, "admitted argv base control");
+    common::execution::assert_trusted_success(&flag_result, "admitted argv flag control");
     assert_eq!(
         base_result.authority(),
         ExecutionAuthority::CheckingInvocation
@@ -1246,7 +1377,7 @@ fn transplanted_binding_and_digest_cannot_certify_the_replacement_subject() {
     let tool = fixture(
         &root,
         "smt-ok.sh",
-        "cat \"$1\" >/dev/null\nprintf 'unsat\\n'\nexit 0\n",
+        "cat \"$1\" >/dev/null || exit $?\nprintf 'unsat\\n'\nexit 0\n",
     );
     let batch = write_batch(&root, &bundle, &tool);
     let alpha_plan = batch
@@ -1259,6 +1390,18 @@ fn transplanted_binding_and_digest_cannot_certify_the_replacement_subject() {
         .clone();
     let alpha_result = LocalProcessRunner::new().run(&alpha_plan);
     let beta_result = LocalProcessRunner::new().run(&beta_plan);
+    common::execution::assert_smt(
+        &alpha_result,
+        ExecutionStatus::Unsat,
+        common::execution::SMT_UNSAT,
+        "alpha transplant control",
+    );
+    common::execution::assert_smt(
+        &beta_result,
+        ExecutionStatus::Unsat,
+        common::execution::SMT_UNSAT,
+        "beta transplant control",
+    );
     assert!(
         alpha_result
             .certificate_for(0, &alpha)
@@ -1312,7 +1455,7 @@ fn foreign_original_current_requested_and_requested_original_current_foreign() {
     let tool = fixture(
         &root,
         "smt-ok.sh",
-        "cat \"$1\" >/dev/null\nprintf 'unsat\\n'\nexit 0\n",
+        "cat \"$1\" >/dev/null || exit $?\nprintf 'unsat\\n'\nexit 0\n",
     );
     let mut requested_batch = write_batch(&root.join("requested"), &requested_bundle, &tool);
     let requested_plan = requested_batch
@@ -1329,6 +1472,18 @@ fn foreign_original_current_requested_and_requested_original_current_foreign() {
         .clone();
     let requested_result = LocalProcessRunner::new().run(&requested_plan);
     let other_result = LocalProcessRunner::new().run(&other_plan);
+    common::execution::assert_smt(
+        &requested_result,
+        ExecutionStatus::Unsat,
+        common::execution::SMT_UNSAT,
+        "requested subject control",
+    );
+    common::execution::assert_smt(
+        &other_result,
+        ExecutionStatus::Unsat,
+        common::execution::SMT_UNSAT,
+        "other subject control",
+    );
     assert!(
         requested_result
             .certificate_for(0, &requested_obligation)
@@ -1473,7 +1628,11 @@ fn module_certificates_require_checking_authority() {
     let root = temp_dir("module-authority");
     let bundle = one_bundle("law");
 
-    let lean_tool = fixture(&root, "lean-ok.sh", "cat \"$1\" > /dev/null\nexit 0\n");
+    let lean_tool = fixture(
+        &root,
+        "lean-ok.sh",
+        "cat \"$1\" > /dev/null || exit $?\nexit 0\n",
+    );
     let mut batch = write_batch(&root, &bundle, &lean_tool);
     batch.plans.retain(|plan| plan.kind == CommandKind::Lean);
     let lean_plan = plan_of_kind(&batch, CommandKind::Lean);
@@ -1517,6 +1676,8 @@ fn module_certificates_require_checking_authority() {
     );
 
     let genuine = LocalProcessRunner::new().run(&lean_plan);
+    common::execution::assert_lean_stdout(&genuine, "", "module-authority Lean control");
+    common::execution::assert_trusted_success(&genuine, "module-authority Lean control");
     assert_eq!(genuine.authority(), ExecutionAuthority::CheckingInvocation);
     let certified = module_check(Some(&genuine), &bundle);
     assert!(
@@ -1549,6 +1710,15 @@ fn module_certificates_require_checking_authority() {
     }
 
     let genuine_report = execute_report(&bundle, &batch, &LocalProcessRunner::new());
+    common::execution::assert_report_execution(
+        &genuine_report,
+        &common::execution::ReportOracle::fixture_success()
+            .require_smt_rows(false)
+            .require_kani_rows(false)
+            .require_lean_module(true)
+            .with_lean(common::execution::LeanExpectation::clean().trusted(true)),
+        "genuine Lean report control",
+    );
     let module = genuine_report.lean_module.as_ref().expect("module report");
     assert!(
         module.certificate.is_some(),
@@ -1768,7 +1938,7 @@ fn foreign_and_wrong_subject_reasons_survive_rechecks() {
     let tool = fixture(
         &root,
         "smt-statement.sh",
-        "cat \"$1\" > /dev/null\nprintf 'unsat\\n'\nexit 0\n",
+        "cat \"$1\" > /dev/null || exit $?\nprintf 'unsat\\n'\nexit 0\n",
     );
     let mut real_batch = write_batch(&root.join("statement"), &true_bundle, &tool);
     real_batch
@@ -1830,13 +2000,25 @@ fn amari_promotion_uses_requested_position_and_obligation() {
     let tool = fixture(
         &root,
         "smt-ok.sh",
-        "cat \"$1\" > /dev/null\nprintf 'unsat\\n'\nexit 0\n",
+        "cat \"$1\" > /dev/null || exit $?\nprintf 'unsat\\n'\nexit 0\n",
     );
     let batch = write_batch(&root, &bundle, &tool);
     let result_a =
         LocalProcessRunner::new().run(batch.plan(CommandKind::Smt, 0).expect("row 0 SMT plan"));
     let result_b =
         LocalProcessRunner::new().run(batch.plan(CommandKind::Smt, 1).expect("row 1 SMT plan"));
+    common::execution::assert_smt(
+        &result_a,
+        ExecutionStatus::Unsat,
+        common::execution::SMT_UNSAT,
+        "amari row 0 control",
+    );
+    common::execution::assert_smt(
+        &result_b,
+        ExecutionStatus::Unsat,
+        common::execution::SMT_UNSAT,
+        "amari row 1 control",
+    );
     assert!(matches!(
         check_slot(Some(&result_a), CommandKind::Smt, Some(0), &obligation_a),
         SlotCheck::Certified(_)
@@ -2013,6 +2195,13 @@ fn amari_promotion_uses_requested_position_and_obligation() {
         .expect("true SMT plan")
         .clone();
     let true_result = LocalProcessRunner::new().run(&true_plan);
+    common::execution::assert_smt(
+        &true_result,
+        ExecutionStatus::Unsat,
+        common::execution::SMT_UNSAT,
+        "amari true subject control",
+    );
+    common::execution::assert_trusted_success(&true_result, "amari true subject control");
     assert!(
         true_result
             .certificate_for(0, &true_ob)
@@ -2198,7 +2387,7 @@ fn existing_transcript_and_serialization_regressions_remain() {
     let truncated_tool = fixture(
         &truncated_root,
         "smt-trunc.sh",
-        "printf 'unsat\\n'\nhead -c 4500000 /dev/zero | tr '\\0' ' '\nexit 0\n",
+        "set -o pipefail\nprintf 'unsat\\n'\nhead -c 4500000 /dev/zero | tr '\\0' ' ' || exit $?\nexit 0\n",
     );
     let truncated_batch = write_batch(&truncated_root, &bundle, &truncated_tool);
     let truncated_plan = truncated_batch
@@ -2206,6 +2395,14 @@ fn existing_transcript_and_serialization_regressions_remain() {
         .expect("SMT plan")
         .clone();
     let truncated_local = LocalProcessRunner::new().run(&truncated_plan);
+    assert_eq!(truncated_local.exit_code, Some(0));
+    common::execution::assert_exact_stdout(
+        &truncated_local,
+        &capped_smt_stdout(),
+        "matrix truncated stdout",
+    );
+    common::execution::assert_exact_stderr(&truncated_local, "", "matrix truncated stderr");
+    assert_eq!(truncated_local.status, ExecutionStatus::Failure);
     assert!(truncated_local.output_truncated);
     assert_eq!(
         truncated_local.certificate_for(0, &obligation),
@@ -2216,17 +2413,30 @@ fn existing_transcript_and_serialization_regressions_remain() {
     // classification control.
     for stdout in ["sat", "unknown"] {
         let ok_root = temp_dir("matrix-sat-unknown");
-        let ok_tool = fixture(
-            &ok_root,
-            "smt-answer.sh",
-            &format!("cat \"$1\" > /dev/null\nprintf '{stdout}\\n'\nexit 0\n"),
-        );
+        let answer_body = if stdout == "sat" {
+            "cat \"$1\" > /dev/null || exit $?\nprintf 'sat\\n'\nexit 0\n"
+        } else {
+            "cat \"$1\" > /dev/null || exit $?\nprintf 'unknown\\n'\nexit 0\n"
+        };
+        let ok_tool = fixture(&ok_root, "smt-answer.sh", answer_body);
         let ok_batch = write_batch(&ok_root, &bundle, &ok_tool);
         let ok_plan = ok_batch
             .plan(CommandKind::Smt, 0)
             .expect("SMT plan")
             .clone();
         let answer = LocalProcessRunner::new().run(&ok_plan);
+        let expected_status = if stdout == "sat" {
+            ExecutionStatus::Sat
+        } else {
+            ExecutionStatus::Unknown
+        };
+        let expected_stdout = format!("{stdout}\n");
+        common::execution::assert_smt(
+            &answer,
+            expected_status,
+            &expected_stdout,
+            "matrix sat/unknown control",
+        );
         assert_eq!(answer.authority(), ExecutionAuthority::CheckingInvocation);
         assert_eq!(
             answer.certificate_for(0, &obligation),
@@ -2245,7 +2455,7 @@ fn existing_transcript_and_serialization_regressions_remain() {
     let rewritten_tool = fixture(
         &rewritten_root,
         "smt-ok.sh",
-        &format!("touch '{}'\nprintf 'unsat\\n'\nexit 0\n", marker.display()),
+        "touch \"${0%/*}/marker\" || exit $?\nprintf 'unsat\\n'\nexit 0\n",
     );
     let rewritten_batch = write_batch(&rewritten_root, &bundle, &rewritten_tool);
     let rewritten_plan = rewritten_batch
@@ -2257,6 +2467,9 @@ fn existing_transcript_and_serialization_regressions_remain() {
         .expect("SMT record");
     fs::write(&record.path, "; rewritten\n").expect("artifact rewritten");
     let rewritten = LocalProcessRunner::new().run(&rewritten_plan);
+    assert_eq!(rewritten.status, ExecutionStatus::Failure);
+    assert_eq!(rewritten.exit_code, None);
+    assert_eq!(rewritten.stdout, "");
     assert!(rewritten.stderr.contains("artifact changed after export"));
     assert!(!marker.exists());
     assert_eq!(
@@ -2266,13 +2479,24 @@ fn existing_transcript_and_serialization_regressions_remain() {
 
     // Local failed check: NotChecking when no checking authority.
     let failed_root = temp_dir("matrix-failed");
-    let failed_tool = fixture(&failed_root, "smt-fail.sh", "printf 'unsat\\n'\nexit 1\n");
+    let failed_tool = fixture(
+        &failed_root,
+        "smt-fail.sh",
+        "fx() { echo \"fixture-failure: $1\" >&2; exit 97; }\nprintf 'unsat\\n' || fx printf\nexit 1\n",
+    );
     let failed_batch = write_batch(&failed_root, &bundle, &failed_tool);
     let failed_plan = failed_batch
         .plan(CommandKind::Smt, 0)
         .expect("SMT plan")
         .clone();
     let failed = LocalProcessRunner::new().run(&failed_plan);
+    common::execution::assert_process_failure(
+        &failed,
+        1,
+        "unsat\n",
+        ExecutionStatus::Failure,
+        "matrix failed process",
+    );
     assert_eq!(
         failed.certificate_for(0, &obligation),
         Err(TrustError::NotChecking)
@@ -2285,7 +2509,7 @@ fn existing_transcript_and_serialization_regressions_remain() {
     let success_tool = fixture(
         &success_root,
         "smt-ok.sh",
-        "cat \"$1\" > /dev/null\nprintf 'unsat\\n'\nexit 0\n",
+        "cat \"$1\" > /dev/null || exit $?\nprintf 'unsat\\n'\nexit 0\n",
     );
     let success_batch = write_batch(&success_root, &bundle, &success_tool);
     let success_plan = success_batch
@@ -2293,6 +2517,13 @@ fn existing_transcript_and_serialization_regressions_remain() {
         .expect("SMT plan")
         .clone();
     let success = LocalProcessRunner::new().run(&success_plan);
+    common::execution::assert_smt(
+        &success,
+        ExecutionStatus::Unsat,
+        common::execution::SMT_UNSAT,
+        "matrix success control",
+    );
+    common::execution::assert_trusted_success(&success, "matrix success control");
     assert!(
         success
             .certificate_for(0, &obligation)

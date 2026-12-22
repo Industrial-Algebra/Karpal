@@ -505,46 +505,28 @@ fn path_to_string(path: &Path) -> io::Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        ExecutionStatus, Obligation, Origin, Sort, SymbolDeclaration, Term, VerificationTier,
-    };
+    #[cfg(any(unix, feature = "amari"))]
+    use crate::fixture;
+    use crate::{ExecutionStatus, Origin, Sort};
+    #[cfg(unix)]
+    use crate::{Obligation, SymbolDeclaration, Term, VerificationTier};
     #[cfg(feature = "amari")]
     use crate::{StatisticalBound, verify_rare_event};
-    use std::{
-        ops::Deref,
-        path::PathBuf,
-        sync::atomic::{AtomicUsize, Ordering},
-    };
+    #[cfg(any(unix, feature = "amari"))]
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
+    #[cfg(any(unix, feature = "amari"))]
     static TEMP_COUNTER: AtomicUsize = AtomicUsize::new(0);
 
-    struct TempDir(PathBuf);
-
-    impl Deref for TempDir {
-        type Target = Path;
-
-        fn deref(&self) -> &Path {
-            &self.0
-        }
-    }
-
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
-
-    fn temp_dir(label: &str) -> TempDir {
+    #[cfg(any(unix, feature = "amari"))]
+    fn temp_dir(label: &str) -> fixture::OwnedFixtureDir {
         let id = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let pid = std::process::id();
         let base = std::env::temp_dir();
-        let root = base.join(format!(
-            "karpal_verify_session_{label}_{}_{}",
-            std::process::id(),
-            id
-        ));
-        let _ = fs::remove_dir_all(&root);
-        fs::create_dir_all(&root).expect("session test temp root");
-        TempDir(root)
+        fixture::claim_unique("session", |attempt| {
+            let legacy = format!("karpal_verify_session_{label}_{pid}_{id}");
+            base.join(fixture::candidate_name(&legacy, attempt))
+        })
     }
 
     fn sample_session(root: &Path) -> VerificationSession {
@@ -582,16 +564,30 @@ mod tests {
         let smt_tool = write_tool(
             &tools,
             "smt-tool.sh",
-            "cat \"$1\" >/dev/null\nprintf 'unsat\\n'\nexit 0\n",
+            "cat \"$1\" >/dev/null || exit $?\nprintf 'unsat\\n'\nexit 0\n",
         );
         let lean_tool = write_tool(
             &tools,
             "lean-tool.sh",
-            "cat \"$1\" >/dev/null\nprintf '%s\\n' '{\"severity\":\"warning\",\"message\":\"unsolved goals in theorem associativity\"}'\nexit 0\n",
+            "cat \"$1\" >/dev/null || exit $?\nprintf '%s\\n' '{\"severity\":\"warning\",\"message\":\"unsolved goals in theorem associativity\"}'\nexit 0\n",
         );
         sample_session(root)
             .with_smt_config(SmtConfig::new(smt_tool.to_str().expect("utf8")))
             .with_lean_config(LeanConfig::new(lean_tool.to_str().expect("utf8")))
+    }
+
+    #[cfg(unix)]
+    fn assert_fixture_session_report(report: &crate::VerificationReport, context: &str) {
+        let expected_lean =
+            "{\"severity\":\"warning\",\"message\":\"unsolved goals in theorem associativity\"}\n";
+        crate::execution::assert_report_execution(
+            report,
+            &crate::execution::ReportOracle::fixture_success()
+                .require_kani_rows(false)
+                .require_lean_module(true)
+                .with_lean(crate::execution::LeanExpectation::exact(expected_lean).trusted(true)),
+            context,
+        );
     }
 
     #[test]
@@ -619,6 +615,7 @@ mod tests {
         let report = session
             .verify_report(&LocalProcessRunner::new())
             .expect("session verification should succeed");
+        assert_fixture_session_report(&report, "session verify report control");
         assert!(report.is_success());
         assert!(temp.join("smt").exists());
         assert!(temp.join("lean").exists());
@@ -639,6 +636,7 @@ mod tests {
             .with_report_stem("summary")
             .verify_with_ci_outputs(&LocalProcessRunner::new())
             .expect("ci outputs should be written");
+        assert_fixture_session_report(&output.report, "session ci outputs control");
 
         assert!(output.report.is_success());
         assert!(Path::new(&output.report_files.json_path).exists());
@@ -783,13 +781,17 @@ mod tests {
         let smt_tool = write_tool(
             &tools,
             "smt-tool.sh",
-            "cat \"$1\" >/dev/null\nprintf 'unsat\\n'\nexit 0\n",
+            "cat \"$1\" >/dev/null || exit $?\nprintf 'unsat\\n'\nexit 0\n",
         );
-        let lean_tool = write_tool(&tools, "lean-tool.sh", "cat \"$1\" >/dev/null\nexit 0\n");
+        let lean_tool = write_tool(
+            &tools,
+            "lean-tool.sh",
+            "cat \"$1\" >/dev/null || exit $?\nexit 0\n",
+        );
         let kani_tool = write_tool(
             &tools,
             "kani-tool.sh",
-            "cat \"$3\" >/dev/null\nprintf 'VERIFICATION:- SUCCESSFUL\\n'\nexit 0\n",
+            "cat \"$3\" >/dev/null || exit $?\nprintf 'VERIFICATION:- SUCCESSFUL\\n'\nexit 0\n",
         );
         let defined = ObligationBundle::new("defined_kani", Origin::new("karpal-core", "Defined"))
             .with(
@@ -819,6 +821,14 @@ mod tests {
             }
         }
         let report = execute_report(&defined, &artifacts, &LocalProcessRunner::new());
+        crate::execution::assert_report_execution(
+            &report,
+            &crate::execution::ReportOracle::fixture_success()
+                .require_kani_rows(true)
+                .require_lean_module(true)
+                .trusted(true),
+            "session defined Kani control",
+        );
         assert!(
             report.is_success(),
             "defined Kani fixture should succeed: {:?}",

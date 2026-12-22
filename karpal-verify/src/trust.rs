@@ -185,7 +185,7 @@ impl Certificate {
 
 /// Digest of an obligation already validated by the caller (exporters, plan
 /// construction). Prefer [`Obligation::digest`] at public boundaries.
-#[cfg(any(feature = "std", test))]
+#[cfg(feature = "std")]
 pub(crate) fn obligation_digest(obligation: &Obligation) -> String {
     sha256_hex(obligation.canonical().as_bytes())
 }

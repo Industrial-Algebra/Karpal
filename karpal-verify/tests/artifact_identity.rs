@@ -3,14 +3,18 @@
 
 #![cfg(feature = "std")]
 
+mod common;
+
 use std::{fs, path::Path};
 
 use karpal_proof::{IsAssociative, Property};
 use karpal_verify::{
-    ArtifactKind, ArtifactLayout, CommandKind, DryRunner, LeanConfig, LocalProcessRunner,
-    Obligation, ObligationBundle, Origin, Parameter, SmtConfig, Sort, SymbolDeclaration, Term,
-    VerificationTier, dry_run_bundle_artifacts, execute_report, write_bundle_artifacts,
+    ArtifactKind, ArtifactLayout, CommandKind, DryRunner, LeanConfig, Obligation, ObligationBundle,
+    Origin, Parameter, SmtConfig, Sort, SymbolDeclaration, Term, VerificationTier,
+    dry_run_bundle_artifacts, execute_report, write_bundle_artifacts,
 };
+#[cfg(unix)]
+use karpal_verify::{ExecutionStatus, LocalProcessRunner};
 
 struct SameProperty;
 
@@ -66,6 +70,14 @@ fn bundle_with_same_named_obligations() -> ObligationBundle {
         ))
 }
 
+fn claimed_root(label: &str) -> common::fixture::OwnedFixtureDir {
+    let pid = std::process::id();
+    common::fixture::claim_unique("artifact_identity", |id| {
+        let base = format!("karpal-verify-{label}-{pid}");
+        std::env::temp_dir().join(common::fixture::candidate_name(&base, id))
+    })
+}
+
 #[cfg(unix)]
 fn write_tool(root: &Path, name: &str, body: &str) -> std::path::PathBuf {
     use std::os::unix::fs::PermissionsExt;
@@ -114,12 +126,8 @@ fn fixture_batch(
 #[test]
 fn same_named_obligations_get_distinct_artifacts_and_results() {
     let bundle = bundle_with_same_named_obligations();
-    let root = std::env::temp_dir().join(format!(
-        "karpal_verify_artifact_identity_{}",
-        std::process::id()
-    ));
-    let _ = fs::remove_dir_all(&root);
-    let layout = ArtifactLayout::new(&root);
+    let root = claimed_root("artifact-identity");
+    let layout = ArtifactLayout::new(root.path());
     let batch = write_bundle_artifacts(
         &bundle,
         &layout,
@@ -161,8 +169,6 @@ fn same_named_obligations_get_distinct_artifacts_and_results() {
     for (index, obligation) in report.obligations.iter().enumerate() {
         assert_eq!(obligation.obligation_id, index);
     }
-
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -266,20 +272,49 @@ fn aggregate_success_requires_every_executed_backend() {
     let origin = Origin::new("karpal-core", "Semigroup for Sum<i32>");
     let bundle = ObligationBundle::new("sum_semigroup", origin.clone())
         .with(defined_associativity("associativity", origin));
-    let smt_ok = "cat \"$1\" >/dev/null\nprintf 'unsat\\n'\nexit 0\n";
-    let lean_ok = "cat \"$1\" >/dev/null\nexit 0\n";
-    let kani_ok = "cat \"$3\" >/dev/null\nprintf 'VERIFICATION:- SUCCESSFUL\\n'\nexit 0\n";
+    let smt_ok = "cat \"$1\" >/dev/null || exit $?\nprintf 'unsat\\n'\nexit 0\n";
+    let lean_ok = "cat \"$1\" >/dev/null || exit $?\nexit 0\n";
+    let kani_ok =
+        "cat \"$3\" >/dev/null || exit $?\nprintf 'VERIFICATION:- SUCCESSFUL\\n'\nexit 0\n";
     let lean_fail = "printf 'KarpalVerify.lean:1:1: error: failed\\n'\nexit 0\n";
     let kani_fail = "printf 'VERIFICATION:- FAILED\\n'\nexit 0\n";
 
-    let failed_root = std::env::temp_dir().join(format!(
-        "karpal-verify-aggregate-failed-{}",
-        std::process::id()
-    ));
-    let _ = fs::remove_dir_all(&failed_root);
-    let failed_batch = fixture_batch(&failed_root, &bundle, smt_ok, lean_fail, kani_fail);
+    let failed_root = claimed_root("aggregate-failed");
+    let failed_batch = fixture_batch(failed_root.path(), &bundle, smt_ok, lean_fail, kani_fail);
     let failed = execute_report(&bundle, &failed_batch, &LocalProcessRunner::new());
+    common::execution::assert_report_execution(
+        &failed,
+        &common::execution::ReportOracle::fixture_success()
+            .require_kani_rows(true)
+            .require_lean_module(true)
+            .with_smt(common::execution::ExpectedExecution::exact(
+                ExecutionStatus::Unsat,
+                common::execution::SMT_UNSAT,
+            ))
+            .with_kani(
+                common::execution::ExpectedExecution::exact(
+                    ExecutionStatus::Failure,
+                    common::execution::KANI_FAILED,
+                )
+                .trusted(false),
+            )
+            .with_lean(common::execution::LeanExpectation::exact(
+                "KarpalVerify.lean:1:1: error: failed\n",
+            )),
+        "aggregate failed report control",
+    );
     assert!(!failed.is_success());
+    assert_eq!(
+        failed.obligations[0].status(),
+        Some(ExecutionStatus::Unsat),
+        "SMT control must actually execute and prove unsat"
+    );
+    let failed_smt = failed.obligations[0]
+        .result
+        .as_ref()
+        .expect("failed aggregate SMT control");
+    assert_eq!(failed_smt.exit_code, Some(0));
+    assert_eq!(failed_smt.stdout, "unsat\n");
     let failed_backends = failed.failed_backends();
     assert_eq!(failed_backends.len(), 2);
     assert!(
@@ -293,21 +328,23 @@ fn aggregate_success_requires_every_executed_backend() {
             .any(|entry| entry.starts_with("kani:"))
     );
 
-    let succeeded_root = std::env::temp_dir().join(format!(
-        "karpal-verify-aggregate-succeeded-{}",
-        std::process::id()
-    ));
-    let _ = fs::remove_dir_all(&succeeded_root);
-    let succeeded_batch = fixture_batch(&succeeded_root, &bundle, smt_ok, lean_ok, kani_ok);
+    let succeeded_root = claimed_root("aggregate-succeeded");
+    let succeeded_batch = fixture_batch(succeeded_root.path(), &bundle, smt_ok, lean_ok, kani_ok);
     let succeeded = execute_report(&bundle, &succeeded_batch, &LocalProcessRunner::new());
+    common::execution::assert_report_execution(
+        &succeeded,
+        &common::execution::ReportOracle::fixture_success()
+            .require_kani_rows(true)
+            .require_lean_module(true)
+            .trusted(true),
+        "aggregate succeeded report control",
+    );
     assert!(
         succeeded.is_success(),
         "successful actual checking fixture should pass: {:?}",
         succeeded.failed_backend_details()
     );
     assert!(succeeded.failed_backends().is_empty());
-    let _ = fs::remove_dir_all(&failed_root);
-    let _ = fs::remove_dir_all(&succeeded_root);
 }
 
 #[cfg(unix)]
@@ -316,18 +353,70 @@ fn an_obligation_failure_fails_the_aggregate() {
     let origin = Origin::new("karpal-core", "Semigroup for Sum<i32>");
     let bundle = ObligationBundle::new("sum_semigroup", origin.clone())
         .with(defined_associativity("associativity", origin));
-    let root = std::env::temp_dir().join(format!("karpal-verify-one-sat-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&root);
+    let root = claimed_root("one-sat");
     let batch = fixture_batch(
-        &root,
+        root.path(),
         &bundle,
-        "cat \"$1\" >/dev/null\nprintf 'sat\\n'\nexit 0\n",
-        "cat \"$1\" >/dev/null\nexit 0\n",
-        "cat \"$3\" >/dev/null\nprintf 'VERIFICATION:- SUCCESSFUL\\n'\nexit 0\n",
+        "cat \"$1\" >/dev/null || exit $?\nprintf 'sat\\n'\nexit 0\n",
+        "cat \"$1\" >/dev/null || exit $?\nexit 0\n",
+        "cat \"$3\" >/dev/null || exit $?\nprintf 'VERIFICATION:- SUCCESSFUL\\n'\nexit 0\n",
     );
     let report = execute_report(&bundle, &batch, &LocalProcessRunner::new());
+    common::execution::assert_report_execution(
+        &report,
+        &common::execution::ReportOracle::fixture_success()
+            .require_kani_rows(true)
+            .require_lean_module(true)
+            .with_smt(
+                common::execution::ExpectedExecution::exact(
+                    ExecutionStatus::Sat,
+                    common::execution::SMT_SAT,
+                )
+                .trusted(false),
+            )
+            .with_kani(
+                common::execution::ExpectedExecution::exact(
+                    ExecutionStatus::Success,
+                    common::execution::KANI_SUCCESS,
+                )
+                .trusted(true),
+            ),
+        "obligation failure report control",
+    );
     assert!(!report.is_success());
-    let _ = fs::remove_dir_all(&root);
+    let row = &report.obligations[0];
+    assert_eq!(
+        row.status(),
+        Some(ExecutionStatus::Sat),
+        "the failing backend must be the intended Sat SMT control"
+    );
+    let smt = row.result.as_ref().expect("Sat SMT result");
+    assert_eq!(smt.exit_code, Some(0));
+    assert_eq!(smt.stdout, "sat\n");
+    assert!(!smt.is_trusted_success());
+    let kani = row
+        .kani_result
+        .as_ref()
+        .expect("successful Kani control must execute");
+    assert_eq!(kani.status, ExecutionStatus::Success);
+    assert_eq!(kani.exit_code, Some(0));
+    assert!(kani.stdout.contains("VERIFICATION:- SUCCESSFUL"));
+    assert!(kani.is_trusted_success());
+    let lean = report
+        .lean_module
+        .as_ref()
+        .and_then(|module| module.result.as_ref())
+        .expect("successful Lean control must execute");
+    assert_eq!(lean.status, ExecutionStatus::Success);
+    assert_eq!(lean.exit_code, Some(0));
+    assert!(lean.is_trusted_success());
+    let failures = report.failed_backends();
+    assert_eq!(
+        failures.len(),
+        1,
+        "only the Sat SMT row may fail: {failures:?}"
+    );
+    assert!(failures[0].starts_with("smt:"));
 }
 
 #[test]
@@ -340,10 +429,8 @@ fn a_name_with_a_slash_writes_one_file() {
     );
     let bundle =
         ObligationBundle::new("slash", Origin::new("karpal-verify", "slash")).with(obligation);
-    let root =
-        std::env::temp_dir().join(format!("karpal_verify_slash_name_{}", std::process::id()));
-    let _ = fs::remove_dir_all(&root);
-    let layout = ArtifactLayout::new(&root);
+    let root = claimed_root("slash-name");
+    let layout = ArtifactLayout::new(root.path());
     let batch = write_bundle_artifacts(
         &bundle,
         &layout,
@@ -361,8 +448,6 @@ fn a_name_with_a_slash_writes_one_file() {
     assert_eq!(smt_records.len(), 1);
     assert!(smt_records[0].path.ends_with("0000-a_b.smt2"));
     assert_eq!(smt_records[0].name, "a/b");
-
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[cfg(unix)]
@@ -392,7 +477,11 @@ fn a_non_utf8_root_is_refused() {
         Err(karpal_verify::ArtifactError::NonUtf8Root)
     ));
 
-    let sibling_root = std::env::temp_dir().join("karpal-verify-non-utf8-\u{fffd}");
+    let pid = std::process::id();
+    let sibling_root = common::fixture::claim_unique("artifact-identity-non-utf8", |id| {
+        let base = format!("karpal-verify-non-utf8-\u{fffd}-{pid}");
+        std::env::temp_dir().join(common::fixture::candidate_name(&base, id))
+    });
     let sibling_layout = ArtifactLayout::new(&sibling_root);
     assert!(
         dry_run_bundle_artifacts(

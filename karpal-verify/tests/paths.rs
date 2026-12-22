@@ -3,12 +3,9 @@
 
 #![cfg(all(feature = "std", unix))]
 
-use std::{
-    ffi::OsString,
-    fs,
-    os::unix::ffi::OsStringExt,
-    path::{Path, PathBuf},
-};
+mod common;
+
+use std::{ffi::OsString, fs, os::unix::ffi::OsStringExt, path::Path};
 
 use karpal_verify::{
     ArtifactError, ArtifactLayout, HasIdentity, InvocationError, InvocationPlan, KaniConfig,
@@ -16,12 +13,12 @@ use karpal_verify::{
     VerificationSession, VerificationTier, dry_run_bundle_artifacts, write_bundle_artifacts,
 };
 
-fn temp_root(name: &str) -> PathBuf {
-    let dir =
-        std::env::temp_dir().join(format!("karpal-verify-paths-{name}-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).expect("temp root should be created");
-    dir
+fn temp_root(name: &str) -> common::fixture::OwnedFixtureDir {
+    let pid = std::process::id();
+    common::fixture::claim_unique("paths", |id| {
+        let base = format!("karpal-verify-paths-{name}-{pid}");
+        std::env::temp_dir().join(common::fixture::candidate_name(&base, id))
+    })
 }
 
 fn one_obligation() -> ObligationBundle {
@@ -78,7 +75,6 @@ fn a_non_utf8_root_is_a_typed_error_from_every_entry_point() {
         Err(ArtifactError::NonUtf8Root)
     );
     assert_session_error(&bundle, layout);
-    let _ = fs::remove_dir_all(&base);
 }
 
 #[test]
@@ -117,7 +113,6 @@ fn a_non_utf8_subdirectory_is_a_typed_error() {
         let session = VerificationSession::new(bundle.clone(), layout, "Demo");
         assert!(session.dry_run_report().is_err(), "session for {field}");
     }
-    let _ = fs::remove_dir_all(&base);
 }
 
 #[test]
@@ -163,7 +158,6 @@ fn plan_builders_reject_non_utf8_paths() {
             ..
         })
     ));
-    let _ = fs::remove_dir_all(&base);
 }
 
 #[test]
@@ -195,7 +189,6 @@ fn lake_env_and_invalid_config_constructors_preserve_non_utf8_path_errors() {
             ..
         })
     ));
-    let _ = fs::remove_dir_all(&base);
 }
 
 #[test]
@@ -234,7 +227,6 @@ fn artifact_plans_propagate_invocation_errors() {
             ..
         })
     ));
-    let _ = fs::remove_dir_all(&base);
 }
 
 #[allow(dead_code)]

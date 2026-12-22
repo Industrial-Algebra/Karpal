@@ -3,8 +3,15 @@
 
 //! Fixture helper for tests that spawn `/bin/sh` scripts.
 //!
-//! The helper creates files under one per-process temp root
-//! (`karpal-verify-<pid>`), and sets executable permission bits only on Unix.
+//! Each fixture process lazily claims one unique temp root atomically (never
+//! the predictable `karpal-verify-<pid>` name), writes ahead of time only
+//! under that claimed root, and removes it through the shared ownership guard
+//! on drop. Cleanup never creates or adopts a root: a pre-existing legacy path
+//! survives both setup and drop untouched. After cleanup, a later acquisition
+//! re-establishes a fresh root. On platforms without reliable handle identity,
+//! cleanup is deliberately disabled and the claimed root is retained (fail
+//! closed).
+//!
 //! Every test that needs a `/bin/sh` fixture must itself be `#[cfg(unix)]`
 //! (not `#[ignore]`): on Unix the fixture tests run, and nowhere else do they
 //! compile.
@@ -24,25 +31,44 @@ use std::{
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 
+use crate::common::fixture::{self, OwnedFixtureDir};
 use karpal_verify::{CommandKind, InvocationPlan};
 
-fn fixture_root() -> &'static Path {
-    static ROOT: OnceLock<PathBuf> = OnceLock::new();
-    ROOT.get_or_init(|| {
-        let dir = std::env::temp_dir().join(format!("karpal-verify-{}", std::process::id()));
-        fs::create_dir_all(&dir).expect("sh fixture directory should be created");
-        dir
+fn root_state() -> &'static Mutex<Option<OwnedFixtureDir>> {
+    static STATE: OnceLock<Mutex<Option<OwnedFixtureDir>>> = OnceLock::new();
+    STATE.get_or_init(|| Mutex::new(None))
+}
+
+fn claim_fixture_root() -> OwnedFixtureDir {
+    let pid = std::process::id();
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("system clock should be after the epoch")
+        .as_nanos();
+    fixture::claim_unique("sh", |attempt| {
+        std::env::temp_dir().join(format!("karpal-verify-sh-{pid}-{nanos}-{attempt}"))
     })
 }
 
-fn ensure_fixture_root() -> &'static Path {
-    let root = fixture_root();
-    fs::create_dir_all(root).expect("sh fixture directory should be created");
-    root
+fn ensure_fixture_root() -> PathBuf {
+    let mut state = root_state()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if state.is_none() {
+        *state = Some(claim_fixture_root());
+    }
+    state
+        .as_ref()
+        .expect("fixture root should have been claimed")
+        .path()
+        .to_path_buf()
 }
 
-/// Serialize fixture use in one test process and remove the per-process
-/// directory when the guard drops (including on panic).
+/// Serialize fixture use in one test process. When the guard drops (including
+/// on panic), cleanup releases the currently claimed fixture directory where
+/// ownership cleanup is supported; on platforms without reliable handle
+/// identity the owned root is deliberately retained. A later acquisition
+/// re-establishes a fresh root.
 pub struct DataDir {
     _guard: MutexGuard<'static, ()>,
 }
@@ -53,8 +79,7 @@ impl Drop for DataDir {
     }
 }
 
-/// Acquire the fixture lock; the returned guard removes the fixture directory
-/// on drop.
+/// Acquire the fixture lock; the returned guard runs cleanup on drop.
 pub fn acquire() -> DataDir {
     static LOCK: Mutex<()> = Mutex::new(());
     DataDir {
@@ -62,25 +87,28 @@ pub fn acquire() -> DataDir {
     }
 }
 
-/// Remove the per-process fixture directory.
+/// Release the currently claimed fixture directory, if any. This never
+/// creates or initializes a root; a call before setup (or after cleanup) is a
+/// no-op that leaves the next acquisition to establish a fresh root. On
+/// platforms without reliable handle identity the owned root is deliberately
+/// retained rather than removed.
 pub fn cleanup() {
-    if let Some(dir) = fixture_root_once() {
-        let _ = fs::remove_dir_all(dir);
-    }
+    let taken = {
+        let mut state = root_state()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        state.take()
+    };
+    drop(taken);
 }
 
-fn fixture_root_once() -> Option<&'static Path> {
-    static ROOT: OnceLock<Option<PathBuf>> = OnceLock::new();
-    ROOT.get_or_init(|| Some(fixture_root().to_path_buf()))
-        .as_deref()
-}
-
-/// Write `script` once to a unique executable file under the per-process temp
-/// root and return its path. The name embeds the pid, process-wide counter, and
+/// Write `script` once to a unique executable file under the claimed temp root
+/// and return its path. The name embeds the pid, process-wide counter, and
 /// nanosecond timestamp. The written bytes are re-read and compared, so a torn
-/// write is reported as a fixture failure. Callers invoke it as
-/// `/bin/sh <path> <args>` (via `plan_on`), so the script file is never executed
-/// directly.
+/// write is reported as a fixture failure. Most callers invoke it as
+/// `/bin/sh <path> <args>` (via `plan_on`); some bind it directly as a tool
+/// executable (for example the identity-binding version probe), so the file is
+/// written executable as well as readable.
 pub fn sh_tool(script: &str) -> PathBuf {
     static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
     let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
@@ -117,20 +145,6 @@ pub fn sh_tool(script: &str) -> PathBuf {
         path.display()
     );
     path
-}
-
-/// Write `content` to a unique non-executable data file under the per-process
-/// temp root and return its path together with the SHA-256 of the bytes: an
-/// artifact a plan can bind and pass to its tool.
-pub fn data_file(content: &str) -> (PathBuf, String) {
-    static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
-    let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-    let path = ensure_fixture_root().join(format!("data_{id}.smt2"));
-    fs::write(&path, content).expect("sh fixture data file should be written");
-    (
-        path.clone(),
-        karpal_verify::hash::sha256_hex(content.as_bytes()),
-    )
 }
 
 pub fn plan_on(kind: CommandKind, tool: &Path) -> InvocationPlan {

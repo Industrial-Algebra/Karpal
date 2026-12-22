@@ -269,11 +269,11 @@ fn ordinary_smt_export_is_unchanged() {
         let collision = collision_obligation("artifact_collision", "k|k", "k_k");
         let bundle = ObligationBundle::new("smt_collision_bundle", origin()).with(collision);
         assert_eq!(bundle.validate(), Ok(()));
-        let root = std::env::temp_dir().join(format!(
-            "karpal_verify_smt_collision_writer_{}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&root);
+        let pid = std::process::id();
+        let root = common::fixture::claim_unique("smt-collision-writer", |id| {
+            let base = format!("karpal_verify_smt_collision_writer_{pid}");
+            std::env::temp_dir().join(common::fixture::candidate_name(&base, id))
+        });
         let layout = ArtifactLayout::new(&root);
 
         let dry = dry_run_bundle_artifacts(
@@ -311,7 +311,6 @@ fn ordinary_smt_export_is_unchanged() {
             ),
             "write writer must propagate the SMT collision typed error: {written:?}"
         );
-        let _ = std::fs::remove_dir_all(&root);
     }
 }
 

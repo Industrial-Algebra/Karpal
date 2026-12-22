@@ -3,18 +3,20 @@
 
 #![cfg(feature = "std")]
 
+mod common;
 #[path = "common/sh.rs"]
 mod sh;
 
 use std::fs;
 
+#[cfg(unix)]
+use karpal_verify::{ArtifactError, HasIdentity, LocalProcessRunner};
 use karpal_verify::{
-    ArtifactError, ArtifactKind, ArtifactLayout, CommandKind, ExecutionResult,
-    ExecutionResultFields, ExecutionStatus, HasIdentity, InvocationError, InvocationPlan,
-    LeanConfig, LeanDriver, LocalProcessRunner, Obligation, ObligationBundle, ObligationReport,
-    Origin, Parameter, SmtConfig, Sort, SymbolDeclaration, Term, TrustError, VerificationTier,
-    VerifierRunner, dry_run_bundle_artifacts, execute_report, hash::sha256_hex, parse_lean_output,
-    parse_smt_output, write_bundle_artifacts,
+    ArtifactKind, ArtifactLayout, CommandKind, ExecutionResult, ExecutionResultFields,
+    ExecutionStatus, InvocationError, InvocationPlan, LeanConfig, LeanDriver, Obligation,
+    ObligationBundle, ObligationReport, Origin, Parameter, SmtConfig, Sort, SymbolDeclaration,
+    Term, TrustError, VerificationTier, VerifierRunner, dry_run_bundle_artifacts, execute_report,
+    hash::sha256_hex, parse_lean_output, parse_smt_output, write_bundle_artifacts,
 };
 
 fn digest(obligation: &Obligation) -> String {
@@ -64,6 +66,7 @@ fn two_row_bundle() -> ObligationBundle {
         .with(defined_associativity("beta", origin()))
 }
 
+#[cfg(unix)]
 fn truth_bundle(name: &str, value: bool) -> ObligationBundle {
     let origin = Origin::new("karpal-verify", name);
     ObligationBundle::new(name, origin.clone()).with(Obligation::for_property::<HasIdentity>(
@@ -74,13 +77,12 @@ fn truth_bundle(name: &str, value: bool) -> ObligationBundle {
     ))
 }
 
-fn temp_root(label: &str) -> std::path::PathBuf {
-    let root = std::env::temp_dir().join(format!(
-        "karpal_verify_plan_binding_{label}_{}",
-        std::process::id()
-    ));
-    let _ = fs::remove_dir_all(&root);
-    root
+fn temp_root(label: &str) -> common::fixture::OwnedFixtureDir {
+    let pid = std::process::id();
+    common::fixture::claim_unique("plan_binding", |id| {
+        let base = format!("karpal_verify_plan_binding_{label}_{pid}");
+        std::env::temp_dir().join(common::fixture::candidate_name(&base, id))
+    })
 }
 
 #[cfg(unix)]
@@ -130,11 +132,12 @@ fn fixture_batch(
 }
 
 #[cfg(unix)]
-const SMT_OK: &str = "cat \"$1\" >/dev/null\nprintf 'unsat\\n'\nexit 0\n";
+const SMT_OK: &str = "cat \"$1\" >/dev/null || exit $?\nprintf 'unsat\\n'\nexit 0\n";
 #[cfg(unix)]
-const LEAN_OK: &str = "cat \"$1\" >/dev/null\nexit 0\n";
+const LEAN_OK: &str = "cat \"$1\" >/dev/null || exit $?\nexit 0\n";
 #[cfg(unix)]
-const KANI_OK: &str = "cat \"$3\" >/dev/null\nprintf 'VERIFICATION:- SUCCESSFUL\\n'\nexit 0\n";
+const KANI_OK: &str =
+    "cat \"$3\" >/dev/null || exit $?\nprintf 'VERIFICATION:- SUCCESSFUL\\n'\nexit 0\n";
 
 #[test]
 fn plans_carry_statement_and_artifact_digests() {
@@ -186,8 +189,6 @@ fn plans_carry_statement_and_artifact_digests() {
         "three SMT plans and three Kani plans expected"
     );
     assert_eq!(lean_plans, 1);
-
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -285,7 +286,6 @@ fn the_binding_records_the_written_bytes_and_the_position() {
                 "dry run must bind the bytes it would write"
             );
         }
-        let _ = fs::remove_dir_all(&root);
     }
 }
 
@@ -402,6 +402,8 @@ fn certificate_for_matches_the_position_not_membership() {
         .expect("Lean plan should exist")
         .clone();
     let lean_result = LocalProcessRunner::new().run(&lean_plan);
+    common::execution::assert_lean_stdout(&lean_result, "", "plan binding Lean control");
+    common::execution::assert_trusted_success(&lean_result, "plan binding Lean control");
     assert!(matches!(
         lean_result.certificate_for(1, alpha),
         Err(TrustError::Mismatch { .. })
@@ -429,6 +431,12 @@ fn certificate_for_matches_the_position_not_membership() {
         .expect("SMT plan for beta should exist")
         .clone();
     let smt_result = LocalProcessRunner::new().run(&beta_plan);
+    common::execution::assert_smt(
+        &smt_result,
+        ExecutionStatus::Unsat,
+        common::execution::SMT_UNSAT,
+        "plan binding SMT control",
+    );
     assert!(matches!(
         smt_result.certificate_for(0, beta),
         Err(TrustError::Mismatch { .. })
@@ -439,7 +447,6 @@ fn certificate_for_matches_the_position_not_membership() {
             .expect("beta at position 1 should not error")
             .is_some()
     );
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[cfg(unix)]
@@ -453,13 +460,34 @@ fn a_bound_plan_whose_kind_was_edited_is_refused() {
         .expect("SMT plan should exist")
         .clone();
     let mut result = LocalProcessRunner::new().run(&smt_plan);
+    common::execution::assert_smt(
+        &result,
+        ExecutionStatus::Unsat,
+        common::execution::SMT_UNSAT,
+        "edited kind SMT control",
+    );
+    assert_eq!(
+        result.status,
+        ExecutionStatus::Unsat,
+        "fixture SMT control must execute successfully: {}",
+        result.stderr
+    );
+    assert_eq!(result.exit_code, Some(0));
+    assert_eq!(result.stdout, "unsat\n");
+    assert!(result.is_trusted_success());
+    assert!(
+        result
+            .certificate_for(0, &bundle.obligations()[0])
+            .expect("bound statement should not error")
+            .is_some(),
+        "intended checking control must certify before the kind edit"
+    );
     result.plan.kind = CommandKind::Lean;
     assert_eq!(
         result.certificate_for(0, &bundle.obligations()[0]),
         Err(TrustError::ExecutionChanged),
         "a post-observation kind edit breaks the receipt before backend checks"
     );
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[cfg(unix)]
@@ -467,9 +495,9 @@ fn a_bound_plan_whose_kind_was_edited_is_refused() {
 fn an_extra_argument_naming_the_input_is_refused() {
     let _data = sh::acquire();
     let root = temp_root("extra_argument");
-    let marker = root.join("marker");
-    let script = format!("touch '{}'\nprintf 'unsat\\n'\nexit 0\n", marker.display());
-    let tool = sh::sh_tool(&script);
+    let script = "root=${0%/*}; if [ \"$root\" = \"$0\" ]; then root=.; fi; [ -n \"$root\" ] && [ -d \"$root\" ] || exit 43\ntouch \"$root/marker\" || exit $?\nprintf 'unsat\\n'\nexit 0\n";
+    let tool = sh::sh_tool(script);
+    let marker = tool.with_file_name("marker");
     let tool = tool.to_str().expect("fixture path is UTF-8");
     // The admitted -smt2 production puts the checked input at index 1;
     // injecting the same path there keeps the checked input last and makes
@@ -497,7 +525,6 @@ fn an_extra_argument_naming_the_input_is_refused() {
     );
     assert!(!marker.exists(), "the fixture must never have been spawned");
     sh::cleanup();
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[cfg(unix)]
@@ -505,9 +532,9 @@ fn an_extra_argument_naming_the_input_is_refused() {
 fn a_different_script_passed_as_an_extra_argument_is_refused() {
     let _data = sh::acquire();
     let root = temp_root("different_extra_argument");
-    let marker = root.join("marker");
-    let script = format!("touch '{}'\nprintf 'unsat\\n'\nexit 0\n", marker.display());
-    let tool = sh::sh_tool(&script);
+    let script = "root=${0%/*}; if [ \"$root\" = \"$0\" ]; then root=.; fi; [ -n \"$root\" ] && [ -d \"$root\" ] || exit 43\ntouch \"$root/marker\" || exit $?\nprintf 'unsat\\n'\nexit 0\n";
+    let tool = sh::sh_tool(script);
+    let marker = tool.with_file_name("marker");
     let tool = tool.to_str().expect("fixture path is UTF-8");
     let smt = SmtConfig::new(tool).with_arg("-smt2");
     let true_batch = write_bundle_artifacts(
@@ -558,7 +585,6 @@ fn a_different_script_passed_as_an_extra_argument_is_refused() {
     );
     assert!(!marker.exists(), "the fixture must never have been spawned");
     sh::cleanup();
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[cfg(unix)]
@@ -566,9 +592,9 @@ fn a_different_script_passed_as_an_extra_argument_is_refused() {
 fn a_displaced_input_is_refused() {
     let _data = sh::acquire();
     let root = temp_root("displaced_input");
-    let marker = root.join("marker");
-    let script = format!("touch '{}'\nprintf 'unsat\\n'\nexit 0\n", marker.display());
-    let tool = sh::sh_tool(&script);
+    let script = "root=${0%/*}; if [ \"$root\" = \"$0\" ]; then root=.; fi; [ -n \"$root\" ] && [ -d \"$root\" ] || exit 43\ntouch \"$root/marker\" || exit $?\nprintf 'unsat\\n'\nexit 0\n";
+    let tool = sh::sh_tool(script);
+    let marker = tool.with_file_name("marker");
     let tool = tool.to_str().expect("fixture path is UTF-8");
     let smt = SmtConfig::new(tool).with_arg("-smt2");
     let bundle = one_obligation_bundle("x");
@@ -588,7 +614,6 @@ fn a_displaced_input_is_refused() {
     assert_eq!(result.stderr, "the input is not the last argument");
     assert!(!marker.exists(), "the fixture must never have been spawned");
     sh::cleanup();
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[cfg(unix)]
@@ -596,8 +621,10 @@ fn a_displaced_input_is_refused() {
 fn project_inputs_are_hashed_against_the_binding() {
     let _data = sh::acquire();
     let root = temp_root("project_inputs");
-    let marker = root.join("marker");
-    let tool = sh::sh_tool(&format!("touch '{}'\nexit 0\n", marker.display()));
+    let tool = sh::sh_tool(
+        "root=${0%/*}; if [ \"$root\" = \"$0\" ]; then root=.; fi; [ -n \"$root\" ] && [ -d \"$root\" ] || exit 43\ncase \"$1\" in --version|-version) exit 0;; esac\ntouch \"$root/marker\" || exit $?\nexit 0\n",
+    );
+    let marker = tool.with_file_name("marker");
     let tool = tool.to_str().expect("fixture path is UTF-8");
     let bundle = one_obligation_bundle("x");
     let layout = ArtifactLayout::new(&root);
@@ -626,6 +653,7 @@ fn project_inputs_are_hashed_against_the_binding() {
     let changed = LocalProcessRunner::new().run(&plan);
     assert_eq!(changed.status, ExecutionStatus::Failure);
     assert_eq!(changed.exit_code, None);
+    assert_eq!(changed.stdout, "");
     assert_eq!(
         changed.stderr,
         format!("project input changed after export: {lakefile_path}")
@@ -637,6 +665,8 @@ fn project_inputs_are_hashed_against_the_binding() {
 
     fs::write(&lakefile_path, &original).expect("lakefile should be restored");
     let restored = LocalProcessRunner::new().run(&plan);
+    common::execution::assert_lean_stdout(&restored, "", "restored project input control");
+    common::execution::assert_trusted_success(&restored, "restored project input control");
     assert_eq!(restored.status, ExecutionStatus::Success);
     assert_eq!(restored.exit_code, Some(0));
     assert!(
@@ -664,13 +694,12 @@ fn project_inputs_are_hashed_against_the_binding() {
         other => panic!("expected ArtifactError::Io, got {other:?}"),
     }
     sh::cleanup();
-    let _ = fs::remove_dir_all(&root);
-    let _ = fs::remove_dir_all(&unreadable_root);
 }
 
 #[test]
 fn lake_build_is_refused_at_construction() {
-    let root = temp_root("lake_build");
+    let claimed = temp_root("lake_build");
+    let root = claimed.join("uncreated");
     let module = root.join("lean").join("KarpalVerify.lean");
     let error = InvocationPlan::lean(
         &LeanConfig::default().with_driver(LeanDriver::LakeBuild),
@@ -700,9 +729,9 @@ fn a_rewritten_artifact_is_not_executed() {
     let bundle = one_obligation_bundle("x");
     let root = temp_root("rewritten");
     fs::create_dir_all(&root).expect("root should be created");
-    let marker = root.join("marker");
-    let script = format!("touch '{}'\nprintf 'unsat\\n'\nexit 0\n", marker.display());
-    let tool = sh::sh_tool(&script);
+    let script = "root=${0%/*}; if [ \"$root\" = \"$0\" ]; then root=.; fi; [ -n \"$root\" ] && [ -d \"$root\" ] || exit 43\ntouch \"$root/marker\" || exit $?\nprintf 'unsat\\n'\nexit 0\n";
+    let tool = sh::sh_tool(script);
+    let marker = tool.with_file_name("marker");
     let smt = SmtConfig::new(tool.to_str().expect("fixture path is UTF-8"));
     let layout = ArtifactLayout::new(&root);
     let batch = write_bundle_artifacts(
@@ -727,6 +756,8 @@ fn a_rewritten_artifact_is_not_executed() {
 
     let result = LocalProcessRunner::new().run(&plan);
     assert_eq!(result.status, ExecutionStatus::Failure);
+    assert_eq!(result.exit_code, None);
+    assert_eq!(result.stdout, "");
     assert!(
         result.stderr.contains("artifact changed after export"),
         "unexpected stderr: {}",
@@ -743,8 +774,6 @@ fn a_rewritten_artifact_is_not_executed() {
         Err(TrustError::NotChecking),
         "a pre-spawn artifact refusal is not a checking invocation"
     );
-
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[cfg(unix)]
@@ -777,6 +806,12 @@ fn a_certificate_is_served_only_for_the_bound_statement() {
         .clone();
 
     let result = LocalProcessRunner::new().run(&plan);
+    common::execution::assert_smt(
+        &result,
+        ExecutionStatus::Unsat,
+        common::execution::SMT_UNSAT,
+        "certificate bound SMT control",
+    );
     assert!(result.is_trusted_success());
 
     let cert = result
@@ -810,10 +845,16 @@ fn a_certificate_is_served_only_for_the_bound_statement() {
     let kani_tool = write_tool(
         &root,
         "kani-tool.sh",
-        "cat \"$3\" >/dev/null\nprintf 'VERIFICATION:- SUCCESSFUL\\n'\nexit 0\n",
+        "cat \"$3\" >/dev/null || exit $?\nprintf 'VERIFICATION:- SUCCESSFUL\\n'\nexit 0\n",
     );
     kani_plan.executable = kani_tool.to_str().expect("utf8").into();
     let kani_result = LocalProcessRunner::new().run(&kani_plan);
+    common::execution::assert_kani(
+        &kani_result,
+        ExecutionStatus::Success,
+        common::execution::KANI_SUCCESS,
+        "certificate bound Kani control",
+    );
     assert!(kani_result.is_trusted_success());
     assert!(
         kani_result
@@ -833,7 +874,6 @@ fn a_certificate_is_served_only_for_the_bound_statement() {
     );
 
     sh::cleanup();
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -992,5 +1032,4 @@ fn opaque_rows_keep_statement_bindings_without_kani() {
     )
     .expect("opaque dry-run plans remain aligned");
     assert_eq!(dry.plans, written.plans);
-    let _ = fs::remove_dir_all(&root);
 }

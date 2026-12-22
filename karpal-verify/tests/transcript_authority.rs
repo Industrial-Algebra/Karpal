@@ -3,18 +3,19 @@
 
 #![cfg(feature = "std")]
 
+mod common;
 #[path = "common/sh.rs"]
 mod sh;
 
 #[cfg(unix)]
 use karpal_verify::LocalProcessRunner;
+#[cfg(unix)]
+use karpal_verify::{ArtifactKind, OUTPUT_CAP, TrustError, write_bundle_artifacts};
 use karpal_verify::{
-    ArtifactKind, ArtifactLayout, CommandKind, ExecutionResult, ExecutionResultFields,
-    ExecutionStatus, InvocationPlan, LeanConfig, LeanDiagnostic, LeanOutput, OUTPUT_CAP,
-    Obligation, ObligationBundle, Origin, SmtConfig, SmtOutput, SmtVerdict, Sort,
-    SymbolDeclaration, Term, TrustError, VerificationTier, VerifierRunner,
-    dry_run_bundle_artifacts, execute_report, parse_lean_output, parse_smt_output,
-    write_bundle_artifacts,
+    ArtifactLayout, CommandKind, ExecutionResult, ExecutionResultFields, ExecutionStatus,
+    InvocationPlan, LeanConfig, LeanDiagnostic, LeanOutput, Obligation, ObligationBundle, Origin,
+    SmtConfig, SmtOutput, SmtVerdict, Sort, SymbolDeclaration, Term, VerificationTier,
+    VerifierRunner, dry_run_bundle_artifacts, execute_report, parse_lean_output, parse_smt_output,
 };
 
 #[cfg(unix)]
@@ -24,6 +25,13 @@ fn stderr_output_makes_an_smt_run_untrusted() {
         CommandKind::Smt,
         "printf 'unsat\\n'\nprintf 'warning: noisy\\n' >&2\nexit 0\n",
     );
+    common::execution::assert_execution_with_stderr(
+        &result,
+        ExecutionStatus::Failure,
+        "unsat\n",
+        "warning: noisy\n",
+        "stderr output fixture",
+    );
     assert_eq!(result.status, ExecutionStatus::Failure);
     assert!(!result.is_trusted_success());
 }
@@ -32,6 +40,12 @@ fn stderr_output_makes_an_smt_run_untrusted() {
 #[test]
 fn two_statuses_on_one_line_are_untrusted() {
     let result = run_script(CommandKind::Smt, "printf 'sat unsat\\n'\nexit 0\n");
+    common::execution::assert_execution(
+        &result,
+        ExecutionStatus::Failure,
+        "sat unsat\n",
+        "two statuses fixture",
+    );
     assert_eq!(result.status, ExecutionStatus::Failure);
     let verdict = result
         .smt_output
@@ -54,6 +68,12 @@ fn spaced_error_paren_is_an_error() {
         CommandKind::Smt,
         "printf '( error \"bad\")\\nunsat\\n'\nexit 0\n",
     );
+    common::execution::assert_execution(
+        &result,
+        ExecutionStatus::Failure,
+        "( error \"bad\")\nunsat\n",
+        "spaced error fixture",
+    );
     assert_eq!(result.status, ExecutionStatus::Failure);
     assert!(!result.is_trusted_success());
 }
@@ -62,6 +82,12 @@ fn spaced_error_paren_is_an_error() {
 #[test]
 fn unsupported_is_unknown_and_untrusted() {
     let result = run_script(CommandKind::Smt, "printf 'unsupported\\n'\nexit 0\n");
+    common::execution::assert_execution(
+        &result,
+        ExecutionStatus::Failure,
+        "unsupported\n",
+        "unsupported fixture",
+    );
     assert_eq!(result.status, ExecutionStatus::Failure);
     assert!(!result.is_trusted_success());
     let mentioned = result.smt_output.as_ref().is_some_and(|output| {
@@ -106,6 +132,12 @@ fn locationless_sorry_warning_is_an_admission() {
         CommandKind::Lean,
         "printf \"warning: declaration uses 'sorry'\\n\"\nexit 0\n",
     );
+    common::execution::assert_execution(
+        &result,
+        ExecutionStatus::Failure,
+        "warning: declaration uses 'sorry'\n",
+        "locationless sorry fixture",
+    );
     assert_eq!(result.status, ExecutionStatus::Failure);
     assert_eq!(
         result
@@ -124,6 +156,12 @@ fn sorry_inside_json_output_is_an_admission() {
         CommandKind::Lean,
         "printf '%s\\n' '{\"severity\":\"warning\",\"message\":\"declaration uses sorry\"}'\nexit 0\n",
     );
+    common::execution::assert_execution(
+        &result,
+        ExecutionStatus::Failure,
+        "{\"severity\":\"warning\",\"message\":\"declaration uses sorry\"}\n",
+        "sorry json fixture",
+    );
     assert_eq!(result.status, ExecutionStatus::Failure);
     assert!(!result.is_trusted_success());
 }
@@ -134,6 +172,12 @@ fn error_inside_json_output_is_an_error() {
     let result = run_script(
         CommandKind::Lean,
         "printf '%s\\n' '{\"severity\":\"error\",\"message\":\"bad\"}'\nexit 0\n",
+    );
+    common::execution::assert_execution(
+        &result,
+        ExecutionStatus::Failure,
+        "{\"severity\":\"error\",\"message\":\"bad\"}\n",
+        "error json fixture",
     );
     assert_eq!(result.status, ExecutionStatus::Failure);
     assert_eq!(
@@ -150,13 +194,24 @@ fn error_inside_json_output_is_an_error() {
 #[test]
 fn kani_needs_a_positive_completion_record() {
     let empty = run_script(CommandKind::Kani, "exit 0\n");
-    assert_eq!(empty.status, ExecutionStatus::Failure);
+    common::execution::assert_kani_with_stderr(
+        &empty,
+        ExecutionStatus::Failure,
+        "",
+        "kani: no completion record",
+        "kani empty fixture",
+    );
     assert!(!empty.is_trusted_success());
-    assert!(empty.stderr.contains("kani: no completion record"));
 
     let failed = run_script(
         CommandKind::Kani,
         "printf '%s\\n' 'VERIFICATION:- FAILED'\nexit 0\n",
+    );
+    common::execution::assert_kani(
+        &failed,
+        ExecutionStatus::Failure,
+        common::execution::KANI_FAILED,
+        "kani failed fixture",
     );
     assert_eq!(failed.status, ExecutionStatus::Failure);
     assert!(!failed.is_trusted_success());
@@ -165,12 +220,25 @@ fn kani_needs_a_positive_completion_record() {
         CommandKind::Kani,
         "printf '%s\\n' 'VERIFICATION:- SUCCESSFUL'\nexit 0\n",
     );
+    common::execution::assert_kani(
+        &successful,
+        ExecutionStatus::Success,
+        common::execution::KANI_SUCCESS,
+        "kani successful fixture",
+    );
     assert_eq!(successful.status, ExecutionStatus::Success);
     assert!(successful.is_trusted_success());
 
     let nonzero = run_script(
         CommandKind::Kani,
-        "printf '%s\\n' 'VERIFICATION:- SUCCESSFUL'\nexit 1\n",
+        "fx() { echo \"fixture-failure: $1\" >&2; exit 97; }\nprintf '%s\\n' 'VERIFICATION:- SUCCESSFUL' || fx printf\nexit 1\n",
+    );
+    common::execution::assert_process_failure(
+        &nonzero,
+        1,
+        common::execution::KANI_SUCCESS,
+        ExecutionStatus::Failure,
+        "kani nonzero fixture",
     );
     assert_eq!(nonzero.status, ExecutionStatus::Failure);
     assert!(!nonzero.is_trusted_success());
@@ -319,6 +387,12 @@ fn fixtures_are_written_once_and_spawn_through_a_stable_interpreter() {
             tool.display()
         );
         let result = LocalProcessRunner::new().run(&plan);
+        common::execution::assert_smt(
+            &result,
+            ExecutionStatus::Unsat,
+            common::execution::SMT_UNSAT,
+            "fixture written once control",
+        );
         assert!(
             result.exit_code.is_some(),
             "fixture {} failed to spawn: stderr={}",
@@ -385,6 +459,12 @@ fn a_status_keyword_with_trailing_text_is_not_a_response() {
         CommandKind::Smt,
         "printf 'sat ; prior result\\nunsat\\n'\nexit 0\n",
     );
+    common::execution::assert_execution(
+        &result,
+        ExecutionStatus::Failure,
+        "sat ; prior result\nunsat\n",
+        "status trailing text fixture",
+    );
     assert_eq!(result.status, ExecutionStatus::Failure);
     let output = result
         .smt_output
@@ -402,6 +482,12 @@ fn an_error_on_a_status_line_is_not_a_response() {
         CommandKind::Smt,
         "printf 'sat (error \"oops\")\\nunsat\\n'\nexit 0\n",
     );
+    common::execution::assert_execution(
+        &result,
+        ExecutionStatus::Failure,
+        "sat (error \"oops\")\nunsat\n",
+        "error on status line fixture",
+    );
     assert_eq!(result.status, ExecutionStatus::Failure);
     let output = result
         .smt_output
@@ -414,11 +500,23 @@ fn an_error_on_a_status_line_is_not_a_response() {
 #[cfg(unix)]
 #[test]
 fn a_keyword_inside_a_model_block_is_not_a_status() {
-    for script in [
-        "printf 'sat\\n(model\\nunsat\\n)\\n'\nexit 0\n",
-        "printf 'sat\\n(model\\n(unsat))\\n'\nexit 0\n",
+    for (script, expected_stdout) in [
+        (
+            "printf 'sat\\n(model\\nunsat\\n)\\n'\nexit 0\n",
+            "sat\n(model\nunsat\n)\n",
+        ),
+        (
+            "printf 'sat\\n(model\\n(unsat))\\n'\nexit 0\n",
+            "sat\n(model\n(unsat))\n",
+        ),
     ] {
         let result = run_script(CommandKind::Smt, script);
+        common::execution::assert_execution(
+            &result,
+            ExecutionStatus::Sat,
+            expected_stdout,
+            "keyword in model block fixture",
+        );
         assert_eq!(result.status, ExecutionStatus::Sat);
         let output = result
             .smt_output
@@ -450,6 +548,12 @@ fn text_that_is_not_a_response_is_untrusted() {
     let result = run_script(
         CommandKind::Smt,
         "printf 'unsupported ; diagnostic\\nunsat\\n'\nexit 0\n",
+    );
+    common::execution::assert_execution(
+        &result,
+        ExecutionStatus::Failure,
+        "unsupported ; diagnostic\nunsat\n",
+        "unsupported diagnostic fixture",
     );
     assert_eq!(result.status, ExecutionStatus::Failure);
     let output = result
@@ -524,6 +628,12 @@ fn a_reason_block_is_the_only_other_allowed_text() {
         CommandKind::Smt,
         "printf 'unsat\\n(:reason-unknown \"incomplete\")\\n'\nexit 0\n",
     );
+    common::execution::assert_execution(
+        &result,
+        ExecutionStatus::Unsat,
+        "unsat\n(:reason-unknown \"incomplete\")\n",
+        "reason block fixture",
+    );
     assert_eq!(result.status, ExecutionStatus::Unsat);
     assert!(result.is_trusted_success());
     let output = result
@@ -536,6 +646,12 @@ fn a_reason_block_is_the_only_other_allowed_text() {
     let trailing = run_script(
         CommandKind::Smt,
         "printf 'unsat\\n(:reason-unknown \"x\") extra\\n'\nexit 0\n",
+    );
+    common::execution::assert_execution(
+        &trailing,
+        ExecutionStatus::Failure,
+        "unsat\n(:reason-unknown \"x\") extra\n",
+        "reason block trailing fixture",
     );
     assert!(!trailing.is_trusted_success());
     assert!(
@@ -556,6 +672,12 @@ fn a_json_error_diagnostic_with_spaces_is_an_error() {
         CommandKind::Lean,
         "printf '%s\\n' '{\"severity\": \"error\", \"message\":\"failed\"}'\nexit 0\n",
         &obligation,
+    );
+    common::execution::assert_lean(
+        &result,
+        "{\"severity\": \"error\", \"message\":\"failed\"}\n",
+        "",
+        "json error spaces fixture",
     );
     assert_eq!(result.status, ExecutionStatus::Failure);
     assert_eq!(
@@ -601,6 +723,12 @@ fn an_escaped_sorry_inside_json_is_an_admission() {
         CommandKind::Lean,
         "printf '%s\\n' '{\"severity\":\"warning\",\"message\":\"uses \\u0073orry\"}' >&2\nexit 0\n",
     );
+    common::execution::assert_lean(
+        &result,
+        "",
+        "{\"severity\":\"warning\",\"message\":\"uses \\u0073orry\"}\n",
+        "escaped sorry stderr fixture",
+    );
     assert_eq!(result.status, ExecutionStatus::Failure);
     assert_eq!(
         result
@@ -619,6 +747,12 @@ fn an_undecodable_json_line_is_untrusted() {
     let result = run_script(
         CommandKind::Lean,
         "printf '%s\\n' '{\"severity\": \"error\", \"message\": \"\\uZZZZ\"}'\nexit 0\n",
+    );
+    common::execution::assert_lean(
+        &result,
+        "{\"severity\": \"error\", \"message\": \"\\uZZZZ\"}\n",
+        "",
+        "undecodable json fixture",
     );
     assert_eq!(result.status, ExecutionStatus::Failure);
     let output = result
@@ -992,10 +1126,13 @@ fn diagnostics_are_regenerated_from_the_transcript() {
 
     let obligation = test_obligation();
     let bundle = ObligationBundle::new("report", Origin::new("crate", "item")).with(obligation);
-    let layout = ArtifactLayout::new(std::env::temp_dir().join(format!(
-        "karpal-verify-u17-diagnostics-{}",
-        std::process::id()
-    )));
+    let diagnostics_root = common::fixture::claim_unique("transcript-diagnostics", |id| {
+        std::env::temp_dir().join(format!(
+            "karpal-verify-u17-diagnostics-{}-{id}",
+            std::process::id()
+        ))
+    });
+    let layout = ArtifactLayout::new(diagnostics_root.path());
     let artifacts = dry_run_bundle_artifacts(
         &bundle,
         &layout,
@@ -1214,11 +1351,11 @@ fn opaque_rows_keep_smt_and_lean_bindings_and_truncation_stays_untrusted() {
         Obligation::associativity("opaque_law", Origin::new("crate", "item"), Sort::Int, "op");
     let bundle =
         ObligationBundle::new("opaque_bound", Origin::new("crate", "item")).with(opaque.clone());
-    let root = std::env::temp_dir().join(format!(
-        "karpal-verify-transcript-opaque-{}",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&root);
+    let pid = std::process::id();
+    let root = common::fixture::claim_unique("transcript-opaque", |id| {
+        let base = format!("karpal-verify-transcript-opaque-{pid}");
+        std::env::temp_dir().join(common::fixture::candidate_name(&base, id))
+    });
     let tool = sh::sh_tool("printf 'unsat\n'\nexit 0\n");
     let batch = write_bundle_artifacts(
         &bundle,
@@ -1266,7 +1403,6 @@ fn opaque_rows_keep_smt_and_lean_bindings_and_truncation_stays_untrusted() {
         "synthetic truncation is unobserved"
     );
     sh::cleanup();
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]

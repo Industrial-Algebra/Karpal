@@ -3,9 +3,10 @@
 
 #![cfg(feature = "std")]
 
+mod common;
+
 use std::{
     collections::hash_map::DefaultHasher,
-    fs,
     hash::{Hash, Hasher},
 };
 
@@ -86,10 +87,11 @@ fn a_deep_obligation_reaches_a_dry_run_report() {
     small_stack(|| {
         let obligation = deep_obligation();
         let bundle = ObligationBundle::new("deep", origin()).with(obligation);
-        let dir = std::env::temp_dir().join(format!(
-            "karpal-verify-term-depth-report-{}",
-            std::process::id()
-        ));
+        let pid = std::process::id();
+        let dir = common::fixture::claim_unique("term-depth", |id| {
+            let base = format!("karpal-verify-term-depth-report-{pid}");
+            std::env::temp_dir().join(common::fixture::candidate_name(&base, id))
+        });
         let layout = ArtifactLayout::new(&dir);
         let artifacts = dry_run_bundle_artifacts(
             &bundle,
@@ -104,7 +106,6 @@ fn a_deep_obligation_reaches_a_dry_run_report() {
         drop(report);
         drop(artifacts);
         drop(bundle);
-        let _ = fs::remove_dir_all(&dir);
     });
 }
 

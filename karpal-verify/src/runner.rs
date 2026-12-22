@@ -4308,12 +4308,10 @@ mod tests {
     #[test]
     fn snapshot_file_never_reuses_an_existing_file() {
         let digest = "0123456789abcdef";
-        let directory = std::env::temp_dir().join(format!(
-            "karpal-verify-snapshot-unit-{}",
-            std::process::id()
-        ));
-        let _ = fs::remove_dir_all(&directory);
-        fs::create_dir_all(&directory).expect("unit temp dir should be created");
+        let directory = crate::fixture::claim_unique("runner-unit-snapshot", |id| {
+            let base = format!("karpal-verify-snapshot-unit-{}", std::process::id());
+            std::env::temp_dir().join(crate::fixture::candidate_name(&base, id))
+        });
         let mut hooks = RunHooks::default();
         let (first, first_guard) =
             create_snapshot_file_in(&directory, b"bytes", digest, "input.smt2", &mut hooks)
@@ -4334,7 +4332,114 @@ mod tests {
         drop(second_guard);
         assert!(!first.exists());
         assert!(!second.exists());
-        let _ = fs::remove_dir_all(&directory);
+    }
+
+    fn fixture_guard(label: &str) -> crate::fixture::OwnedFixtureDir {
+        let pid = std::process::id();
+        crate::fixture::claim_unique("runner-guard", |id| {
+            std::env::temp_dir().join(format!("karpal-verify-runner-guard-{label}-{pid}-{id}"))
+        })
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn fixture_guard_rejects_replacement_identity() {
+        let parent = fixture_guard("replacement-parent");
+        let root = crate::fixture::claim_unique("runner-guard", |id| {
+            parent.path().join(format!("root-{id}"))
+        });
+        let path = root.path().to_path_buf();
+        let moved = parent.path().join("moved-original");
+        assert!(!moved.exists());
+        fs::rename(&path, &moved).expect("claimed root should move");
+        fs::create_dir(&path).expect("replacement directory should be created");
+        fs::write(path.join("not-owned"), b"keep").expect("replacement sentinel should write");
+        drop(root);
+        assert_eq!(
+            fs::read(path.join("not-owned")).expect("replacement sentinel must survive"),
+            b"keep"
+        );
+        assert!(moved.is_dir(), "renamed original root must survive");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn fixture_guard_rejects_symlink_identity() {
+        use std::os::unix::fs::symlink;
+        let parent = fixture_guard("symlink-parent");
+        let root = crate::fixture::claim_unique("runner-guard", |id| {
+            parent.path().join(format!("root-{id}"))
+        });
+        let path = root.path().to_path_buf();
+        let moved = parent.path().join("moved-original");
+        let target = parent.path().join("target");
+        assert!(!moved.exists());
+        assert!(!target.exists());
+        fs::rename(&path, &moved).expect("claimed root should move");
+        fs::create_dir(&target).expect("symlink target should be created");
+        fs::write(target.join("not-owned"), b"keep").expect("target sentinel should write");
+        symlink(&target, &path).expect("replacement symlink should be created");
+        drop(root);
+        assert_eq!(
+            fs::read(target.join("not-owned")).expect("target sentinel must survive"),
+            b"keep"
+        );
+        assert!(
+            fs::symlink_metadata(&path)
+                .expect("planted symlink should remain")
+                .file_type()
+                .is_symlink()
+        );
+        assert!(moved.is_dir(), "renamed original root must survive");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn fixture_guard_rejects_reused_inode_replacement() {
+        let parent = fixture_guard("inode-parent");
+        let root = crate::fixture::claim_unique("runner-guard", |id| {
+            parent.path().join(format!("root-{id}"))
+        });
+        let path = root.path().to_path_buf();
+        fs::remove_dir(&path).expect("claimed empty root should be removed");
+        fs::create_dir(&path).expect("replacement at same path should be created");
+        fs::write(path.join("not-owned"), b"keep").expect("replacement sentinel should write");
+        drop(root);
+        assert_eq!(
+            fs::read(path.join("not-owned")).expect("replacement sentinel must survive"),
+            b"keep"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn fixture_guard_fails_closed_without_handle_identity() {
+        let parent = fixture_guard("fail-closed-parent");
+        let root = crate::fixture::claim_unique_without_handle_identity("runner-guard", |id| {
+            parent.path().join(format!("root-{id}"))
+        });
+        let path = root.path().to_path_buf();
+        let marker = root.marker_path().to_path_buf();
+        fs::write(root.join("owned-file"), b"owned").expect("owned file should write");
+        drop(root);
+        assert!(path.is_dir(), "cleanup must fail closed");
+        assert_eq!(
+            fs::read(path.join("owned-file")).expect("owned data must survive"),
+            b"owned"
+        );
+        assert!(marker.is_file(), "ownership marker must survive");
+    }
+
+    #[cfg(not(unix))]
+    #[test]
+    fn fixture_guard_fails_closed_on_non_unix() {
+        let root = fixture_guard("non-unix");
+        let path = root.path().to_path_buf();
+        let marker = root.marker_path().to_path_buf();
+        fs::write(root.join("owned-file"), b"owned").expect("owned file should write");
+        drop(root);
+        assert!(path.is_dir(), "non-Unix must not recursively clean up");
+        assert!(marker.is_file(), "ownership marker must survive");
     }
 
     fn sample_plan(kind: CommandKind) -> InvocationPlan {
@@ -4384,50 +4489,107 @@ mod tests {
             crate::Sort::Int,
             "combine",
         );
-        let root = std::env::temp_dir().join(format!(
-            "karpal-verify-runner-unit-cert-{}",
-            std::process::id()
-        ));
-        let _ = fs::remove_dir_all(&root);
-        fs::create_dir_all(&root).expect("root");
-        let input = root.join("input.smt2");
-        fs::write(&input, b"(assert false)\n").expect("input");
-        let script = root.join("solver.sh");
+        let expected_script = concat!(
+            "; obligation: sum_assoc\n",
+            "; property: associativity\n",
+            "; origin: karpal-core::Semigroup for i32 [associativity]\n",
+            "(set-logic ALL)\n",
+            "(declare-fun combine (Int Int) Int)\n",
+            "(declare-const x0 Int)\n",
+            "(declare-const x1 Int)\n",
+            "(declare-const x2 Int)\n",
+            "; ask the solver for a counterexample to the law\n",
+            "(assert (not (= (combine (combine x0 x1) x2) (combine x0 (combine x1 x2)))))\n",
+            "(check-sat)\n",
+            "(get-model)",
+        );
+        assert_eq!(
+            expected_script.len(),
+            377,
+            "the genuine associativity SMT script must be exactly 377 bytes"
+        );
+        assert_eq!(
+            crate::export_smt_obligation(&obligation).expect("valid associativity export"),
+            expected_script,
+            "exporter must emit the exact genuine associativity script"
+        );
+
+        let pid = std::process::id();
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("system clock should be after the epoch")
+            .as_nanos();
+        let root = crate::fixture::claim_unique("runner-cert", |attempt| {
+            std::env::temp_dir().join(format!(
+                "karpal-verify-runner-unit-cert-{pid}-{attempt}-{nanos}"
+            ))
+        });
+        let bundle = crate::ObligationBundle::new(
+            "runner_certificate",
+            crate::Origin::new("karpal-core", "Semigroup for i32"),
+        )
+        .with(obligation.clone());
+        let script = root.path().join("solver.sh");
         fs::write(
             &script,
-            b"#!/bin/sh\ncase \"$1\" in --version|-version) echo 'Z3 4.13.0'; exit 0;; esac\ncat \"$1\" >/dev/null\nprintf 'unsat\\n'\nexit 0\n",
+            b"#!/bin/sh\ncase \"$1\" in --version|-version) echo 'Z3 4.13.0'; exit 0;; esac\ncat \"$1\" >/dev/null || exit $?\nprintf 'unsat\\n'\nexit 0\n",
         )
         .expect("script");
         let mut permissions = fs::metadata(&script).expect("meta").permissions();
         permissions.set_mode(0o755);
         fs::set_permissions(&script, permissions).expect("chmod");
-        let bytes = fs::read(&input).expect("read input");
-        let digest = sha256_hex(&bytes);
-        let plan = InvocationPlan::smt(
+        let batch = crate::write_bundle_artifacts(
+            &bundle,
+            &crate::ArtifactLayout::new(root.path()),
+            "KarpalVerify",
             &crate::SmtConfig::new(script.to_str().expect("utf8")),
-            &input,
+            &crate::LeanConfig::default(),
         )
-        .expect("plan")
-        .with_obligation_id(0)
-        .bound(crate::command::PlanBinding::for_statement(
-            CommandKind::Smt,
-            0,
-            obligation_digest(&obligation),
-            vec![digest],
-        ));
+        .expect("writer-issued artifacts");
+        let plan = batch
+            .plan(CommandKind::Smt, 0)
+            .expect("writer-issued SMT plan")
+            .clone();
+        let record = batch
+            .record(crate::ArtifactKind::Smt, 0)
+            .expect("writer-issued SMT record");
+        assert!(
+            record.path.ends_with("0000-sum_assoc.smt2"),
+            "unexpected writer artifact path: {}",
+            record.path
+        );
+        let input = PathBuf::from(&record.path);
+        assert_eq!(plan.input_files, vec![record.path.clone()]);
+        let bytes = fs::read(&input).expect("writer-issued script readable");
+        assert_eq!(
+            bytes,
+            expected_script.as_bytes(),
+            "writer must emit the exact genuine associativity script"
+        );
+        assert_eq!(bytes.len(), 377);
+        let digest = sha256_hex(&bytes);
+        let binding = plan.binding.as_ref().expect("writer plan is bound");
+        assert_eq!(
+            binding.statement_digests(),
+            [obligation_digest(&obligation)].as_slice()
+        );
+        assert_eq!(binding.input_digests(), [digest].as_slice());
+
         let result = LocalProcessRunner::new().run(&plan);
+        crate::execution::assert_smt(
+            &result,
+            ExecutionStatus::Unsat,
+            crate::execution::SMT_UNSAT,
+            "runner certificate control",
+        );
+        crate::execution::assert_trusted_success(&result, "runner certificate control");
         let cert = result
             .certificate_for(0, &obligation)
             .expect("bound statement should not error")
             .expect("successful result should yield certificate");
         assert_eq!(cert.backend, "smtlib2");
-        assert!(
-            cert.artifact_path
-                .as_deref()
-                .is_some_and(|path| path.ends_with("input.smt2"))
-        );
+        assert_eq!(cert.artifact_path.as_deref(), Some(record.path.as_str()));
         assert_eq!(cert.backend_version.as_deref(), Some("Z3 4.13.0"));
-        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -4776,16 +4938,14 @@ mod tests {
         assert!(!parsed.has_theorem_failure(&other));
     }
     #[cfg(all(feature = "std", unix))]
-    fn runner_fixture_root(name: &str) -> PathBuf {
+    fn runner_fixture_root(name: &str) -> crate::fixture::OwnedFixtureDir {
         let base = std::env::temp_dir();
         let base = fs::canonicalize(&base).unwrap_or(base);
-        let root = base.join(format!(
-            "karpal-verify-runner-{name}-{}",
-            std::process::id()
-        ));
-        let _ = fs::remove_dir_all(&root);
-        fs::create_dir_all(&root).expect("runner fixture root should be created");
-        root
+        let pid = std::process::id();
+        crate::fixture::claim_unique("runner", |id| {
+            let stem = format!("karpal-verify-runner-{name}-{pid}");
+            base.join(crate::fixture::candidate_name(&stem, id))
+        })
     }
 
     #[cfg(all(feature = "std", unix))]
@@ -4897,21 +5057,18 @@ mod tests {
         };
         let result = LocalProcessRunner::new().run_with_hooks(&plan, &mut hooks);
         assert_eq!(result.status, ExecutionStatus::Failure);
-        assert_eq!(result.authority(), ExecutionAuthority::ObservedOnly);
-        assert!(result.stdout.contains("unsat"));
-        assert!(
-            result
-                .stderr
-                .contains("stdout read error: stdout fixture read failure"),
-            "unexpected stderr: {}",
-            result.stderr
+        assert_eq!(result.exit_code, Some(0));
+        assert_eq!(result.stdout, "unsat\n");
+        assert_eq!(
+            result.stderr, "stdout read error: stdout fixture read failure\n",
+            "unexpected stderr"
         );
+        assert_eq!(result.authority(), ExecutionAuthority::ObservedOnly);
         assert!(!result.is_trusted_success());
         assert_eq!(
             result.certificate_for(0, &obligation),
             Err(crate::TrustError::NotChecking)
         );
-        let _ = fs::remove_dir_all(&root);
 
         let stderr_root = runner_fixture_root("stderr-read-fault");
         let (stderr_plan, _digest, _tool) =
@@ -4926,20 +5083,17 @@ mod tests {
         let stderr_result =
             LocalProcessRunner::new().run_with_hooks(&stderr_plan, &mut stderr_hooks);
         assert_eq!(stderr_result.status, ExecutionStatus::Failure);
-        assert_eq!(stderr_result.authority(), ExecutionAuthority::ObservedOnly);
-        assert!(
-            stderr_result
-                .stderr
-                .contains("stderr read error: stderr fixture read failure"),
-            "unexpected stderr: {}",
-            stderr_result.stderr
+        assert_eq!(stderr_result.exit_code, Some(0));
+        assert_eq!(stderr_result.stdout, "unsat\n");
+        assert_eq!(
+            stderr_result.stderr, "oops!!\nstderr read error: stderr fixture read failure\n",
+            "unexpected stderr"
         );
-        assert!(!stderr_result.stderr.contains("stdout read error"));
+        assert_eq!(stderr_result.authority(), ExecutionAuthority::ObservedOnly);
         assert_eq!(
             stderr_result.certificate_for(0, &obligation),
             Err(crate::TrustError::NotChecking)
         );
-        let _ = fs::remove_dir_all(&stderr_root);
     }
 
     #[cfg(unix)]
@@ -4960,8 +5114,15 @@ mod tests {
             ..RunHooks::default()
         };
         let before = runner.run_with_hooks(&plan, &mut before_hooks);
+        crate::execution::assert_smt(
+            &before,
+            ExecutionStatus::Unsat,
+            crate::execution::SMT_UNSAT,
+            "final deadline before control",
+        );
         assert_eq!(before.status, ExecutionStatus::Unsat);
         assert_eq!(before.stdout, "unsat\n");
+        assert_eq!(before.stderr, "");
         assert_eq!(before.exit_code, Some(0));
         assert_eq!(
             before.artifact_digest_at_execution.as_deref(),
@@ -5025,6 +5186,9 @@ mod tests {
         };
         let gap_result = runner.run_with_hooks(&plan, &mut gap_hooks);
         assert_eq!(gap_result.status, ExecutionStatus::Unsat);
+        assert_eq!(gap_result.stdout, "unsat\n");
+        assert_eq!(gap_result.stderr, "");
+        assert_eq!(gap_result.exit_code, Some(0));
         let original = originals.borrow().expect("original deadline recorded");
         let probe = probes.borrow().expect("probe deadline recorded");
         assert_eq!(
@@ -5036,12 +5200,8 @@ mod tests {
         // still runs, but the execution validator refuses the checking spawn.
         let probe_marker = root.join("probe-marker");
         let check_marker = root.join("check-marker");
-        let script = format!(
-            "case \"$1\" in --version|-version) touch '{}'; printf 'fixture 1\\n'; exit 0;; esac\ntouch '{}'\nprintf 'unsat\\n'\nexit 0",
-            probe_marker.display(),
-            check_marker.display()
-        );
-        let (plan, _digest, _) = bound_smt_fixture(&root, &script);
+        let script = "root=${0%/*}; if [ \"$root\" = \"$0\" ]; then root=.; fi; [ -n \"$root\" ] && [ -d \"$root\" ] || exit 43\ncase \"$1\" in --version|-version) touch \"$root/probe-marker\" || exit $?; printf 'fixture 1\\n'; exit 0;; esac\ntouch \"$root/check-marker\" || exit $?\nprintf 'unsat\\n'\nexit 0";
+        let (plan, _digest, _) = bound_smt_fixture(&root, script);
         let mut seam_hooks = RunHooks {
             after_substitution: Some(Box::new(|arguments| {
                 let replacement = arguments[0].clone();
@@ -5093,7 +5253,6 @@ mod tests {
         assert!(!real.is_trusted_success());
         assert!(real.smt_output.is_none());
         assert!(real.lean_output.is_none());
-        let _ = fs::remove_dir_all(&root);
     }
 
     #[cfg(all(feature = "std", unix))]
@@ -5114,6 +5273,12 @@ mod tests {
             ..RunHooks::default()
         };
         let before = runner.run_with_hooks(&plan, &mut before_hooks);
+        crate::execution::assert_lean(
+            &before,
+            "{\"severity\":\"info\",\"message\":\"ok\"}\n",
+            "",
+            "lean final deadline before control",
+        );
         assert_eq!(before.status, ExecutionStatus::Success);
         assert_eq!(
             before.stdout,
@@ -5152,7 +5317,6 @@ mod tests {
             assert!(result.lean_output.is_none(), "offset {offset}");
             assert!(result.smt_output.is_none(), "offset {offset}");
         }
-        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -5236,6 +5400,8 @@ mod tests {
         };
         let result = runner.run_with_hooks(&lake_plan, &mut stage_write_hooks);
         assert_eq!(result.status, ExecutionStatus::Failure);
+        assert_eq!(result.exit_code, None);
+        assert_eq!(result.stdout, "");
         assert_eq!(result.stderr, "controlled staging write failure");
         assert_only_non_owned("stage write failure");
         for (path, original) in lake_plan.input_files.iter().zip(&lake_sources) {
@@ -5249,6 +5415,8 @@ mod tests {
         };
         let result = runner.run_with_hooks(&lake_plan, &mut stage_root_hooks);
         assert_eq!(result.status, ExecutionStatus::Failure);
+        assert_eq!(result.exit_code, None);
+        assert_eq!(result.stdout, "");
         assert_only_non_owned("stage root failure");
 
         let (smt_plan, _digest, _) = bound_smt_fixture(
@@ -5262,6 +5430,8 @@ mod tests {
         };
         let result = runner.run_with_hooks(&smt_plan, &mut snapshot_write_hooks);
         assert_eq!(result.status, ExecutionStatus::Failure);
+        assert_eq!(result.exit_code, None);
+        assert_eq!(result.stdout, "");
         assert_eq!(result.stderr, "controlled snapshot write failure");
         assert_only_non_owned("snapshot write failure");
 
@@ -5272,14 +5442,21 @@ mod tests {
         };
         let result = runner.run_with_hooks(&smt_plan, &mut probe_root_hooks);
         assert_eq!(result.status, ExecutionStatus::Failure);
+        assert_eq!(result.exit_code, None);
+        assert_eq!(result.stdout, "");
         assert_eq!(result.stderr, "controlled staging root failure");
         assert_only_non_owned("probe root failure");
-        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
     fn execution_validator_requires_specific_lake_module() {
-        let check_root = PathBuf::from("/tmp/karpal-verify-specific-check");
+        let root = crate::fixture::claim_unique("runner-validator", |id| {
+            std::env::temp_dir().join(format!(
+                "karpal-verify-runner-validator-{}-{id}",
+                std::process::id()
+            ))
+        });
+        let check_root = root.join("specific-check");
         let staged = check_root.join("lean").join("K.lean");
         let shape = BoundShape::LakeEnv {
             lean_executable: "lean".into(),
@@ -5296,7 +5473,7 @@ mod tests {
             ),
             Ok(())
         );
-        let other_module = PathBuf::from("/tmp/other-check/lean/K.lean");
+        let other_module = root.join("other-check").join("lean").join("K.lean");
         assert!(
             validate_execution_arguments(
                 &shape,
@@ -5327,8 +5504,8 @@ mod tests {
         let root = runner_fixture_root("binding-driver");
         let probe_marker = root.join("probe");
         let fixture = root.join("tool.sh");
-        let script = format!("touch '{}'\nexit 0", probe_marker.display());
-        write_unix_executable(&fixture, &script);
+        let script = "root=${0%/*}; if [ \"$root\" = \"$0\" ]; then root=.; fi; [ -n \"$root\" ] && [ -d \"$root\" ] || exit 43\ntouch \"$root/probe\" || exit $?\nexit 0";
+        write_unix_executable(&fixture, script);
         let input = root.join("K.lean");
         fs::write(&input, b"module K\n").expect("input");
         let digest = sha256_hex(b"module K\n");
@@ -5345,13 +5522,13 @@ mod tests {
         let result = LocalProcessRunner::new().run(&plan);
         assert_eq!(result.status, ExecutionStatus::Failure);
         assert_eq!(result.exit_code, None);
+        assert_eq!(result.stdout, "");
         assert!(
             result.stderr.starts_with("unsupported invocation:"),
             "unexpected stderr: {}",
             result.stderr
         );
         assert!(!probe_marker.exists());
-        let _ = fs::remove_dir_all(&root);
     }
     #[cfg(unix)]
     #[test]
@@ -5376,6 +5553,13 @@ mod tests {
         let result = LocalProcessRunner::new()
             .with_deadline(Duration::from_secs(5))
             .run_with_hooks(&plan, &mut hooks);
+        crate::execution::assert_smt(
+            &result,
+            ExecutionStatus::Unsat,
+            crate::execution::SMT_UNSAT,
+            "real non-owned collision control",
+        );
+        crate::execution::assert_trusted_success(&result, "real non-owned collision control");
         assert_eq!(
             result.status,
             ExecutionStatus::Unsat,
@@ -5407,7 +5591,6 @@ mod tests {
             fs::read(&plan.input_files[0]).expect("source preserved"),
             b"original bytes\n"
         );
-        let _ = fs::remove_dir_all(&root);
     }
 
     #[cfg(unix)]
@@ -5418,12 +5601,8 @@ mod tests {
         fs::create_dir_all(&temp).expect("tmp");
         let probe_marker = root.join("probe-marker");
         let check_marker = root.join("check-marker");
-        let script = format!(
-            "case \"$1\" in --version|-version) touch '{}'; printf 'fixture 1\\n'; exit 0;; esac\ntouch '{}'\nexit 0",
-            probe_marker.display(),
-            check_marker.display()
-        );
-        let (plan, lake_sources) = bound_lake_fixture(&root, &script);
+        let script = "root=${0%/*}; if [ \"$root\" = \"$0\" ]; then root=.; fi; [ -n \"$root\" ] && [ -d \"$root\" ] || exit 43\ncase \"$1\" in --version|-version) touch \"$root/probe-marker\" || exit $?; printf 'fixture 1\\n'; exit 0;; esac\ntouch \"$root/check-marker\" || exit $?\nexit 0";
+        let (plan, lake_sources) = bound_lake_fixture(&root, script);
         let mut hooks = RunHooks {
             temp_directory: Some(temp.clone()),
             after_substitution: Some(Box::new(|arguments| {
@@ -5451,7 +5630,6 @@ mod tests {
         for (path, original) in plan.input_files.iter().zip(&lake_sources) {
             assert_eq!(&fs::read(path).expect("lake source preserved"), original);
         }
-        let _ = fs::remove_dir_all(&root);
     }
 
     #[cfg(unix)]
@@ -5464,11 +5642,7 @@ mod tests {
         let kani_check = root.join("kani-check");
         write_unix_executable(
             &kani_fixture,
-            &format!(
-                "case \"$1\" in --version|-version) touch '{}'; printf 'fixture 1\\n'; exit 0;; esac\ntouch '{}'; printf 'VERIFICATION:- SUCCESSFUL\\n'; exit 0",
-                kani_probe.display(),
-                kani_check.display()
-            ),
+            "root=${0%/*}; if [ \"$root\" = \"$0\" ]; then root=.; fi; [ -n \"$root\" ] && [ -d \"$root\" ] || exit 43\ncase \"$1\" in --version|-version) touch \"$root/kani-probe\" || exit $?; printf 'fixture 1\\n'; exit 0;; esac\ntouch \"$root/kani-check\" || exit $?; printf 'VERIFICATION:- SUCCESSFUL\\n'; exit 0",
         );
         let kani_input = root.join("harness.rs");
         fs::write(&kani_input, b"fn harness() {}\n").expect("kani input");
@@ -5518,11 +5692,7 @@ mod tests {
         let direct_check = root.join("direct-check");
         write_unix_executable(
             &direct_fixture,
-            &format!(
-                "case \"$1\" in --version|-version) touch '{}'; printf 'fixture 1\\n'; exit 0;; esac\ntouch '{}'; printf 'unsat\\n'; exit 0",
-                direct_probe.display(),
-                direct_check.display()
-            ),
+            "root=${0%/*}; if [ \"$root\" = \"$0\" ]; then root=.; fi; [ -n \"$root\" ] && [ -d \"$root\" ] || exit 43\ncase \"$1\" in --version|-version) touch \"$root/direct-probe\" || exit $?; printf 'fixture 1\\n'; exit 0;; esac\ntouch \"$root/direct-check\" || exit $?; printf 'unsat\\n'; exit 0",
         );
         let direct_input = root.join("K.lean");
         fs::write(&direct_input, b"module K\n").expect("direct input");
@@ -5558,7 +5728,6 @@ mod tests {
         );
         assert!(direct_probe.exists());
         assert!(!direct_check.exists());
-        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

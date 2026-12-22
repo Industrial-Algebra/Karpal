@@ -1,12 +1,16 @@
 // Copyright (C) 2026 Industrial Algebra
 // SPDX-License-Identifier: Apache-2.0
 
+#![cfg(feature = "std")]
+
+mod common;
+
 use std::{fs, process::Command};
 
 use karpal_proof::Property;
 use karpal_verify::{
-    ExecutionStatus, InvocationPlan, KaniConfig, LeanConfig, LocalProcessRunner, Obligation,
-    Origin, Term, VerificationTier, VerifierRunner, export_kani_harness,
+    InvocationPlan, KaniConfig, LeanConfig, LocalProcessRunner, Obligation, Origin, Term,
+    VerificationTier, VerifierRunner, export_kani_harness,
 };
 
 struct ProviderSmoke;
@@ -21,11 +25,12 @@ fn command_available(command: &str, args: &[&str]) -> bool {
         .is_ok_and(|output| output.status.success())
 }
 
-fn smoke_dir(name: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!("karpal_verify_{name}_{}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).expect("smoke directory should be created");
-    dir
+fn smoke_dir(name: &str) -> common::fixture::OwnedFixtureDir {
+    let pid = std::process::id();
+    common::fixture::claim_unique("provider-execution", |id| {
+        let base = format!("karpal_verify_{name}_{pid}");
+        std::env::temp_dir().join(common::fixture::candidate_name(&base, id))
+    })
 }
 
 #[test]
@@ -47,8 +52,7 @@ fn lean_provider_executes_direct_smoke_module() {
         .expect("UTF-8 fixture path should build a plan");
     let result = LocalProcessRunner::new().run(&plan);
 
-    assert_eq!(result.status, ExecutionStatus::Success, "{result:#?}");
-    assert_eq!(result.exit_code, Some(0), "{result:#?}");
+    common::execution::assert_external_provider_success(&result, "Lean provider smoke");
 }
 
 #[test]
@@ -74,6 +78,5 @@ fn kani_provider_executes_generated_bool_harness() {
         .expect("UTF-8 fixture path should build a plan");
     let result = LocalProcessRunner::new().run(&plan);
 
-    assert_eq!(result.status, ExecutionStatus::Success, "{result:#?}");
-    assert_eq!(result.exit_code, Some(0), "{result:#?}");
+    common::execution::assert_external_provider_success(&result, "Kani provider smoke");
 }

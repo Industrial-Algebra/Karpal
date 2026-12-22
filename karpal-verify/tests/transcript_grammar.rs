@@ -4,6 +4,9 @@
 #![cfg(feature = "std")]
 
 #[cfg(unix)]
+mod common;
+
+#[cfg(unix)]
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[cfg(unix)]
@@ -643,6 +646,12 @@ fn runner_rejects_root_array_and_bom_candidates() {
     {
         let bom_result = bound_lean_result(
             "printf '\\357\\273\\277{\"severity\":\"error\",\"message\":\"failed\"}\\n'",
+        );
+        common::execution::assert_lean(
+            &bom_result,
+            "\u{feff}{\"severity\":\"error\",\"message\":\"failed\"}\n",
+            "",
+            "BOM Lean fixture",
         );
         assert_eq!(bom_result.status, ExecutionStatus::Failure);
         assert!(!bom_result.is_trusted_success());
@@ -1827,6 +1836,12 @@ fn strict_parser_preserves_plain_text_and_deadline_precedence() {
     {
         let plain_result =
             bound_lean_result("printf '%s\\n' 'sample.lean:4:2: error: unknown identifier'");
+        common::execution::assert_lean(
+            &plain_result,
+            "sample.lean:4:2: error: unknown identifier\n",
+            "",
+            "plain error Lean fixture",
+        );
         assert_eq!(plain_result.status, ExecutionStatus::Failure);
         assert!(!plain_result.is_trusted_success());
         assert_eq!(
@@ -1844,6 +1859,13 @@ fn strict_parser_preserves_plain_text_and_deadline_precedence() {
 
         let clean_result =
             bound_lean_result("printf '%s\\n' '{\"severity\":\"info\",\"message\":\"ok\"}'");
+        common::execution::assert_lean(
+            &clean_result,
+            "{\"severity\":\"info\",\"message\":\"ok\"}\n",
+            "",
+            "clean JSON Lean fixture",
+        );
+        common::execution::assert_trusted_success(&clean_result, "clean JSON Lean fixture");
         assert_eq!(clean_result.status, ExecutionStatus::Success);
         assert!(clean_result.is_trusted_success());
         assert!(
@@ -1861,6 +1883,12 @@ fn strict_parser_preserves_plain_text_and_deadline_precedence() {
 
         let malformed_result =
             bound_lean_result("printf '%s\\n' '[{\"severity\":\"error\",\"message\":\"failed\"}]'");
+        common::execution::assert_lean(
+            &malformed_result,
+            "[{\"severity\":\"error\",\"message\":\"failed\"}]\n",
+            "",
+            "malformed array Lean fixture",
+        );
         assert_eq!(malformed_result.status, ExecutionStatus::Failure);
         assert!(!malformed_result.is_trusted_success());
         assert_eq!(
@@ -1876,11 +1904,25 @@ fn strict_parser_preserves_plain_text_and_deadline_precedence() {
             Err(karpal_verify::TrustError::NotChecking)
         );
 
-        for body in [
-            "printf '%s\\n' '[warning: declaration uses sorry]:1:2: info: ok'",
-            "printf '%s\\n' '[warning: declaration uses sorry]:1:2: info: ok' >&2",
+        for (body, stdout, stderr) in [
+            (
+                "printf '%s\\n' '[warning: declaration uses sorry]:1:2: info: ok'",
+                "[warning: declaration uses sorry]:1:2: info: ok\n",
+                "",
+            ),
+            (
+                "printf '%s\\n' '[warning: declaration uses sorry]:1:2: info: ok' >&2",
+                "",
+                "[warning: declaration uses sorry]:1:2: info: ok\n",
+            ),
         ] {
             let bracket_sorry = bound_lean_result(body);
+            common::execution::assert_lean(
+                &bracket_sorry,
+                stdout,
+                stderr,
+                "bracket sorry Lean fixture",
+            );
             assert_eq!(bracket_sorry.status, ExecutionStatus::Failure);
             assert!(!bracket_sorry.is_trusted_success());
             let output = bracket_sorry
@@ -1902,8 +1944,24 @@ fn strict_parser_preserves_plain_text_and_deadline_precedence() {
             r#"{"severity":"info","message":"ok","n":1abc}"#,
         ] {
             for redirect in ["", " >&2"] {
-                let body = format!("printf '%s\\n' '{record}'{redirect}");
-                let result = bound_lean_result(&body);
+                let body = if redirect.is_empty() {
+                    "cat \"${0%/*}/lean-output\" || exit $?"
+                } else {
+                    "cat \"${0%/*}/lean-output\" >&2 || exit $?"
+                };
+                let result = bound_lean_result_with_payload(body, &format!("{record}\n"));
+                let output = format!("{record}\n");
+                let (stdout, stderr) = if redirect.is_empty() {
+                    (output.as_str(), "")
+                } else {
+                    ("", output.as_str())
+                };
+                common::execution::assert_lean(
+                    &result,
+                    stdout,
+                    stderr,
+                    "malformed number Lean fixture",
+                );
                 assert_eq!(result.status, ExecutionStatus::Failure, "{record}");
                 assert!(!result.is_trusted_success(), "{record}");
                 let output = result.lean_output.as_ref().expect("parsed lean output");
@@ -1925,31 +1983,22 @@ fn strict_parser_preserves_plain_text_and_deadline_precedence() {
 static NEXT_TEMP: AtomicUsize = AtomicUsize::new(0);
 
 #[cfg(unix)]
-struct TempRoot(std::path::PathBuf);
+struct TempRoot(common::fixture::OwnedFixtureDir);
 
 #[cfg(unix)]
 impl TempRoot {
     fn new(label: &str) -> Self {
-        use std::fs;
         let id = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
-        let root = std::env::temp_dir().join(format!(
-            "karpal-verify-u27-{label}-{}-{id}",
-            std::process::id()
-        ));
-        let _ = fs::remove_dir_all(&root);
-        fs::create_dir_all(&root).expect("temp root");
+        let pid = std::process::id();
+        let root = common::fixture::claim_unique("transcript_grammar", |attempt| {
+            let base = format!("karpal-verify-u27-{label}-{pid}-{id}");
+            std::env::temp_dir().join(common::fixture::candidate_name(&base, attempt))
+        });
         Self(root)
     }
 
     fn path(&self) -> &std::path::Path {
-        &self.0
-    }
-}
-
-#[cfg(unix)]
-impl Drop for TempRoot {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+        self.0.path()
     }
 }
 
@@ -1974,6 +2023,16 @@ fn write_tool(root: &std::path::Path, name: &str, body: &str) -> std::path::Path
 
 #[cfg(unix)]
 fn bound_lean_result(lean_body: &str) -> ExecutionResult {
+    bound_lean_result_inner(lean_body, None)
+}
+
+#[cfg(unix)]
+fn bound_lean_result_with_payload(lean_body: &str, payload: &str) -> ExecutionResult {
+    bound_lean_result_inner(lean_body, Some(payload))
+}
+
+#[cfg(unix)]
+fn bound_lean_result_inner(lean_body: &str, payload: Option<&str>) -> ExecutionResult {
     use karpal_verify::{
         ArtifactLayout, LeanConfig, LocalProcessRunner, ObligationBundle, SmtConfig,
         VerifierRunner, write_bundle_artifacts,
@@ -1982,13 +2041,17 @@ fn bound_lean_result(lean_body: &str) -> ExecutionResult {
     let smt_tool = write_tool(
         root.path(),
         "smt-tool.sh",
-        "cat \"$1\" >/dev/null\nprintf 'unsat\\n'\nexit 0",
+        "cat \"$1\" >/dev/null || exit $?\nprintf 'unsat\\n'\nexit 0",
     );
     let lean_tool = write_tool(
         root.path(),
         "lean-tool.sh",
-        &format!("cat \"$1\" >/dev/null\n{lean_body}\nexit 0"),
+        &format!("cat \"$1\" >/dev/null || exit $?\n{lean_body}\nexit 0"),
     );
+    if let Some(payload) = payload {
+        std::fs::write(lean_tool.with_file_name("lean-output"), payload)
+            .expect("lean fixture payload should be written");
+    }
     let origin = Origin::new("karpal-verify-tests", "u27");
     let obligation = goal("law");
     let bundle = ObligationBundle::new("u27", origin).with(obligation);
@@ -2006,7 +2069,14 @@ fn bound_lean_result(lean_body: &str) -> ExecutionResult {
         .find(|plan| plan.kind == CommandKind::Lean)
         .expect("lean module plan")
         .clone();
-    LocalProcessRunner::new().run(&plan)
+    let result = LocalProcessRunner::new().run(&plan);
+    assert_eq!(
+        result.exit_code,
+        Some(0),
+        "Lean fixture must read its input and exit cleanly: {:?}",
+        result.stderr
+    );
+    result
 }
 
 #[cfg(unix)]
@@ -2023,14 +2093,18 @@ fn run_lean_report_fixture(
     let smt_tool = write_tool(
         root.path(),
         "smt-tool.sh",
-        "cat \"$1\" >/dev/null\nprintf 'unsat\\n'\nexit 0",
+        "cat \"$1\" >/dev/null || exit $?\nprintf 'unsat\\n'\nexit 0",
     );
-    let escaped = lean_output_line.replace('\'', "'\\''");
     let lean_tool = write_tool(
         root.path(),
         "lean-tool.sh",
-        &format!("cat \"$1\" >/dev/null\nprintf '%s\\n' '{escaped}'\nexit 0"),
+        "cat \"$1\" >/dev/null || exit $?\ncat \"${0%/*}/lean-output\" || exit $?\nexit 0",
     );
+    std::fs::write(
+        lean_tool.with_file_name("lean-output"),
+        format!("{lean_output_line}\n"),
+    )
+    .expect("lean report fixture payload should be written");
     let origin = Origin::new("karpal-verify-tests", "u27");
     let mut bundle = ObligationBundle::new("u27", origin.clone());
     for name in names {
@@ -2050,6 +2124,30 @@ fn run_lean_report_fixture(
     )
     .expect("report artifacts");
     let report = execute_report(&bundle, &artifacts, &LocalProcessRunner::new());
+    let expected_stdout = format!("{lean_output_line}\n");
+    let lean_trusted =
+        common::execution::lean_expected_status(&expected_stdout, "") == ExecutionStatus::Success;
+    let oracle = common::execution::ReportOracle::fixture_success()
+        .require_kani_rows(false)
+        .require_lean_module(true)
+        .with_smt(
+            common::execution::ExpectedExecution::exact(
+                ExecutionStatus::Unsat,
+                common::execution::SMT_UNSAT,
+            )
+            .trusted(true),
+        )
+        .with_kani(
+            common::execution::ExpectedExecution::exact(
+                ExecutionStatus::Success,
+                common::execution::KANI_SUCCESS,
+            )
+            .trusted(true),
+        )
+        .with_lean(
+            common::execution::LeanExpectation::exact(&expected_stdout).trusted(lean_trusted),
+        );
+    common::execution::assert_report_execution(&report, &oracle, "fixture report");
     let json = report.to_json();
     let markdown = report.to_markdown();
     (report, json, markdown)
