@@ -4,8 +4,21 @@
 #![cfg(feature = "std")]
 
 mod common;
-#[path = "common/sh.rs"]
-mod sh;
+#[cfg(unix)]
+use common::sh;
+
+#[cfg(unix)]
+fn legacy_tool(script: &str) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let path = sh::fixture_tool_path("legacy_tool");
+    std::fs::write(&path, format!("#!/bin/sh\n{script}")).expect("legacy tool write");
+    let mut permissions = std::fs::metadata(&path)
+        .expect("legacy tool metadata")
+        .permissions();
+    permissions.set_mode(0o755);
+    std::fs::set_permissions(&path, permissions).expect("legacy tool chmod");
+    path
+}
 
 #[cfg(unix)]
 use karpal_verify::LocalProcessRunner;
@@ -289,7 +302,7 @@ fn sample_plan(kind: CommandKind) -> InvocationPlan {
 #[cfg(unix)]
 fn run_script(kind: CommandKind, script: &str) -> ExecutionResult {
     let _data = sh::acquire();
-    let tool = sh::sh_tool(script);
+    let tool = legacy_tool(script);
     let plan = sh::plan_on(kind, &tool);
     let result = LocalProcessRunner::new().run(&plan);
     sh::cleanup();
@@ -305,7 +318,7 @@ fn run_script(kind: CommandKind, script: &str) -> ExecutionResult {
 #[cfg(unix)]
 fn run_bound_script(_kind: CommandKind, script: &str, obligation: &Obligation) -> ExecutionResult {
     let _data = sh::acquire();
-    let tool = sh::sh_tool(script);
+    let tool = legacy_tool(script);
     let bundle =
         ObligationBundle::new("bound", Origin::new("crate", "item")).with(obligation.clone());
     let layout = ArtifactLayout::new(tool.with_extension("bound"));
@@ -372,7 +385,7 @@ fn stored_smt_result(
 fn fixtures_are_written_once_and_spawn_through_a_stable_interpreter() {
     let _data = sh::acquire();
     for _ in 0..40 {
-        let tool = sh::sh_tool("printf 'unsat\\n'\nexit 0\n");
+        let tool = legacy_tool("printf 'unsat\\n'\nexit 0\n");
         let plan = sh::plan_on(CommandKind::Smt, &tool);
         assert_eq!(
             plan.executable,
@@ -1181,7 +1194,7 @@ fn diagnostics_are_regenerated_from_the_transcript() {
 #[cfg(unix)]
 fn bound_plans_for(obligation: &Obligation) -> (InvocationPlan, InvocationPlan, InvocationPlan) {
     let _data = sh::acquire();
-    let tool = sh::sh_tool("exit 0\n");
+    let tool = legacy_tool("exit 0\n");
     let bundle =
         ObligationBundle::new("bound", Origin::new("crate", "item")).with(obligation.clone());
     let layout = ArtifactLayout::new(tool.with_extension("bound"));
@@ -1356,7 +1369,7 @@ fn opaque_rows_keep_smt_and_lean_bindings_and_truncation_stays_untrusted() {
         let base = format!("karpal-verify-transcript-opaque-{pid}");
         std::env::temp_dir().join(common::fixture::candidate_name(&base, id))
     });
-    let tool = sh::sh_tool("printf 'unsat\n'\nexit 0\n");
+    let tool = legacy_tool("printf 'unsat\n'\nexit 0\n");
     let batch = write_bundle_artifacts(
         &bundle,
         &ArtifactLayout::new(&root),

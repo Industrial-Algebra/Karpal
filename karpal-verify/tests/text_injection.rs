@@ -32,179 +32,6 @@ use karpal_verify::{ObligationError, export_smt_bundle};
 #[cfg(unix)]
 const MALICIOUS_NAME: &str = "law\n(set-logic ALL)\n(assert false)\n(check-sat)\n(exit)";
 
-#[cfg(unix)]
-const SMT_FIXTURE: &str = r##"#!/usr/bin/env python3
-import sys
-
-def fail(message):
-    sys.stderr.write(message + "\n")
-    sys.exit(2)
-
-def fx(message):
-    sys.stderr.write("fixture-failure: " + message + "\n")
-    sys.exit(97)
-
-if len(sys.argv) < 2:
-    fx("missing script path")
-if sys.argv[-1] in ("--version", "-version"):
-    print("karpal-comment-aware-smt-fixture 1")
-    sys.exit(0)
-script_path = sys.argv[-1]
-try:
-    with open(script_path, "r", encoding="utf-8") as handle:
-        text = handle.read()
-except Exception as error:
-    fx(str(error))
-
-stripped_lines = []
-for line in text.split("\n"):
-    out = []
-    in_bar = False
-    in_string = False
-    index = 0
-    while index < len(line):
-        ch = line[index]
-        if in_string:
-            out.append(ch)
-            if ch == "\\" and index + 1 < len(line):
-                index += 1
-                out.append(line[index])
-            elif ch == '"':
-                in_string = False
-        elif in_bar:
-            out.append(ch)
-            if ch == "|":
-                in_bar = False
-        else:
-            if ch == ";":
-                break
-            if ch == '"':
-                in_string = True
-                out.append(ch)
-            elif ch == "|":
-                in_bar = True
-                out.append(ch)
-            else:
-                out.append(ch)
-        index += 1
-    if in_string or in_bar:
-        fail("unterminated literal")
-    stripped_lines.append("".join(out))
-clean = "\n".join(stripped_lines)
-
-tokens = []
-index = 0
-while index < len(clean):
-    ch = clean[index]
-    if ch.isspace():
-        index += 1
-        continue
-    if ch == "(" or ch == ")":
-        tokens.append(ch)
-        index += 1
-        continue
-    if ch == "|":
-        end = clean.find("|", index + 1)
-        if end < 0:
-            fail("unterminated quoted symbol")
-        tokens.append(clean[index:end + 1])
-        index = end + 1
-        continue
-    if ch == '"':
-        end = index + 1
-        while end < len(clean):
-            if clean[end] == "\\":
-                end += 2
-                continue
-            if clean[end] == '"':
-                break
-            end += 1
-        if end >= len(clean):
-            fail("unterminated string")
-        tokens.append(clean[index:end + 1])
-        index = end + 1
-        continue
-    end = index
-    while end < len(clean) and not clean[end].isspace() and clean[end] not in "()":
-        end += 1
-    tokens.append(clean[index:end])
-    index = end
-
-def parse(position):
-    if position >= len(tokens):
-        fail("unexpected end of input")
-    token = tokens[position]
-    if token != "(":
-        if token == ")":
-            fail("unexpected close paren")
-        return token, position + 1
-    position += 1
-    items = []
-    while True:
-        if position >= len(tokens):
-            fail("unclosed list")
-        if tokens[position] == ")":
-            return items, position + 1
-        item, position = parse(position)
-        items.append(item)
-
-expressions = []
-position = 0
-while position < len(tokens):
-    expression, position = parse(position)
-    expressions.append(expression)
-
-def boolean_value(expression):
-    if expression == "true":
-        return True
-    if expression == "false":
-        return False
-    if isinstance(expression, list) and expression:
-        head = expression[0]
-        if head == "not" and len(expression) == 2:
-            return not boolean_value(expression[1])
-        if head == "and":
-            values = [boolean_value(item) for item in expression[1:]]
-            return all(values)
-        if head == "or":
-            values = [boolean_value(item) for item in expression[1:]]
-            return any(values)
-    fail("unsupported boolean expression: " + repr(expression))
-
-seen_logic = False
-seen_assert = False
-all_assertions_true = True
-for expression in expressions:
-    if not isinstance(expression, list) or not expression:
-        fail("unsupported top-level expression")
-    head = expression[0]
-    if head == "set-logic":
-        if len(expression) != 2 or expression[1] != "ALL" or seen_logic:
-            fail("unsupported set-logic")
-        seen_logic = True
-    elif head == "assert":
-        if not seen_logic or len(expression) != 2:
-            fail("unsupported assert")
-        seen_assert = True
-        if not boolean_value(expression[1]):
-            all_assertions_true = False
-    elif head == "check-sat":
-        if len(expression) != 1 or not seen_logic or not seen_assert:
-            fail("unsupported check-sat")
-        if all_assertions_true:
-            print("sat")
-            print("(model")
-            print("  (define-fun x () Int 1)")
-            print(")")
-        else:
-            print("unsat")
-        sys.exit(0)
-    else:
-        fail("unsupported directive: " + repr(head))
-
-fail("missing check-sat")
-"##;
-
 fn temp_dir(label: &str) -> common::fixture::OwnedFixtureDir {
     let pid = std::process::id();
     common::fixture::claim_unique("text_injection", |id| {
@@ -370,21 +197,71 @@ fn assert_declaration_free_script(script: &str, conclusion: bool) {
 
 #[cfg(unix)]
 fn write_fixture(root: &Path) -> PathBuf {
-    use std::os::unix::fs::PermissionsExt;
-
+    let evidence = root.to_path_buf();
+    fs::create_dir_all(&evidence).expect("fixture evidence dir");
     let path = root.join("comment-aware-smt-fixture");
-    fs::write(&path, SMT_FIXTURE).expect("fixture write");
-    let mut permissions = fs::metadata(&path).expect("fixture metadata").permissions();
-    permissions.set_mode(0o755);
-    fs::set_permissions(&path, permissions).expect("fixture chmod");
-    path
+    let source = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("fixtures")
+        .join("python")
+        .join("smt_parser.py");
+    common::sh::write_committed_python_fixture(&path, "smt-comment-aware", &evidence, &source)
 }
 
 #[cfg(unix)]
-fn run_fixture(fixture: &Path, script_path: &Path) -> std::process::Output {
+fn python_records(root: &Path) -> Vec<PathBuf> {
+    let mut records: Vec<PathBuf> = fs::read_dir(root)
+        .expect("evidence root readable")
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .map(|name| name.starts_with(common::sh::PYTHON_FIXTURE_RECORD_PREFIX))
+                .unwrap_or(false)
+        })
+        .collect();
+    records.sort();
+    records
+}
+
+#[cfg(unix)]
+fn fresh_python_record(root: &Path, before: &[PathBuf], expected_status: i32, label: &str) {
+    let after = python_records(root);
+    let fresh: Vec<&PathBuf> = after.iter().filter(|path| !before.contains(path)).collect();
+    assert_eq!(
+        fresh.len(),
+        1,
+        "{label}: exactly one fresh python record; before={before:?} after={after:?}"
+    );
+    let text = fs::read_to_string(fresh[0]).expect("fresh record readable");
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(
+        lines.len(),
+        2,
+        "{label}: record has first line and status only: {text:?}"
+    );
+    assert!(
+        lines[0].starts_with(common::sh::PYTHON_FIXTURE_FIRST_LINE_RECORD),
+        "{label}: first line record: {text:?}"
+    );
+    assert_eq!(
+        lines[1],
+        format!("status={expected_status}"),
+        "{label}: fresh record intended status"
+    );
+}
+
+#[cfg(unix)]
+fn run_fixture(fixture: &Path, script_path: &Path, expected_status: i32) -> std::process::Output {
+    let root = fixture.parent().expect("fixture root");
+    let before = python_records(root);
     for attempt in 0..20 {
         match Command::new(fixture).arg(script_path).output() {
-            Ok(output) => return output,
+            Ok(output) => {
+                fresh_python_record(root, &before, expected_status, "run_fixture");
+                return output;
+            }
             Err(error) if error.raw_os_error() == Some(26) && attempt < 19 => {
                 std::thread::sleep(std::time::Duration::from_millis(10));
             }
@@ -398,7 +275,7 @@ fn run_fixture(fixture: &Path, script_path: &Path) -> std::process::Output {
 fn assert_fixture_refusal(output: &std::process::Output, expected_message: &str, label: &str) {
     assert_eq!(
         output.status.code(),
-        Some(2),
+        Some(3),
         "fixture {label} refusal exit code: stderr={}",
         String::from_utf8_lossy(&output.stderr)
     );
@@ -419,7 +296,7 @@ fn assert_fixture_refusal(output: &std::process::Output, expected_message: &str,
 fn evaluate_fixture(fixture: &Path, script: &str, root: &Path, label: &str) -> String {
     let script_path = root.join(format!("{label}.smt2"));
     fs::write(&script_path, script).expect("fixture script write");
-    let output = run_fixture(fixture, &script_path);
+    let output = run_fixture(fixture, &script_path, 0);
     assert_eq!(
         output.status.code(),
         Some(0),
@@ -460,7 +337,40 @@ fn run_bound_smt(
         .plan(CommandKind::Smt, 0)
         .expect("bound SMT plan")
         .clone();
+    let fixture_evidence = fixture.parent().expect("fixture evidence root");
+    let before = python_records(fixture_evidence);
     let result = LocalProcessRunner::new().run(&plan);
+    let after = python_records(fixture_evidence);
+    let fresh: Vec<&PathBuf> = after.iter().filter(|path| !before.contains(path)).collect();
+    assert!(
+        !fresh.is_empty(),
+        "run_bound_smt: fresh python records for probe and run"
+    );
+    let mut completed = 0;
+    for path in fresh {
+        let text = fs::read_to_string(path).expect("fresh record readable");
+        let lines: Vec<&str> = text.lines().collect();
+        assert!(
+            lines[0].starts_with(common::sh::PYTHON_FIXTURE_FIRST_LINE_RECORD),
+            "run_bound_smt first line record"
+        );
+        if lines.len() == 2 {
+            assert_eq!(lines[1], "status=0", "run_bound_smt fresh status");
+            completed += 1;
+        } else {
+            // The production version probe may close the probe child once it
+            // has read the version line, leaving a truncated probe record.
+            assert!(lines.len() == 1, "run_bound_smt record shape: {text:?}");
+        }
+    }
+    assert!(completed >= 1, "run_bound_smt completed status record");
+    let attempts = common::sh::attempt_records(fixture_evidence).expect("attempt records");
+    assert!(
+        attempts
+            .iter()
+            .any(|line| line.contains("label=probe --version")),
+        "run_bound_smt probe attempt recorded: {attempts:?}"
+    );
     let obligation = bundle.obligations()[0].clone();
     let certificate = result.certificate_for(0, &obligation).unwrap_or_else(|error| {
         panic!(
@@ -510,7 +420,7 @@ fn comment_aware_fixture_rejects_short_circuit_unsupported_operands() {
             format!("(set-logic ALL)\n(assert ({expression}))\n(check-sat)\n(get-model)\n");
         let script_path = root.join(format!("{label}.smt2"));
         fs::write(&script_path, &script).expect("write unsupported fixture");
-        let output = run_fixture(&fixture, &script_path);
+        let output = run_fixture(&fixture, &script_path, 3);
         assert_fixture_refusal(
             &output,
             "unsupported boolean expression: 'unsupported_atom'",
@@ -628,7 +538,7 @@ fn smt_metadata_is_single_line_and_direction_safe() {
         "; (set-logic ALL)\n; (assert false)\n; (check-sat)\n; (exit)\n(set-logic ALL)\n(assert true)\n(check-sat)\n",
     )
     .expect("commented fixture write");
-    let output = run_fixture(&fixture, &commented_only);
+    let output = run_fixture(&fixture, &commented_only, 0);
     assert_eq!(
         output.status.code(),
         Some(0),
@@ -648,7 +558,7 @@ fn smt_metadata_is_single_line_and_direction_safe() {
         "(set-logic ALL)\n(assert unsupported_atom)\n(check-sat)\n",
     )
     .expect("unsupported fixture write");
-    let output = run_fixture(&fixture, &unsupported);
+    let output = run_fixture(&fixture, &unsupported, 3);
     assert_fixture_refusal(
         &output,
         "unsupported boolean expression: 'unsupported_atom'",
@@ -813,5 +723,74 @@ fn valid_backend_output_is_stable() {
             "    kani::assert(true, \"law\");\n",
             "}\n"
         )
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn committed_parser_probe_records_attempt_before_output_and_fresh_record() {
+    let root = temp_dir("probe_attempt");
+    let fixture = write_fixture(&root);
+    let before = python_records(&root);
+    let output = loop {
+        match Command::new(&fixture).arg("--version").output() {
+            Ok(output) => break output,
+            Err(error) if error.raw_os_error() == Some(26) => {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            Err(error) => panic!("probe fixture runs: {error}"),
+        }
+    };
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "probe exit code: stderr={}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "karpal-comment-aware-smt-fixture 1\n"
+    );
+    fresh_python_record(&root, &before, 0, "parser probe");
+    let attempts = common::sh::attempt_records(&root).expect("attempt records");
+    assert_eq!(
+        attempts,
+        vec!["attempt: smt-comment-aware ordinal=1 label=probe --version".to_string()],
+        "probe attempt recorded before output"
+    );
+    assert!(!root.join("fixture-failures.log").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn committed_parser_cannot_pass_without_its_wrapper() {
+    let root = temp_dir("parser_direct");
+    let source = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("fixtures")
+        .join("python")
+        .join("smt_parser.py");
+    let script = root.join("direct.smt2");
+    fs::write(&script, "(set-logic ALL)\n(assert true)\n(check-sat)\n").expect("script");
+    let output = Command::new("python3")
+        .arg("-B")
+        .arg(&source)
+        .arg(&script)
+        .env("PYTHONDONTWRITEBYTECODE", "1")
+        .output()
+        .expect("direct parser run");
+    assert_eq!(
+        output.status.code(),
+        Some(97),
+        "direct parser refuses without wrapper: stderr={}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("requires its typed wrapper"),
+        "refusal names the wrapper"
+    );
+    assert!(
+        python_records(&root).is_empty(),
+        "direct parser leaves no fresh python record"
     );
 }

@@ -51,6 +51,60 @@ fn fixture(root: &Path, name: &str, body: &str) -> PathBuf {
     path
 }
 
+fn guarded_fixture(root: &Path, name: &str, main_body: Vec<common::sh::Statement>) -> PathBuf {
+    use common::sh::{FixtureKind, Predicate, Statement, Value};
+    let evidence = root.join("evidence");
+    fs::create_dir_all(&evidence).expect("evidence dir should be created");
+    let path = root.join(name);
+    let statements = vec![Statement::If {
+        predicate: Predicate::ArgEquals {
+            index: 1,
+            value: "--version".into(),
+        },
+        then_body: vec![Statement::Emit {
+            value: Value::Lit("fixture 1\n".into()),
+            newline: false,
+            stderr: false,
+        }],
+        else_body: vec![Statement::If {
+            predicate: Predicate::ArgEquals {
+                index: 1,
+                value: "-version".into(),
+            },
+            then_body: vec![Statement::Emit {
+                value: Value::Lit("fixture 1\n".into()),
+                newline: false,
+                stderr: false,
+            }],
+            else_body: main_body,
+        }],
+    }];
+    common::sh::write_fixture(&path, FixtureKind::Probe, name, &evidence, &statements);
+    path
+}
+
+fn assert_probe_evidence(root: &Path, name: &str, result: &ExecutionResult) {
+    let evidence = root.join("evidence");
+    assert_eq!(
+        result.backend_version.as_deref(),
+        Some("fixture 1"),
+        "{name} retained version"
+    );
+    assert_eq!(
+        common::sh::attempt_records(&evidence).expect("attempt records"),
+        vec![format!("attempt: {name} ordinal=1 label=probe --version")]
+    );
+    assert_eq!(
+        fs::read(evidence.join("fixture-attempts.d/1/record")).expect("attempt bytes"),
+        format!("attempt: {name} ordinal=1 label=probe --version\n").into_bytes(),
+        "{name} exact attempt record bytes"
+    );
+    assert!(
+        !evidence.join("fixture-failures.log").exists(),
+        "{name} probe must leave no failure record"
+    );
+}
+
 fn path_string(path: &Path) -> String {
     path.to_str()
         .expect("fixture path should be UTF-8")
@@ -841,10 +895,37 @@ fn checking_authority_is_required_for_certification() {
 
     // Truncated outcome: a stream past OUTPUT_CAP makes the run non-checking.
     let truncated_root = temp_dir("authority-truncated");
-    let truncated_tool = fixture(
+    let zeros = truncated_root.join("evidence").join("zeros");
+    let truncated_tool = guarded_fixture(
         &truncated_root,
         "smt-trunc.sh",
-        "set -o pipefail\nprintf 'unsat\\n'\nhead -c 4500000 /dev/zero | tr '\\0' ' ' || exit $?\nexit 0\n",
+        vec![
+            common::sh::Statement::Emit {
+                value: common::sh::Value::Lit("unsat\n".into()),
+                newline: false,
+                stderr: false,
+            },
+            common::sh::Statement::Run(
+                common::sh::CommandInvocation::new(common::sh::CommandName::Head)
+                    .lit("-c")
+                    .lit("4500000")
+                    .device(common::sh::Device::DevZero)
+                    .stdout(&zeros),
+            ),
+            common::sh::Statement::Assert {
+                predicate: common::sh::Predicate::FileByteCount {
+                    path: zeros.clone(),
+                    count: 4_500_000,
+                },
+                message: "head byte count mismatch".into(),
+            },
+            common::sh::Statement::Run(
+                common::sh::CommandInvocation::new(common::sh::CommandName::Tr)
+                    .lit("\\0")
+                    .lit(" ")
+                    .stdin(&zeros),
+            ),
+        ],
     );
     let truncated_batch = write_batch(&truncated_root, &bundle, &truncated_tool);
     let truncated_plan = truncated_batch
@@ -867,6 +948,10 @@ fn checking_authority_is_required_for_certification() {
         truncated.certificate_for(0, &obligation),
         Err(TrustError::NotChecking)
     );
+    let produced = fs::read(&zeros).expect("zeros exact bytes readable");
+    assert_eq!(produced.len(), 4_500_000, "zeros exact length");
+    assert!(produced.iter().all(|b| *b == 0), "zeros exact bytes");
+    assert_probe_evidence(&truncated_root, "smt-trunc.sh", &truncated);
 }
 
 #[test]
@@ -874,15 +959,51 @@ fn output_cap_plus_one_discarded_byte_is_failure_observed_only_and_not_checking(
     let root = temp_dir("cap-plus-one");
     let bundle = one_bundle("law");
     let obligation = bundle.obligations()[0].clone();
-    let body = format!(
-        "set -o pipefail\nprintf 'unsat\\n'\nhead -c {} /dev/zero | tr '\\0' ' ' || exit $?\nprintf 'X'\nexit 0\n",
-        OUTPUT_CAP - 6
+    let count = OUTPUT_CAP - 6;
+    let zeros = root.join("evidence").join("zeros");
+    let tool = guarded_fixture(
+        &root,
+        "smt-cap-plus-one.sh",
+        vec![
+            common::sh::Statement::Emit {
+                value: common::sh::Value::Lit("unsat\n".into()),
+                newline: false,
+                stderr: false,
+            },
+            common::sh::Statement::Run(
+                common::sh::CommandInvocation::new(common::sh::CommandName::Head)
+                    .lit("-c")
+                    .lit(count.to_string())
+                    .device(common::sh::Device::DevZero)
+                    .stdout(&zeros),
+            ),
+            common::sh::Statement::Assert {
+                predicate: common::sh::Predicate::FileByteCount {
+                    path: zeros.clone(),
+                    count: count as u64,
+                },
+                message: "head byte count mismatch".into(),
+            },
+            common::sh::Statement::Run(
+                common::sh::CommandInvocation::new(common::sh::CommandName::Tr)
+                    .lit("\\0")
+                    .lit(" ")
+                    .stdin(&zeros),
+            ),
+            common::sh::Statement::Emit {
+                value: common::sh::Value::Lit("X".into()),
+                newline: false,
+                stderr: false,
+            },
+        ],
     );
-    let tool = fixture(&root, "smt-cap-plus-one.sh", &body);
     let batch = write_batch(&root, &bundle, &tool);
     let plan = batch.plan(CommandKind::Smt, 0).expect("SMT plan").clone();
     let result = LocalProcessRunner::new().run(&plan);
     assert_eq!(result.exit_code, Some(0));
+    let produced = fs::read(&zeros).expect("zeros exact bytes readable");
+    assert_eq!(produced.len(), count, "zeros exact length");
+    assert!(produced.iter().all(|b| *b == 0), "zeros exact bytes");
     common::execution::assert_exact_stdout(
         &result,
         &capped_smt_stdout(),
@@ -910,6 +1031,7 @@ fn output_cap_plus_one_discarded_byte_is_failure_observed_only_and_not_checking(
         check_slot(Some(&result), CommandKind::Smt, Some(0), &obligation),
         SlotCheck::WrongSlot("not checking".into())
     );
+    assert_probe_evidence(&root, "smt-cap-plus-one.sh", &result);
 }
 
 #[test]
@@ -2384,10 +2506,37 @@ fn existing_transcript_and_serialization_regressions_remain() {
 
     // Bound local truncated result is NotChecking, not Ok(None).
     let truncated_root = temp_dir("matrix-truncated");
-    let truncated_tool = fixture(
+    let zeros = truncated_root.join("evidence").join("zeros");
+    let truncated_tool = guarded_fixture(
         &truncated_root,
         "smt-trunc.sh",
-        "set -o pipefail\nprintf 'unsat\\n'\nhead -c 4500000 /dev/zero | tr '\\0' ' ' || exit $?\nexit 0\n",
+        vec![
+            common::sh::Statement::Emit {
+                value: common::sh::Value::Lit("unsat\n".into()),
+                newline: false,
+                stderr: false,
+            },
+            common::sh::Statement::Run(
+                common::sh::CommandInvocation::new(common::sh::CommandName::Head)
+                    .lit("-c")
+                    .lit("4500000")
+                    .device(common::sh::Device::DevZero)
+                    .stdout(&zeros),
+            ),
+            common::sh::Statement::Assert {
+                predicate: common::sh::Predicate::FileByteCount {
+                    path: zeros.clone(),
+                    count: 4_500_000,
+                },
+                message: "head byte count mismatch".into(),
+            },
+            common::sh::Statement::Run(
+                common::sh::CommandInvocation::new(common::sh::CommandName::Tr)
+                    .lit("\\0")
+                    .lit(" ")
+                    .stdin(&zeros),
+            ),
+        ],
     );
     let truncated_batch = write_batch(&truncated_root, &bundle, &truncated_tool);
     let truncated_plan = truncated_batch
@@ -2408,6 +2557,10 @@ fn existing_transcript_and_serialization_regressions_remain() {
         truncated_local.certificate_for(0, &obligation),
         Err(TrustError::NotChecking)
     );
+    let produced = fs::read(&zeros).expect("zeros exact bytes readable");
+    assert_eq!(produced.len(), 4_500_000, "zeros exact length");
+    assert!(produced.iter().all(|b| *b == 0), "zeros exact bytes");
+    assert_probe_evidence(&truncated_root, "smt-trunc.sh", &truncated_local);
 
     // Valid complete SMT Sat/Unknown checking outcome is the intended Ok(None)
     // classification control.

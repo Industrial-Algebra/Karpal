@@ -18,6 +18,19 @@ pub(crate) mod execution;
 #[cfg(all(test, feature = "std"))]
 #[path = "../tests/common/fixture.rs"]
 pub(crate) mod fixture;
+#[cfg(all(test, feature = "std"))]
+#[path = "../tests/common/sh/mod.rs"]
+pub(crate) mod sh;
+
+// The shared fixture helper is included from `tests/common/sh/mod.rs` in both
+// integration tests and in-crate unit tests; this compatibility module keeps
+// its `crate::common::fixture` path working in the latter.
+#[cfg(all(test, feature = "std"))]
+pub(crate) mod common {
+    pub(crate) mod fixture {
+        pub(crate) use crate::fixture::*;
+    }
+}
 
 #[cfg(all(not(feature = "std"), feature = "alloc"))]
 extern crate alloc;

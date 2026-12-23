@@ -1,6 +1,8 @@
 // Copyright (C) 2026 Industrial Algebra
 // SPDX-License-Identifier: Apache-2.0
 
+#![cfg(any(feature = "std", feature = "alloc"))]
+
 //! Signature-driven direct constructors validate at their fallible boundary.
 //!
 //! Every direct `_in` constructor resolves its signature roles and then

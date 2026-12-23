@@ -4,8 +4,21 @@
 #![cfg(feature = "std")]
 
 mod common;
-#[path = "common/sh.rs"]
-mod sh;
+#[cfg(unix)]
+use common::sh;
+
+#[cfg(unix)]
+fn legacy_tool(script: &str) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let path = sh::fixture_tool_path("legacy_tool");
+    std::fs::write(&path, format!("#!/bin/sh\n{script}")).expect("legacy tool write");
+    let mut permissions = std::fs::metadata(&path)
+        .expect("legacy tool metadata")
+        .permissions();
+    permissions.set_mode(0o755);
+    std::fs::set_permissions(&path, permissions).expect("legacy tool chmod");
+    path
+}
 
 use std::fs;
 
@@ -496,7 +509,7 @@ fn an_extra_argument_naming_the_input_is_refused() {
     let _data = sh::acquire();
     let root = temp_root("extra_argument");
     let script = "root=${0%/*}; if [ \"$root\" = \"$0\" ]; then root=.; fi; [ -n \"$root\" ] && [ -d \"$root\" ] || exit 43\ntouch \"$root/marker\" || exit $?\nprintf 'unsat\\n'\nexit 0\n";
-    let tool = sh::sh_tool(script);
+    let tool = legacy_tool(script);
     let marker = tool.with_file_name("marker");
     let tool = tool.to_str().expect("fixture path is UTF-8");
     // The admitted -smt2 production puts the checked input at index 1;
@@ -533,7 +546,7 @@ fn a_different_script_passed_as_an_extra_argument_is_refused() {
     let _data = sh::acquire();
     let root = temp_root("different_extra_argument");
     let script = "root=${0%/*}; if [ \"$root\" = \"$0\" ]; then root=.; fi; [ -n \"$root\" ] && [ -d \"$root\" ] || exit 43\ntouch \"$root/marker\" || exit $?\nprintf 'unsat\\n'\nexit 0\n";
-    let tool = sh::sh_tool(script);
+    let tool = legacy_tool(script);
     let marker = tool.with_file_name("marker");
     let tool = tool.to_str().expect("fixture path is UTF-8");
     let smt = SmtConfig::new(tool).with_arg("-smt2");
@@ -593,7 +606,7 @@ fn a_displaced_input_is_refused() {
     let _data = sh::acquire();
     let root = temp_root("displaced_input");
     let script = "root=${0%/*}; if [ \"$root\" = \"$0\" ]; then root=.; fi; [ -n \"$root\" ] && [ -d \"$root\" ] || exit 43\ntouch \"$root/marker\" || exit $?\nprintf 'unsat\\n'\nexit 0\n";
-    let tool = sh::sh_tool(script);
+    let tool = legacy_tool(script);
     let marker = tool.with_file_name("marker");
     let tool = tool.to_str().expect("fixture path is UTF-8");
     let smt = SmtConfig::new(tool).with_arg("-smt2");
@@ -621,7 +634,7 @@ fn a_displaced_input_is_refused() {
 fn project_inputs_are_hashed_against_the_binding() {
     let _data = sh::acquire();
     let root = temp_root("project_inputs");
-    let tool = sh::sh_tool(
+    let tool = legacy_tool(
         "root=${0%/*}; if [ \"$root\" = \"$0\" ]; then root=.; fi; [ -n \"$root\" ] && [ -d \"$root\" ] || exit 43\ncase \"$1\" in --version|-version) exit 0;; esac\ntouch \"$root/marker\" || exit $?\nexit 0\n",
     );
     let marker = tool.with_file_name("marker");
@@ -730,7 +743,7 @@ fn a_rewritten_artifact_is_not_executed() {
     let root = temp_root("rewritten");
     fs::create_dir_all(&root).expect("root should be created");
     let script = "root=${0%/*}; if [ \"$root\" = \"$0\" ]; then root=.; fi; [ -n \"$root\" ] && [ -d \"$root\" ] || exit 43\ntouch \"$root/marker\" || exit $?\nprintf 'unsat\\n'\nexit 0\n";
-    let tool = sh::sh_tool(script);
+    let tool = legacy_tool(script);
     let marker = tool.with_file_name("marker");
     let smt = SmtConfig::new(tool.to_str().expect("fixture path is UTF-8"));
     let layout = ArtifactLayout::new(&root);
@@ -789,7 +802,7 @@ fn a_certificate_is_served_only_for_the_bound_statement() {
         "combine",
     );
     let root = temp_root("certificate");
-    let tool = sh::sh_tool("printf 'unsat\\n'\nexit 0\n");
+    let tool = legacy_tool("printf 'unsat\\n'\nexit 0\n");
     let smt = SmtConfig::new(tool.to_str().expect("fixture path is UTF-8"));
     let layout = ArtifactLayout::new(&root);
     let batch = write_bundle_artifacts(

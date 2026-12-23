@@ -4,8 +4,7 @@
 #![cfg(all(feature = "std", unix))]
 
 mod common;
-#[path = "common/sh.rs"]
-mod sh;
+use common::sh;
 
 // Observational exceptions — what a deadline execution can and cannot show.
 // The production deadline precedence is unchanged. The exit status is not

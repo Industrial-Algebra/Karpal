@@ -4,8 +4,21 @@
 #![cfg(feature = "std")]
 
 mod common;
-#[path = "common/sh.rs"]
-mod sh;
+#[cfg(unix)]
+use common::sh;
+
+#[cfg(unix)]
+fn legacy_tool(script: &str) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let path = sh::fixture_tool_path("legacy_tool");
+    std::fs::write(&path, format!("#!/bin/sh\n{script}")).expect("legacy tool write");
+    let mut permissions = std::fs::metadata(&path)
+        .expect("legacy tool metadata")
+        .permissions();
+    permissions.set_mode(0o755);
+    std::fs::set_permissions(&path, permissions).expect("legacy tool chmod");
+    path
+}
 
 use std::fs;
 
@@ -571,7 +584,7 @@ fn sh_fixture_rejects_replacement_and_symlink_identity() {
     {
         let _data = sh::acquire();
         let parent = temp_dir("sh_replacement_parent");
-        let tool = sh::sh_tool("printf 'unsat\\n'\nexit 0\n");
+        let tool = legacy_tool("printf 'unsat\\n'\nexit 0\n");
         let root = tool
             .parent()
             .expect("sh tool should live in claimed root")
@@ -598,7 +611,7 @@ fn sh_fixture_rejects_replacement_and_symlink_identity() {
     {
         let _data = sh::acquire();
         let parent = temp_dir("sh_symlink_parent");
-        let tool = sh::sh_tool("printf 'unsat\\n'\nexit 0\n");
+        let tool = legacy_tool("printf 'unsat\\n'\nexit 0\n");
         let root = tool
             .parent()
             .expect("sh tool should live in claimed root")
@@ -668,7 +681,7 @@ fn sh_cleanup_before_setup_does_not_initialize_root() {
 fn sh_fixture_preserves_legacy_pid_sentinel() {
     if std::env::var_os("KARPAL_SH_SENTINEL_CHILD").is_some() {
         let _data = sh::acquire();
-        let tool = sh::sh_tool("printf 'unsat\\n'\nexit 0\n");
+        let tool = legacy_tool("printf 'unsat\\n'\nexit 0\n");
         let root = tool
             .parent()
             .expect("sh tool should live in claimed root")
@@ -1300,7 +1313,7 @@ fn the_executed_bytes_are_the_hashed_bytes() {
     fs::write(&input, bytes).expect("input should be written");
     fs::write(&alternative, b"(assert (not false))\n").expect("alternative should be written");
     let script = "root=${0%/*}; if [ \"$root\" = \"$0\" ]; then root=.; fi; [ -n \"$root\" ] && [ -d \"$root\" ] || exit 43\ntouch \"$root/marker\" || exit $?\nprintf 'unsat\\n'\nexit 0\n";
-    let tool = sh::sh_tool(script);
+    let tool = legacy_tool(script);
     let marker = tool.with_file_name("marker");
     let plan = InvocationPlan {
         kind: CommandKind::Smt,
@@ -1334,7 +1347,7 @@ fn the_runner_executes_a_snapshot_of_the_hashed_bytes() {
          printf 'rewritten by solver\\n' > \"$1\"\n\
          printf 'unsat\\n'\n\
          exit 0\n";
-    let tool = sh::sh_tool(script);
+    let tool = legacy_tool(script);
     let record = tool.with_file_name("recorded_path");
     let smt = SmtConfig::new(tool.to_str().expect("fixture path UTF-8"));
     let bundle = bundle_of(named_goal("same", true));
@@ -1423,7 +1436,7 @@ fn the_version_probe_cannot_change_the_executed_bytes() {
          grep -q '(assert (not true))' \"$1\"\n\
          status=$?\n\
          if [ \"$status\" -eq 0 ]; then echo unsat; elif [ \"$status\" -eq 1 ]; then echo sat; else exit \"$status\"; fi\n";
-    let tool = sh::sh_tool(script);
+    let tool = legacy_tool(script);
     let version_paths = tool.with_file_name("version-paths");
     fs::write(
         &version_paths,
@@ -1524,7 +1537,7 @@ fn a_missing_input_is_a_failure_not_a_run() {
     let root = temp_dir("missing_input");
     let missing = root.join("missing.smt2");
     let script = "root=${0%/*}; if [ \"$root\" = \"$0\" ]; then root=.; fi; [ -n \"$root\" ] && [ -d \"$root\" ] || exit 43\ntouch \"$root/marker\" || exit $?\nprintf 'unsat\\n'\nexit 0\n";
-    let tool = sh::sh_tool(script);
+    let tool = legacy_tool(script);
     let marker = tool.with_file_name("marker");
     let plan = InvocationPlan {
         kind: CommandKind::Smt,
@@ -1575,7 +1588,7 @@ fn the_report_has_no_module_fallback() {
     let layout = ArtifactLayout::new(&root);
     let false_bundle = bundle_of(named_goal("same", false));
     let true_bundle = bundle_of(named_goal("same", true));
-    let tool = sh::sh_tool(
+    let tool = legacy_tool(
         "fx() { echo \"fixture-failure: $1\" >&2; exit 97; }\n\
          if [ \"$1\" = \"--version\" ]; then echo fixture || fx echo; exit 0; fi\n\
          grep -q ' : True := by' \"$1\"\n\
@@ -1693,7 +1706,7 @@ fn an_unbound_plan_yields_no_certificate() {
 
     // A real unbound local invocation is observed but reaches Unbound.
     let _data = sh::acquire();
-    let tool = sh::sh_tool("printf 'unsat\n'\nexit 0\n");
+    let tool = legacy_tool("printf 'unsat\n'\nexit 0\n");
     let real_plan = InvocationPlan {
         kind: CommandKind::Smt,
         executable: tool.to_str().expect("fixture path UTF-8").into(),

@@ -17,18 +17,23 @@
 
 #![allow(dead_code)]
 
+#[cfg(any(feature = "std", feature = "alloc"))]
 use std::collections::BTreeMap;
 
+#[cfg(any(feature = "std", feature = "alloc"))]
 use karpal_verify::{ArithOp, Declaration, Obligation, Sort, SymbolDeclaration, Term};
 
+#[cfg(any(feature = "std", feature = "alloc"))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Value {
     Bool(bool),
     Int(i64),
 }
 
+#[cfg(any(feature = "std", feature = "alloc"))]
 pub type Uninterpreted<'a> = dyn Fn(&str, &[Value]) -> Option<Value> + 'a;
 
+#[cfg(any(feature = "std", feature = "alloc"))]
 fn sort_name(sort: &Sort) -> String {
     match sort {
         Sort::Bool => "Bool".to_string(),
@@ -38,6 +43,7 @@ fn sort_name(sort: &Sort) -> String {
     }
 }
 
+#[cfg(any(feature = "std", feature = "alloc"))]
 fn value_sort_name(value: &Value) -> &'static str {
     match value {
         Value::Bool(_) => "Bool",
@@ -45,6 +51,7 @@ fn value_sort_name(value: &Value) -> &'static str {
     }
 }
 
+#[cfg(any(feature = "std", feature = "alloc"))]
 fn sort_accepts(sort: &Sort, value: &Value) -> bool {
     matches!(
         (sort, value),
@@ -55,6 +62,7 @@ fn sort_accepts(sort: &Sort, value: &Value) -> bool {
     )
 }
 
+#[cfg(any(feature = "std", feature = "alloc"))]
 fn require_sort(value: &Value, sort: &Sort, context: &str) -> Result<(), String> {
     if sort_accepts(sort, value) {
         Ok(())
@@ -67,6 +75,7 @@ fn require_sort(value: &Value, sort: &Sort, context: &str) -> Result<(), String>
     }
 }
 
+#[cfg(any(feature = "std", feature = "alloc"))]
 fn builtin_comparison(function: &str, values: &[Value]) -> Option<Result<bool, String>> {
     if !is_comparison_name(function) {
         return None;
@@ -91,10 +100,12 @@ fn builtin_comparison(function: &str, values: &[Value]) -> Option<Result<bool, S
     }
 }
 
+#[cfg(any(feature = "std", feature = "alloc"))]
 fn is_comparison_name(function: &str) -> bool {
     matches!(function, "le" | "lt" | "ge" | "gt")
 }
 
+#[cfg(any(feature = "std", feature = "alloc"))]
 fn has_predicate_signature(symbol: &SymbolDeclaration) -> bool {
     matches!(symbol.result, Sort::Bool)
         && symbol.parameters.len() == 2
@@ -104,6 +115,7 @@ fn has_predicate_signature(symbol: &SymbolDeclaration) -> bool {
             .all(|parameter| parameter.sort == Sort::Int)
 }
 
+#[cfg(any(feature = "std", feature = "alloc"))]
 fn declared_symbol<'a>(decls: &'a [Declaration], function: &str) -> Option<&'a SymbolDeclaration> {
     decls.iter().find_map(|declaration| match declaration {
         Declaration::Symbol(symbol) if symbol.name == function => Some(symbol),
@@ -111,6 +123,7 @@ fn declared_symbol<'a>(decls: &'a [Declaration], function: &str) -> Option<&'a S
     })
 }
 
+#[cfg(any(feature = "std", feature = "alloc"))]
 fn declared_variable_sort<'a>(decls: &'a [Declaration], name: &str) -> Option<&'a Sort> {
     decls.iter().find_map(|declaration| match declaration {
         Declaration::Variable {
@@ -121,6 +134,7 @@ fn declared_variable_sort<'a>(decls: &'a [Declaration], name: &str) -> Option<&'
     })
 }
 
+#[cfg(any(feature = "std", feature = "alloc"))]
 fn eval_connective(
     terms: &[Term],
     is_and: bool,
@@ -157,6 +171,7 @@ fn eval_connective(
     Ok(Some(Value::Bool(result)))
 }
 
+#[cfg(any(feature = "std", feature = "alloc"))]
 fn eval_term_checked(
     term: &Term,
     env: &BTreeMap<String, Value>,
@@ -346,6 +361,7 @@ fn eval_term_checked(
     }
 }
 
+#[cfg(any(feature = "std", feature = "alloc"))]
 pub fn eval_term(
     term: &Term,
     env: &BTreeMap<String, Value>,
@@ -357,6 +373,7 @@ pub fn eval_term(
         .flatten()
 }
 
+#[cfg(any(feature = "std", feature = "alloc"))]
 fn format_term(term: &Term) -> String {
     match term {
         Term::Var(name) => name.clone(),
@@ -400,6 +417,7 @@ fn format_term(term: &Term) -> String {
 }
 
 #[derive(Default)]
+#[cfg(any(feature = "std", feature = "alloc"))]
 struct Tally {
     model_points: usize,
     skipped: usize,
@@ -410,6 +428,7 @@ struct Tally {
 /// `Some(true)`. `Err` carries the first violating assignment, an unevaluable
 /// subterm, an ill-sorted value, an empty quantified domain, or a vacuous
 /// assumption set.
+#[cfg(any(feature = "std", feature = "alloc"))]
 pub fn law_holds(
     obligation: &Obligation,
     domains: &BTreeMap<Sort, Vec<Value>>,
@@ -442,6 +461,7 @@ pub fn law_holds(
     Ok(true)
 }
 
+#[cfg(any(feature = "std", feature = "alloc"))]
 fn check_assignments(
     obligation: &Obligation,
     domains: &BTreeMap<Sort, Vec<Value>>,
@@ -609,3 +629,7 @@ pub mod fixture;
 #[cfg(feature = "std")]
 #[path = "execution.rs"]
 pub mod execution;
+
+#[cfg(feature = "std")]
+#[path = "sh/mod.rs"]
+pub mod sh;

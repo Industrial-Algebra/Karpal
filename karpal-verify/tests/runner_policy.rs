@@ -4,8 +4,20 @@
 #![cfg(feature = "std")]
 
 mod common;
-#[path = "common/sh.rs"]
-mod sh;
+use common::sh;
+
+#[cfg(unix)]
+fn legacy_tool(script: &str) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let path = sh::fixture_tool_path("legacy_tool");
+    std::fs::write(&path, format!("#!/bin/sh\n{script}")).expect("legacy tool write");
+    let mut permissions = std::fs::metadata(&path)
+        .expect("legacy tool metadata")
+        .permissions();
+    permissions.set_mode(0o755);
+    std::fs::set_permissions(&path, permissions).expect("legacy tool chmod");
+    path
+}
 
 use std::path::Path;
 #[cfg(unix)]
@@ -46,7 +58,7 @@ fn run_script(kind: CommandKind, script: &str) -> ExecutionResult {
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let _data = sh::acquire();
-    let tool = sh::sh_tool(script);
+    let tool = legacy_tool(script);
     let bundle =
         ObligationBundle::new("policy", Origin::new("crate", "item")).with(test_obligation());
     let layout = ArtifactLayout::new(tool.with_extension("bound"));

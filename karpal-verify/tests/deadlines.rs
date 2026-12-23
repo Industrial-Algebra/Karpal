@@ -278,6 +278,63 @@ fn write_tool(dir: &std::path::Path, body: &str) {
 }
 
 #[cfg(unix)]
+fn write_guarded_probe(
+    dir: &std::path::Path,
+    identity: &str,
+    main_body: Vec<common::sh::Statement>,
+) -> std::path::PathBuf {
+    use common::sh::{FixtureKind, Predicate, Statement, Value};
+    let evidence = dir.join("evidence");
+    fs::create_dir_all(&evidence).expect("evidence dir should be created");
+    let tool = dir.join("tool");
+    let statements = vec![Statement::If {
+        predicate: Predicate::ArgEquals {
+            index: 1,
+            value: "--version".into(),
+        },
+        then_body: vec![Statement::Emit {
+            value: Value::Lit("fixture 1\n".into()),
+            newline: false,
+            stderr: false,
+        }],
+        else_body: vec![Statement::If {
+            predicate: Predicate::ArgEquals {
+                index: 1,
+                value: "-version".into(),
+            },
+            then_body: vec![Statement::Emit {
+                value: Value::Lit("fixture 1\n".into()),
+                newline: false,
+                stderr: false,
+            }],
+            else_body: main_body,
+        }],
+    }];
+    common::sh::write_fixture(&tool, FixtureKind::Probe, identity, &evidence, &statements);
+    tool
+}
+
+#[cfg(unix)]
+fn assert_probe_evidence(
+    dir: &std::path::Path,
+    identity: &str,
+    result: &karpal_verify::ExecutionResult,
+) {
+    let evidence = dir.join("evidence");
+    assert_eq!(result.backend_version.as_deref(), Some("fixture 1"));
+    assert_eq!(
+        common::sh::attempt_records(&evidence).expect("attempt records"),
+        vec![format!(
+            "attempt: {identity} ordinal=1 label=probe --version"
+        )]
+    );
+    assert!(
+        !evidence.join("fixture-failures.log").exists(),
+        "probe must leave no failure record"
+    );
+}
+
+#[cfg(unix)]
 fn tool_plan(dir: &std::path::Path) -> InvocationPlan {
     InvocationPlan {
         kind: CommandKind::Smt,
@@ -362,9 +419,40 @@ fn the_deadline_covers_output_collection() {
 #[test]
 fn a_large_output_does_not_stall_a_successful_run() {
     let dir = temp_dir("deadline-volume");
-    write_tool(
+    use common::sh::{CommandInvocation, CommandName, Device, Predicate, Statement, Value};
+    let evidence = dir.join("evidence");
+    let zeros = evidence.join("zeros");
+    let size = 2_097_152u64;
+    write_guarded_probe(
         &dir,
-        "set -o pipefail\nif [ \"$1\" = \"--version\" ] || [ \"$1\" = \"-version\" ]; then echo fixture; exit 0; fi\nhead -c 2097152 /dev/zero | tr '\\0' ' ' || exit $?\necho unsat",
+        "deadlines-tool",
+        vec![
+            Statement::Run(
+                CommandInvocation::new(CommandName::Head)
+                    .lit("-c")
+                    .lit(size.to_string())
+                    .device(Device::DevZero)
+                    .stdout(&zeros),
+            ),
+            Statement::Assert {
+                predicate: Predicate::FileByteCount {
+                    path: zeros.clone(),
+                    count: size,
+                },
+                message: "head byte count mismatch".into(),
+            },
+            Statement::Run(
+                CommandInvocation::new(CommandName::Tr)
+                    .lit("\\0")
+                    .lit(" ")
+                    .stdin(&zeros),
+            ),
+            Statement::Emit {
+                value: Value::Lit("unsat\n".into()),
+                newline: false,
+                stderr: false,
+            },
+        ],
     );
     let plan = tool_plan(&dir);
     let result = LocalProcessRunner::new()
@@ -378,18 +466,45 @@ fn a_large_output_does_not_stall_a_successful_run() {
         "large output control",
     );
     assert!(!result.output_truncated);
+    let produced = fs::read(&zeros).expect("zeros exact bytes readable");
+    assert_eq!(produced.len() as u64, size, "zeros exact length");
+    assert!(produced.iter().all(|b| *b == 0), "zeros exact bytes");
+    assert_probe_evidence(&dir, "deadlines-tool", &result);
 }
 
 #[cfg(unix)]
 #[test]
 fn output_beyond_the_cap_is_drained_and_reported_truncated() {
     let dir = temp_dir("deadline-cap");
-    let bytes = OUTPUT_CAP + 1024 * 1024;
-    write_tool(
+    use common::sh::{CommandInvocation, CommandName, Device, Predicate, Statement};
+    let bytes = (OUTPUT_CAP + 1024 * 1024) as u64;
+    let evidence = dir.join("evidence");
+    let zeros = evidence.join("zeros");
+    write_guarded_probe(
         &dir,
-        &format!(
-            "set -o pipefail\nif [ \"$1\" = \"--version\" ] || [ \"$1\" = \"-version\" ]; then echo fixture; exit 0; fi\nhead -c {bytes} /dev/zero | tr '\\0' ' ' || exit $?"
-        ),
+        "deadlines-tool",
+        vec![
+            Statement::Run(
+                CommandInvocation::new(CommandName::Head)
+                    .lit("-c")
+                    .lit(bytes.to_string())
+                    .device(Device::DevZero)
+                    .stdout(&zeros),
+            ),
+            Statement::Assert {
+                predicate: Predicate::FileByteCount {
+                    path: zeros.clone(),
+                    count: bytes,
+                },
+                message: "head byte count mismatch".into(),
+            },
+            Statement::Run(
+                CommandInvocation::new(CommandName::Tr)
+                    .lit("\\0")
+                    .lit(" ")
+                    .stdin(&zeros),
+            ),
+        ],
     );
     let plan = tool_plan(&dir);
     let result = LocalProcessRunner::new()
@@ -403,11 +518,15 @@ fn output_beyond_the_cap_is_drained_and_reported_truncated() {
         "output cap control",
     );
     assert!(result.output_truncated);
+    let produced = fs::read(&zeros).expect("zeros exact bytes readable");
+    assert_eq!(produced.len() as u64, bytes, "zeros exact length");
+    assert!(produced.iter().all(|b| *b == 0), "zeros exact bytes");
     assert!(
         result.stdout.len() <= OUTPUT_CAP,
         "stdout len was {}",
         result.stdout.len()
     );
+    assert_probe_evidence(&dir, "deadlines-tool", &result);
 }
 
 #[cfg(unix)]
