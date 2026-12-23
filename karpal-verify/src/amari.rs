@@ -269,12 +269,6 @@ impl ThreeTierVerificationReport {
     }
 
     pub fn to_json(&self) -> String {
-        fn esc(s: &str) -> String {
-            s.replace('\\', "\\\\")
-                .replace('"', "\\\"")
-                .replace('\n', "\\n")
-        }
-
         let obligations = self
             .obligations
             .iter()
@@ -295,8 +289,8 @@ impl ThreeTierVerificationReport {
                     .unwrap_or_else(|| "null".into());
                 format!(
                     "{{\"name\":\"{}\",\"summary\":\"{}\",\"declared_tier\":\"{:?}\",\"evidence_tier\":\"{:?}\",\"external_success\":{},\"statistical\":{}}}",
-                    esc(&obligation.obligation_name),
-                    esc(&obligation.summary),
+                    crate::json::escape_string(&obligation.obligation_name),
+                    crate::json::escape_string(&obligation.summary),
                     obligation.declared_tier,
                     obligation.evidence_tier,
                     obligation
@@ -311,7 +305,7 @@ impl ThreeTierVerificationReport {
 
         format!(
             "{{\"bundle_name\":\"{}\",\"impossible_count\":{},\"rare_count\":{},\"emergent_count\":{},\"external_count\":{},\"verified_count\":{},\"obligations\":[{}]}}",
-            esc(&self.bundle_name),
+            crate::json::escape_string(&self.bundle_name),
             self.impossible_count(),
             self.rare_count(),
             self.emergent_count(),
@@ -368,17 +362,23 @@ pub fn three_tier_report(
     let obligations = bundle
         .obligations()
         .iter()
-        .map(|obligation| {
+        .enumerate()
+        .map(|(position, obligation)| {
             let statistical_verification = statistical
                 .iter()
                 .find(|verification| verification.obligation_name == obligation.name)
                 .cloned();
             let external_success = external.and_then(|report| {
-                report
+                let candidates = report
                     .obligations
                     .iter()
-                    .find(|candidate| candidate.obligation_name == obligation.name)
-                    .map(|candidate| candidate.succeeded())
+                    .filter(|candidate| candidate.obligation_id == position)
+                    .collect::<Vec<_>>();
+                match candidates.as_slice() {
+                    [] => None,
+                    [candidate] => Some(candidate.succeeded_for(position, obligation)),
+                    _ => Some(false),
+                }
             });
             let evidence_tier = if external_success == Some(true) {
                 VerificationTier::External
@@ -418,10 +418,9 @@ fn format_origin(obligation: &Obligation) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        CommandKind, ExecutionResult, ExecutionStatus, InvocationPlan, ObligationReport, Origin,
-        Sort, Term, VerificationReport, prob_ensures, prob_requires,
-    };
+    #[cfg(unix)]
+    use crate::{CommandKind, ObligationReport, VerificationReport, VerifierRunner};
+    use crate::{Origin, Sort, Term, prob_ensures, prob_requires};
     use karpal_proof::Property;
 
     struct TestProperty;
@@ -532,6 +531,7 @@ mod tests {
         ));
     }
 
+    #[cfg(unix)]
     #[test]
     fn three_tier_report_combines_declared_statistical_and_external_evidence() {
         let origin = Origin::new("karpal-test", "three_tier");
@@ -569,40 +569,100 @@ mod tests {
             classification: EventVerification::Rare,
         };
 
+        use std::os::unix::fs::PermissionsExt;
+        use std::time::{SystemTime, UNIX_EPOCH};
+        let pid = std::process::id();
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("system clock should be after the epoch")
+            .as_nanos();
+        let fixture_root = crate::fixture::claim_unique("amari-tiered", |attempt| {
+            std::env::temp_dir().join(format!(
+                "karpal-verify-amari-tiered-{pid}-{attempt}-{nanos}"
+            ))
+        });
+        let tool = fixture_root.path().join("smt-tool.sh");
+        std::fs::write(
+            &tool,
+            "#!/bin/sh\ncase \"$1\" in --version|-version) echo 'fixture 1'; exit 0;; esac\ncat \"$1\" >/dev/null || exit $?\nprintf 'unsat\\n'\nexit 0\n",
+        )
+        .expect("fixture tool");
+        let mut permissions = std::fs::metadata(&tool).expect("metadata").permissions();
+        permissions.set_mode(0o755);
+        std::fs::set_permissions(&tool, permissions).expect("chmod");
+        let batch = crate::write_bundle_artifacts(
+            &bundle,
+            &crate::ArtifactLayout::new(fixture_root.path()),
+            "Tiered",
+            &crate::SmtConfig::new(tool.to_str().expect("utf8")),
+            &crate::LeanConfig::default(),
+        )
+        .expect("fixture artifacts");
+        let external_plan = batch
+            .plan(CommandKind::Smt, 2)
+            .expect("external row SMT plan")
+            .clone();
+        let external_result = crate::LocalProcessRunner::new().run(&external_plan);
+        crate::execution::assert_smt(
+            &external_result,
+            crate::ExecutionStatus::Unsat,
+            crate::execution::SMT_UNSAT,
+            "amari tiered external control",
+        );
+        crate::execution::assert_trusted_success(&external_result, "amari tiered external control");
+        assert!(
+            external_result
+                .certificate_for(2, &bundle.obligations()[2])
+                .expect("bound external row")
+                .is_some(),
+            "positive external control must be an actual checking invocation"
+        );
         let external = VerificationReport {
             bundle_name: "tiered_bundle".into(),
             root: "target/three-tier".into(),
             obligations: vec![ObligationReport {
+                obligation_id: 2,
+                obligation: bundle.obligations()[2].clone(),
                 obligation_name: "externally_proved".into(),
                 summary: "karpal-test::three_tier [test property]".into(),
                 artifact_path: None,
                 lean_theorem_ref: None,
                 lean_diagnostics: Vec::new(),
-                result: Some(ExecutionResult {
-                    plan: InvocationPlan {
-                        kind: CommandKind::Smt,
-                        executable: "z3".into(),
-                        args: vec!["-smt2".into(), "externally_proved.smt2".into()],
-                        working_directory: None,
-                        input_files: vec!["externally_proved.smt2".into()],
-                    },
-                    status: ExecutionStatus::Unsat,
-                    stdout: "unsat".into(),
-                    stderr: String::new(),
-                    exit_code: Some(0),
-                    backend_version: None,
-                    smt_output: None,
-                    lean_output: None,
-                }),
+                result: Some(external_result),
                 certificate: None,
                 kani_result: None,
                 kani_certificate: None,
                 lean_certificate: None,
             }],
             lean_module: None,
+            additional_failures: Vec::new(),
         };
 
+        // A status field with no transcript behind it is not external evidence: the
+        // row records `external_success: Some(false)` rather than `Some(true)`.
+        // (The evidence tier then falls back to the declared tier, as for any
+        // obligation without external evidence.)
+        let external_success_of = |report: &ThreeTierVerificationReport| -> Vec<Option<bool>> {
+            report
+                .obligations
+                .iter()
+                .filter(|row| row.obligation_name == "externally_proved")
+                .map(|row| row.external_success)
+                .collect()
+        };
+        let mut untrusted = external.clone();
+        let untrusted_result = untrusted.obligations[0].result.as_mut().expect("result");
+        untrusted_result.stdout.clear();
+        untrusted_result.smt_output = None;
+        let report = three_tier_report(
+            &bundle,
+            std::slice::from_ref(&statistical),
+            Some(&untrusted),
+        );
+        assert_eq!(external_success_of(&report), vec![Some(false)]);
+
         let report = three_tier_report(&bundle, &[statistical], Some(&external));
+        assert_eq!(external_success_of(&report), vec![Some(true)]);
 
         assert_eq!(report.impossible_count(), 1);
         assert_eq!(report.rare_count(), 1);

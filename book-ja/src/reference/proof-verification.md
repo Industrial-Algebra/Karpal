@@ -114,21 +114,23 @@ IR には以下が含まれます:
 
 - 名前付き証明目標のための `Obligation`
 - 来歴のための `Origin`
-- シグネチャと式のための `Declaration`、`Sort`、`Term`
+- シグネチャと式のための `Declaration`、`Sort`、`SymbolDeclaration`、`Term`: 記号は宣言され、変数は量化されます
 - 分類メタデータのための `VerificationTier` と `ProofDialect`
 
 ### 代数シグネチャとバンドル
 
-`AlgebraicSignature` は `combine`、`identity`、`inverse`、`add`、`mul`、`meet`、`join` のような意味的役割を登録します。`ObligationBundle` は半群・モノイド・群・半環・束のような構造の関連法則をまとめます。
+`ObligationBundle` は半群・モノイド・群・半環・束のような構造の法則をまとめます。コンストラクタは担体のソートと構造の記号を直接受け取ります。`*_in` 系（`monoid_in`、`group_in` など）は `combine`、`identity`、`inverse`、`add`、`mul`、`meet`、`join` のような意味的役割を登録した `AlgebraicSignature` を受け取り、役割が不足している場合はパニックせず `MissingRole` を返します。記号は*宣言*されます——シグネチャの演算と定数であり、必要なら定義項を持ちます——そして普遍量化されるのは法則自身の変数だけです。
 
 ``` rust
-use karpal_verify::{AlgebraicSignature, ObligationBundle, Origin, Sort};
+use karpal_verify::{ObligationBundle, Origin, Sort};
 
-let sig = AlgebraicSignature::group(Sort::Int, "combine", "e", "inv");
 let bundle = ObligationBundle::group(
     "sum_group",
     Origin::new("karpal-algebra", "Group for i32"),
-    &sig,
+    Sort::Int,
+    "combine",
+    "e",
+    "inv",
 );
 assert_eq!(bundle.obligations().len(), 5);
 ```
@@ -141,15 +143,14 @@ assert_eq!(bundle.obligations().len(), 5);
 - **Lean 4** は `Lean4`、`export_lean_bundle(...)`、構造化 Lean エクスポート API 経由
 
 ``` rust
-use karpal_verify::{
-    export_lean_bundle, export_smt_bundle, AlgebraicSignature, ObligationBundle, Origin, Sort,
-};
+use karpal_verify::{export_lean_bundle, export_smt_bundle, ObligationBundle, Origin, Sort};
 
 // The same bundle as above, built here so the example stands on its own.
 let bundle = ObligationBundle::semigroup(
     "sum_semigroup",
     Origin::new("karpal-core", "Semigroup for Sum<i32>"),
-    &AlgebraicSignature::semigroup(Sort::Int, "combine"),
+    Sort::Int,
+    "combine",
 );
 
 let smt_scripts = export_smt_bundle(&bundle);
@@ -205,15 +206,15 @@ SMT 出力解析は `SmtOutput` を通じてより豊かな詳細も記録し、
 
 ``` rust
 use karpal_verify::{
-    verify_bundle, AlgebraicSignature, ArtifactLayout, DryRunner, LeanConfig,
-    ObligationBundle, Origin, SmtConfig, Sort,
+    verify_bundle, ArtifactLayout, DryRunner, LeanConfig, ObligationBundle, Origin, SmtConfig,
+    Sort,
 };
 
-let sig = AlgebraicSignature::semigroup(Sort::Int, "combine");
 let bundle = ObligationBundle::semigroup(
     "sum_semigroup",
     Origin::new("karpal-core", "Semigroup for Sum<i32>"),
-    &sig,
+    Sort::Int,
+    "combine",
 );
 let report = verify_bundle(
     &bundle,

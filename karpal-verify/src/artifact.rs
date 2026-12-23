@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use crate::{
-    InvocationPlan, KaniConfig, LeanConfig, LeanExport, LeanProject, ObligationBundle, SmtConfig,
-    export_kani_bundle, export_lean_bundle_structured, export_smt_bundle,
+    CommandKind, InvocationError, InvocationPlan, KaniConfig, LeanConfig, LeanDriver, LeanExport,
+    LeanProject, ObligationBundle, ObligationError, SmtConfig, command::PlanBinding,
+    export_lean_bundle_structured, export_smt_bundle, hash::sha256_hex, trust::obligation_digest,
 };
 
 #[cfg(not(feature = "std"))]
@@ -16,14 +17,86 @@ use std::{
     vec::Vec,
 };
 
+/// Errors from creating or writing a verification artifact batch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ArtifactError {
+    /// The artifact root is not valid UTF-8; identity-bearing paths are never
+    /// converted lossily, so two distinct roots cannot collide.
+    NonUtf8Root,
+    /// An artifact subdirectory is not valid UTF-8.
+    NonUtf8Dir { field: &'static str },
+    /// An artifact record path is not valid UTF-8.
+    NonUtf8Path { path: PathBuf },
+    /// An invocation plan could not represent a path.
+    Invocation(InvocationError),
+    /// The obligation bundle failed validation before any artifact was written.
+    Invalid(ObligationError),
+    /// A Lean module name is not exactly one path component.
+    InvalidModuleName(String),
+    /// The artifact layout is lexically inconsistent or escapes its root.
+    InvalidLayout { reason: String },
+    /// Filesystem failure while writing artifacts.
+    Io(String),
+}
+
+impl core::fmt::Display for ArtifactError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::NonUtf8Root => write!(f, "artifact root is not valid UTF-8"),
+            Self::NonUtf8Dir { field } => {
+                write!(f, "artifact {field} is not valid UTF-8")
+            }
+            Self::NonUtf8Path { path } => {
+                write!(f, "artifact path is not valid UTF-8: {path:?}")
+            }
+            Self::Invocation(error) => write!(f, "{error}"),
+            Self::Invalid(error) => write!(f, "invalid obligation bundle: {error}"),
+            Self::InvalidModuleName(name) => {
+                write!(
+                    f,
+                    "invalid Lean module name `{name}`: expected one path component"
+                )
+            }
+            Self::InvalidLayout { reason } => {
+                write!(f, "invalid artifact layout: {reason}")
+            }
+            Self::Io(message) => write!(f, "artifact I/O error: {message}"),
+        }
+    }
+}
+
+impl std::error::Error for ArtifactError {}
+
+impl From<std::io::Error> for ArtifactError {
+    fn from(error: std::io::Error) -> Self {
+        Self::Io(error.to_string())
+    }
+}
+
+impl From<InvocationError> for ArtifactError {
+    fn from(error: InvocationError) -> Self {
+        Self::Invocation(error)
+    }
+}
+
 /// Schema version for serialized Lean manifest JSON.
 pub const LEAN_MANIFEST_SCHEMA_VERSION: &str = "1";
+
+/// Backend kind for a written verification artifact.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ArtifactKind {
+    Smt,
+    Lean,
+    Kani,
+}
 
 /// Written artifact metadata.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ArtifactRecord {
+    pub id: Option<usize>,
     pub name: String,
     pub path: String,
+    pub kind: ArtifactKind,
 }
 
 /// Report file links attached back onto a generated Lean manifest.
@@ -89,6 +162,20 @@ pub struct ArtifactBatch {
     pub lean_manifest: Option<LeanManifest>,
 }
 
+impl ArtifactBatch {
+    pub fn record(&self, kind: ArtifactKind, id: usize) -> Option<&ArtifactRecord> {
+        self.records
+            .iter()
+            .find(|record| record.kind == kind && record.id == Some(id))
+    }
+
+    pub fn plan(&self, kind: crate::CommandKind, id: usize) -> Option<&InvocationPlan> {
+        self.plans
+            .iter()
+            .find(|plan| plan.kind == kind && plan.obligation_id == Some(id))
+    }
+}
+
 #[cfg(feature = "std")]
 #[derive(Debug, Clone)]
 pub struct ArtifactLayout {
@@ -109,6 +196,207 @@ impl ArtifactLayout {
             root,
         }
     }
+
+    /// Validate that every layout directory is representable as UTF-8 and
+    /// lexically contained under the root without parent traversal or reserved
+    /// project-file collisions.
+    pub fn validate(&self) -> Result<(), ArtifactError> {
+        if self.root.to_str().is_none() {
+            return Err(ArtifactError::NonUtf8Root);
+        }
+        for (field, path) in [
+            ("smt_dir", &self.smt_dir),
+            ("lean_dir", &self.lean_dir),
+            ("kani_dir", &self.kani_dir),
+        ] {
+            if path.to_str().is_none() {
+                return Err(ArtifactError::NonUtf8Dir { field });
+            }
+        }
+        if self.root.as_os_str().is_empty() {
+            return Err(ArtifactError::InvalidLayout {
+                reason: "root is empty".into(),
+            });
+        }
+        validate_raw_layout_components(&self.root, "root")?;
+        let root = normalize_layout_path(&self.root, "root")?;
+        for (field, path) in [
+            ("smt_dir", &self.smt_dir),
+            ("lean_dir", &self.lean_dir),
+            ("kani_dir", &self.kani_dir),
+        ] {
+            if path.as_os_str().is_empty() {
+                return Err(ArtifactError::InvalidLayout {
+                    reason: format!("{field} is empty"),
+                });
+            }
+            validate_raw_layout_components(path, field)?;
+            let normalized = normalize_layout_path(path, field)?;
+            let relative =
+                normalized
+                    .strip_prefix(&root)
+                    .map_err(|_| ArtifactError::InvalidLayout {
+                        reason: format!("{field} is not contained under the artifact root"),
+                    })?;
+            validate_relative_layout_dir(relative, field)?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(feature = "std")]
+fn validate_raw_layout_components(path: &Path, field: &str) -> Result<(), ArtifactError> {
+    if crate::command::path_has_raw_component(path, ".") {
+        return Err(ArtifactError::InvalidLayout {
+            reason: format!("{field} contains a . component"),
+        });
+    }
+    if crate::command::path_has_raw_component(path, "..") {
+        return Err(ArtifactError::InvalidLayout {
+            reason: format!("{field} contains a .. component"),
+        });
+    }
+    Ok(())
+}
+
+#[cfg(feature = "std")]
+fn normalize_layout_path(path: &Path, field: &str) -> Result<PathBuf, ArtifactError> {
+    let mut normalized = PathBuf::new();
+    for component in path.components() {
+        match component {
+            std::path::Component::CurDir => {
+                return Err(ArtifactError::InvalidLayout {
+                    reason: format!("{field} contains a . component"),
+                });
+            }
+            std::path::Component::ParentDir => {
+                return Err(ArtifactError::InvalidLayout {
+                    reason: format!("{field} contains a .. component"),
+                });
+            }
+            std::path::Component::RootDir
+            | std::path::Component::Prefix(_)
+            | std::path::Component::Normal(_) => normalized.push(component.as_os_str()),
+        }
+    }
+    Ok(normalized)
+}
+
+#[cfg(feature = "std")]
+fn validate_relative_layout_dir(relative: &Path, field: &str) -> Result<(), ArtifactError> {
+    let mut first = true;
+    for component in relative.components() {
+        let std::path::Component::Normal(name) = component else {
+            return Err(ArtifactError::InvalidLayout {
+                reason: format!("{field} contains a non-normal relative component"),
+            });
+        };
+        let name = name.to_str().ok_or_else(|| ArtifactError::InvalidLayout {
+            reason: format!("{field} contains a non-UTF-8 component"),
+        })?;
+        if name == "lakefile.lean" || name == "lean-toolchain" {
+            return Err(ArtifactError::InvalidLayout {
+                reason: format!("{field} uses a reserved project path component"),
+            });
+        }
+        if name.chars().any(char::is_control) {
+            return Err(ArtifactError::InvalidLayout {
+                reason: format!("{field} contains control characters"),
+            });
+        }
+        if first && name.starts_with('-') {
+            return Err(ArtifactError::InvalidLayout {
+                reason: format!("{field} is option-shaped"),
+            });
+        }
+        first = false;
+    }
+    Ok(())
+}
+
+#[cfg(feature = "std")]
+fn validate_layout_module(layout: &ArtifactLayout, module_name: &str) -> Result<(), ArtifactError> {
+    let root = normalize_layout_path(&layout.root, "root")?;
+    let lean_dir = normalize_layout_path(&layout.lean_dir, "lean_dir")?;
+    let relative_dir = lean_dir
+        .strip_prefix(&root)
+        .map_err(|_| ArtifactError::InvalidLayout {
+            reason: "lean_dir is not contained under the artifact root".into(),
+        })?;
+    let relative_module = relative_dir.join(format!("{module_name}.lean"));
+    crate::command::validate_relative_lean_module(&relative_module).map_err(|error| {
+        ArtifactError::InvalidLayout {
+            reason: error.to_string(),
+        }
+    })
+}
+
+#[cfg(feature = "std")]
+fn preflight_generated_paths(
+    bundle: &ObligationBundle,
+    layout: &ArtifactLayout,
+    lean_module_name: &str,
+) -> Result<(), ArtifactError> {
+    let root = normalize_layout_path(&layout.root, "root")?;
+    let smt_dir = normalize_layout_path(&layout.smt_dir, "smt_dir")?;
+    let lean_dir = normalize_layout_path(&layout.lean_dir, "lean_dir")?;
+    let kani_dir = normalize_layout_path(&layout.kani_dir, "kani_dir")?;
+    let configured_dirs = [
+        ("root", root.as_path()),
+        ("smt_dir", smt_dir.as_path()),
+        ("lean_dir", lean_dir.as_path()),
+        ("kani_dir", kani_dir.as_path()),
+    ];
+    let mut generated = Vec::new();
+    generated.push((
+        "Lean module",
+        lean_dir.join(format!("{lean_module_name}.lean")),
+    ));
+    generated.push((
+        "Lean manifest",
+        lean_dir.join(format!("{lean_module_name}.manifest.json")),
+    ));
+    generated.push(("lakefile", root.join("lakefile.lean")));
+    generated.push(("lean-toolchain", root.join("lean-toolchain")));
+    for (id, (name, _script)) in export_smt_bundle(bundle)
+        .map_err(ArtifactError::Invalid)?
+        .into_iter()
+        .enumerate()
+    {
+        let sanitized = sanitize_file_name(&name);
+        generated.push((
+            "SMT script",
+            smt_dir.join(format!("{id:04}-{sanitized}.smt2")),
+        ));
+    }
+    for (id, obligation) in bundle.obligations().iter().enumerate() {
+        let harness = match crate::kani::build_kani_harness(obligation) {
+            Ok(harness) => harness,
+            Err(ObligationError::UnsupportedExport {
+                backend: "kani", ..
+            }) => continue,
+            Err(error) => return Err(ArtifactError::Invalid(error)),
+        };
+        let sanitized = sanitize_file_name(&harness.harness_name);
+        generated.push((
+            "Kani harness",
+            kani_dir.join(format!("{id:04}-{sanitized}.rs")),
+        ));
+    }
+    for (label, path) in generated {
+        for (field, directory) in configured_dirs {
+            if path == directory || directory.starts_with(&path) {
+                return Err(ArtifactError::InvalidLayout {
+                    reason: format!(
+                        "generated {label} path {} conflicts with configured {field} directory {}",
+                        path.display(),
+                        directory.display()
+                    ),
+                });
+            }
+        }
+    }
+    Ok(())
 }
 
 impl LeanManifestReportFiles {
@@ -175,17 +463,11 @@ impl LeanManifest {
     }
 
     pub fn to_json(&self) -> String {
-        fn esc(s: &str) -> String {
-            s.replace('\\', "\\\\")
-                .replace('"', "\\\"")
-                .replace('\n', "\\n")
-        }
-
         let import_entries = self
             .prelude
             .imports
             .iter()
-            .map(|import| format!("\"{}\"", esc(import)))
+            .map(|import| format!("\"{}\"", crate::json::escape_string(import)))
             .collect::<Vec<_>>()
             .join(",");
 
@@ -196,8 +478,8 @@ impl LeanManifest {
             .map(|alias| {
                 format!(
                     "{{\"alias\":\"{}\",\"target\":\"{}\"}}",
-                    esc(&alias.alias),
-                    esc(&alias.target)
+                    crate::json::escape_string(&alias.alias),
+                    crate::json::escape_string(&alias.target)
                 )
             })
             .collect::<Vec<_>>()
@@ -209,9 +491,9 @@ impl LeanManifest {
             .map(|theorem| {
                 format!(
                     "{{\"obligation_name\":\"{}\",\"theorem_name\":\"{}\",\"witness_ref\":\"{}\",\"declaration_start_line\":{},\"declaration_end_line\":{}}}",
-                    esc(&theorem.obligation_name),
-                    esc(&theorem.theorem_name),
-                    esc(&theorem.witness_ref),
+                    crate::json::escape_string(&theorem.obligation_name),
+                    crate::json::escape_string(&theorem.theorem_name),
+                    crate::json::escape_string(&theorem.witness_ref),
                     theorem.declaration_start_line,
                     theorem.declaration_end_line
                 )
@@ -225,14 +507,14 @@ impl LeanManifest {
             .map(|report_files| {
                 let mut json = format!(
                     "\"report_files\":{{\"schema_version\":\"{}\",\"json_path\":\"{}\",\"markdown_path\":\"{}\"",
-                    esc(&report_files.schema_version),
-                    esc(&report_files.json_path),
-                    esc(&report_files.markdown_path)
+                    crate::json::escape_string(&report_files.schema_version),
+                    crate::json::escape_string(&report_files.json_path),
+                    crate::json::escape_string(&report_files.markdown_path)
                 );
                 if let Some(path) = &report_files.lean_diagnostics_json_path {
                     json.push_str(&format!(
                         ",\"lean_diagnostics_json_path\":\"{}\"",
-                        esc(path)
+                        crate::json::escape_string(path)
                     ));
                 }
                 json.push('}');
@@ -242,10 +524,10 @@ impl LeanManifest {
 
         let mut json = format!(
             "{{\"schema_version\":\"{}\",\"module_name\":\"{}\",\"project\":{{\"package_name\":\"{}\",\"toolchain\":\"{}\",\"requires_mathlib\":{}}},\"prelude\":{{\"imports\":[{}],\"aliases\":[{}]}},\"theorems\":[{}]",
-            esc(&self.schema_version),
-            esc(&self.module_name),
-            esc(&self.project.package_name),
-            esc(&self.project.toolchain),
+            crate::json::escape_string(&self.schema_version),
+            crate::json::escape_string(&self.module_name),
+            crate::json::escape_string(&self.project.package_name),
+            crate::json::escape_string(&self.project.toolchain),
             self.project.requires_mathlib,
             import_entries,
             alias_entries,
@@ -267,7 +549,40 @@ pub fn write_bundle_artifacts(
     lean_module_name: &str,
     smt: &SmtConfig,
     lean: &LeanConfig,
-) -> std::io::Result<ArtifactBatch> {
+) -> Result<ArtifactBatch, ArtifactError> {
+    bundle.validate().map_err(ArtifactError::Invalid)?;
+    layout.validate()?;
+    validate_lean_module_name(lean_module_name)?;
+    validate_layout_module(layout, lean_module_name)?;
+    preflight_generated_paths(bundle, layout, lean_module_name)?;
+    let lean_export =
+        export_lean_bundle_structured(lean_module_name, bundle).map_err(ArtifactError::Invalid)?;
+    let lean_project = lean_export.project();
+    let lean_manifest = LeanManifest::from_export(&lean_export, &lean_project);
+    let lean_path = layout.lean_dir.join(format!("{lean_module_name}.lean"));
+    let lean_plan = InvocationPlan::lean_in_project(lean, &lean_path, &layout.root)?;
+    let theorem_digests = bundle
+        .obligations()
+        .iter()
+        .map(obligation_digest)
+        .collect::<Vec<_>>();
+    let module_digest = sha256_hex(lean_export.source.as_bytes());
+    let input_digests = match lean.driver {
+        LeanDriver::Direct => vec![module_digest],
+        LeanDriver::LakeEnv => vec![
+            module_digest,
+            sha256_hex(lean_project.render_lakefile().as_bytes()),
+            sha256_hex(lean_project.render_toolchain().as_bytes()),
+        ],
+        LeanDriver::LakeBuild => {
+            return Err(ArtifactError::Invocation(
+                InvocationError::UnsupportedDriver {
+                    driver: "LakeBuild",
+                    reason: "the runner cannot bind a project build to one module; use LakeEnv or Direct",
+                },
+            ));
+        }
+    };
     fs::create_dir_all(&layout.smt_dir)?;
     fs::create_dir_all(&layout.lean_dir)?;
     fs::create_dir_all(&layout.kani_dir)?;
@@ -276,35 +591,79 @@ pub fn write_bundle_artifacts(
     let mut plans = Vec::new();
     let kani = KaniConfig::default();
 
-    for (name, script) in export_smt_bundle(bundle) {
-        let path = layout.smt_dir.join(format!("{name}.smt2"));
-        fs::write(&path, script)?;
-        plans.push(InvocationPlan::smt(smt, &path));
+    for (id, (name, script)) in export_smt_bundle(bundle)
+        .map_err(ArtifactError::Invalid)?
+        .into_iter()
+        .enumerate()
+    {
+        let sanitized = sanitize_file_name(&name);
+        let path = layout.smt_dir.join(format!("{id:04}-{sanitized}.smt2"));
+        fs::write(&path, &script)?;
+        let obligation = bundle.obligations().get(id).ok_or_else(|| {
+            ArtifactError::Invalid(ObligationError::UnsupportedExport {
+                backend: "artifact",
+                reason: format!("exported SMT script {id} has no obligation in the bundle"),
+            })
+        })?;
+        let binding = PlanBinding::for_statement_with_roles(
+            CommandKind::Smt,
+            id,
+            obligation_digest(obligation),
+            vec![sha256_hex(script.as_bytes())],
+            None,
+            None,
+        );
+        plans.push(
+            InvocationPlan::smt(smt, &path)?
+                .with_obligation_id(id)
+                .bound(binding),
+        );
         records.push(ArtifactRecord {
+            id: Some(id),
             name,
-            path: path_to_string(&path),
+            path: path_to_string(&path)?,
+            kind: ArtifactKind::Smt,
         });
     }
 
-    for harness in export_kani_bundle(bundle) {
-        let path = layout.kani_dir.join(format!("{}.rs", harness.harness_name));
-        fs::write(&path, harness.source)?;
-        plans.push(InvocationPlan::kani(&kani, &path, &harness.harness_name));
+    for (id, obligation) in bundle.obligations().iter().enumerate() {
+        let harness = match crate::kani::build_kani_harness(obligation) {
+            Ok(harness) => harness,
+            Err(ObligationError::UnsupportedExport {
+                backend: "kani", ..
+            }) => continue,
+            Err(error) => return Err(ArtifactError::Invalid(error)),
+        };
+        let sanitized = sanitize_file_name(&harness.harness_name);
+        let path = layout.kani_dir.join(format!("{id:04}-{sanitized}.rs"));
+        fs::write(&path, &harness.source)?;
+        let binding = PlanBinding::for_statement_with_roles(
+            CommandKind::Kani,
+            id,
+            obligation_digest(obligation),
+            vec![sha256_hex(harness.source.as_bytes())],
+            None,
+            Some(harness.harness_name.clone()),
+        );
+        plans.push(
+            InvocationPlan::kani(&kani, &path, &harness.harness_name)?
+                .with_obligation_id(id)
+                .bound(binding),
+        );
         records.push(ArtifactRecord {
+            id: Some(id),
             name: format!("{}_kani", harness.obligation_name),
-            path: path_to_string(&path),
+            path: path_to_string(&path)?,
+            kind: ArtifactKind::Kani,
         });
     }
 
-    let lean_export = export_lean_bundle_structured(lean_module_name, bundle);
-    let lean_project = lean_export.project();
-    let lean_manifest = LeanManifest::from_export(&lean_export, &lean_project);
-    let lean_path = layout.lean_dir.join(format!("{lean_module_name}.lean"));
     fs::write(&lean_path, &lean_export.source)?;
-    plans.push(InvocationPlan::lean(lean, &lean_path));
     records.push(ArtifactRecord {
+        id: None,
         name: lean_module_name.into(),
-        path: path_to_string(&lean_path),
+        path: path_to_string(&lean_path)?,
+        kind: ArtifactKind::Lean,
     });
 
     let manifest_path = layout
@@ -312,26 +671,49 @@ pub fn write_bundle_artifacts(
         .join(format!("{lean_module_name}.manifest.json"));
     fs::write(&manifest_path, lean_manifest.to_json())?;
     records.push(ArtifactRecord {
+        id: None,
         name: format!("{lean_module_name}_manifest"),
-        path: path_to_string(&manifest_path),
+        path: path_to_string(&manifest_path)?,
+        kind: ArtifactKind::Lean,
     });
 
     let lakefile_path = layout.root.join("lakefile.lean");
-    fs::write(&lakefile_path, lean_project.render_lakefile())?;
+    fs::write(&lakefile_path, lean_project.render_lakefile()).map_err(|error| {
+        ArtifactError::Io(format!(
+            "cannot write project input {}: {error}",
+            lakefile_path.display()
+        ))
+    })?;
     records.push(ArtifactRecord {
+        id: None,
         name: "lakefile".into(),
-        path: path_to_string(&lakefile_path),
+        path: path_to_string(&lakefile_path)?,
+        kind: ArtifactKind::Lean,
     });
 
     let toolchain_path = layout.root.join("lean-toolchain");
-    fs::write(&toolchain_path, lean_project.render_toolchain())?;
+    fs::write(&toolchain_path, lean_project.render_toolchain()).map_err(|error| {
+        ArtifactError::Io(format!(
+            "cannot write project input {}: {error}",
+            toolchain_path.display()
+        ))
+    })?;
     records.push(ArtifactRecord {
+        id: None,
         name: "lean_toolchain".into(),
-        path: path_to_string(&toolchain_path),
+        path: path_to_string(&toolchain_path)?,
+        kind: ArtifactKind::Lean,
     });
 
+    plans.push(lean_plan.bound(PlanBinding::for_module_with_identity(
+        input_digests,
+        theorem_digests,
+        lean.driver,
+        lean_export.module_name.clone(),
+    )));
+
     Ok(ArtifactBatch {
-        root: path_to_string(&layout.root),
+        root: path_to_string(&layout.root)?,
         records,
         plans,
         lean_export: Some(lean_export),
@@ -347,72 +729,192 @@ pub fn dry_run_bundle_artifacts(
     lean_module_name: &str,
     smt: &SmtConfig,
     lean: &LeanConfig,
-) -> ArtifactBatch {
+) -> Result<ArtifactBatch, ArtifactError> {
+    bundle.validate().map_err(ArtifactError::Invalid)?;
+    layout.validate()?;
+    validate_lean_module_name(lean_module_name)?;
+    validate_layout_module(layout, lean_module_name)?;
+    preflight_generated_paths(bundle, layout, lean_module_name)?;
     let mut records = Vec::new();
     let mut plans = Vec::new();
     let kani = KaniConfig::default();
 
-    for (name, _) in export_smt_bundle(bundle) {
-        let path = layout.smt_dir.join(format!("{name}.smt2"));
-        plans.push(InvocationPlan::smt(smt, &path));
+    for (id, (name, script)) in export_smt_bundle(bundle)
+        .map_err(ArtifactError::Invalid)?
+        .into_iter()
+        .enumerate()
+    {
+        let sanitized = sanitize_file_name(&name);
+        let path = layout.smt_dir.join(format!("{id:04}-{sanitized}.smt2"));
+        let obligation = bundle.obligations().get(id).ok_or_else(|| {
+            ArtifactError::Invalid(ObligationError::UnsupportedExport {
+                backend: "artifact",
+                reason: format!("exported SMT script {id} has no obligation in the bundle"),
+            })
+        })?;
+        let binding = PlanBinding::for_statement_with_roles(
+            CommandKind::Smt,
+            id,
+            obligation_digest(obligation),
+            vec![sha256_hex(script.as_bytes())],
+            None,
+            None,
+        );
+        plans.push(
+            InvocationPlan::smt(smt, &path)?
+                .with_obligation_id(id)
+                .bound(binding),
+        );
         records.push(ArtifactRecord {
+            id: Some(id),
             name,
-            path: path_to_string(&path),
+            path: path_to_string(&path)?,
+            kind: ArtifactKind::Smt,
         });
     }
 
-    for harness in export_kani_bundle(bundle) {
-        let path = layout.kani_dir.join(format!("{}.rs", harness.harness_name));
-        plans.push(InvocationPlan::kani(&kani, &path, &harness.harness_name));
+    for (id, obligation) in bundle.obligations().iter().enumerate() {
+        let harness = match crate::kani::build_kani_harness(obligation) {
+            Ok(harness) => harness,
+            Err(ObligationError::UnsupportedExport {
+                backend: "kani", ..
+            }) => continue,
+            Err(error) => return Err(ArtifactError::Invalid(error)),
+        };
+        let sanitized = sanitize_file_name(&harness.harness_name);
+        let path = layout.kani_dir.join(format!("{id:04}-{sanitized}.rs"));
+        let binding = PlanBinding::for_statement_with_roles(
+            CommandKind::Kani,
+            id,
+            obligation_digest(obligation),
+            vec![sha256_hex(harness.source.as_bytes())],
+            None,
+            Some(harness.harness_name.clone()),
+        );
+        plans.push(
+            InvocationPlan::kani(&kani, &path, &harness.harness_name)?
+                .with_obligation_id(id)
+                .bound(binding),
+        );
         records.push(ArtifactRecord {
+            id: Some(id),
             name: format!("{}_kani", harness.obligation_name),
-            path: path_to_string(&path),
+            path: path_to_string(&path)?,
+            kind: ArtifactKind::Kani,
         });
     }
 
-    let lean_export = export_lean_bundle_structured(lean_module_name, bundle);
+    let lean_export =
+        export_lean_bundle_structured(lean_module_name, bundle).map_err(ArtifactError::Invalid)?;
     let lean_project = lean_export.project();
     let lean_manifest = LeanManifest::from_export(&lean_export, &lean_project);
     let lean_path = layout.lean_dir.join(format!("{lean_module_name}.lean"));
-    plans.push(InvocationPlan::lean(lean, &lean_path));
+    let lean_plan = InvocationPlan::lean_in_project(lean, &lean_path, &layout.root)?;
+    let theorem_digests = bundle
+        .obligations()
+        .iter()
+        .map(obligation_digest)
+        .collect::<Vec<_>>();
+    let module_digest = sha256_hex(lean_export.source.as_bytes());
+    let input_digests = match lean.driver {
+        LeanDriver::Direct => vec![module_digest],
+        LeanDriver::LakeEnv => vec![
+            module_digest,
+            sha256_hex(lean_project.render_lakefile().as_bytes()),
+            sha256_hex(lean_project.render_toolchain().as_bytes()),
+        ],
+        LeanDriver::LakeBuild => {
+            return Err(ArtifactError::Invocation(
+                InvocationError::UnsupportedDriver {
+                    driver: "LakeBuild",
+                    reason: "the runner cannot bind a project build to one module; use LakeEnv or Direct",
+                },
+            ));
+        }
+    };
+    plans.push(lean_plan.bound(PlanBinding::for_module_with_identity(
+        input_digests,
+        theorem_digests,
+        lean.driver,
+        lean_export.module_name.clone(),
+    )));
     records.push(ArtifactRecord {
+        id: None,
         name: lean_module_name.into(),
-        path: path_to_string(&lean_path),
+        path: path_to_string(&lean_path)?,
+        kind: ArtifactKind::Lean,
     });
 
     let manifest_path = layout
         .lean_dir
         .join(format!("{lean_module_name}.manifest.json"));
     records.push(ArtifactRecord {
+        id: None,
         name: format!("{lean_module_name}_manifest"),
-        path: path_to_string(&manifest_path),
+        path: path_to_string(&manifest_path)?,
+        kind: ArtifactKind::Lean,
     });
 
     let lakefile_path = layout.root.join("lakefile.lean");
     records.push(ArtifactRecord {
+        id: None,
         name: "lakefile".into(),
-        path: path_to_string(&lakefile_path),
+        path: path_to_string(&lakefile_path)?,
+        kind: ArtifactKind::Lean,
     });
 
     let toolchain_path = layout.root.join("lean-toolchain");
     records.push(ArtifactRecord {
+        id: None,
         name: "lean_toolchain".into(),
-        path: path_to_string(&toolchain_path),
+        path: path_to_string(&toolchain_path)?,
+        kind: ArtifactKind::Lean,
     });
 
-    ArtifactBatch {
-        root: path_to_string(&layout.root),
+    Ok(ArtifactBatch {
+        root: path_to_string(&layout.root)?,
         records,
         plans,
         lean_export: Some(lean_export),
         lean_project: Some(lean_project),
         lean_manifest: Some(lean_manifest),
-    }
+    })
 }
 
 #[cfg(feature = "std")]
-fn path_to_string(path: &Path) -> String {
-    path.to_string_lossy().into_owned()
+fn validate_lean_module_name(name: &str) -> Result<(), ArtifactError> {
+    if name.is_empty()
+        || name == "."
+        || name == ".."
+        || name.contains('/')
+        || name.contains('\\')
+        || name.contains(std::path::MAIN_SEPARATOR)
+    {
+        Err(ArtifactError::InvalidModuleName(name.to_string()))
+    } else {
+        Ok(())
+    }
+}
+
+fn sanitize_file_name(name: &str) -> String {
+    name.chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || matches!(ch, '_' | '.' | '-') {
+                ch
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
+#[cfg(feature = "std")]
+fn path_to_string(path: &Path) -> Result<String, ArtifactError> {
+    path.to_str()
+        .map(str::to_string)
+        .ok_or_else(|| ArtifactError::NonUtf8Path {
+            path: path.to_path_buf(),
+        })
 }
 
 #[cfg(test)]
@@ -424,7 +926,9 @@ mod tests {
     #[test]
     fn dry_run_creates_expected_paths_and_plans() {
         let sig = AlgebraicSignature::monoid(Sort::Int, "combine", "e");
-        let bundle = ObligationBundle::monoid("sum", Origin::new("karpal-core", "Sum<i32>"), &sig);
+        let bundle =
+            ObligationBundle::monoid_in("sum", Origin::new("karpal-core", "Sum<i32>"), &sig)
+                .expect("roles should resolve");
         let layout = ArtifactLayout::new("target/karpal-verify-test");
         let batch = dry_run_bundle_artifacts(
             &bundle,
@@ -432,21 +936,17 @@ mod tests {
             "KarpalVerify",
             &SmtConfig::default(),
             &LeanConfig::default().with_driver(crate::LeanDriver::LakeEnv),
-        );
+        )
+        .expect("dry run artifacts should be created");
 
-        assert_eq!(batch.records.len(), 10);
-        assert_eq!(batch.plans.len(), 7);
-        assert!(
-            batch
-                .records
-                .iter()
-                .any(|r| r.path.ends_with("kani/associativity.rs"))
-        );
+        assert_eq!(batch.records.len(), 7);
+        assert_eq!(batch.plans.len(), 4);
+        assert!(batch.records.iter().all(|r| !r.path.contains("/kani/")));
         assert!(
             batch
                 .plans
                 .iter()
-                .any(|plan| plan.kind == crate::CommandKind::Kani)
+                .all(|plan| plan.kind != crate::CommandKind::Kani)
         );
         assert!(
             batch
@@ -501,11 +1001,13 @@ mod tests {
     fn write_bundle_artifacts_writes_files() {
         let sig = AlgebraicSignature::semigroup(Sort::Int, "combine");
         let bundle =
-            ObligationBundle::semigroup("sum", Origin::new("karpal-core", "Sum<i32>"), &sig);
-        let temp = std::env::temp_dir().join("karpal_verify_artifacts_test");
-        if temp.exists() {
-            let _ = fs::remove_dir_all(&temp);
-        }
+            ObligationBundle::semigroup_in("sum", Origin::new("karpal-core", "Sum<i32>"), &sig)
+                .expect("roles should resolve");
+        let pid = std::process::id();
+        let temp = crate::fixture::claim_unique("artifacts-write", |id| {
+            let base = format!("karpal-verify-artifacts-test-{pid}");
+            std::env::temp_dir().join(crate::fixture::candidate_name(&base, id))
+        });
         let layout = ArtifactLayout::new(&temp);
 
         let batch = write_bundle_artifacts(
@@ -526,12 +1028,24 @@ mod tests {
         assert!(batch.lean_export.is_some());
         assert!(batch.lean_project.is_some());
         assert!(batch.lean_manifest.is_some());
-        let manifest = fs::read_to_string(temp.join("lean").join("KarpalVerify.manifest.json"))
-            .expect("lean manifest should be readable");
+        let manifest =
+            fs::read_to_string(temp.path().join("lean").join("KarpalVerify.manifest.json"))
+                .expect("lean manifest should be readable");
         assert!(manifest.contains("\"schema_version\":\"1\""));
-        assert!(temp.join("lakefile.lean").exists());
-        assert!(temp.join("lean-toolchain").exists());
+        assert!(temp.path().join("lakefile.lean").exists());
+        assert!(temp.path().join("lean-toolchain").exists());
+    }
 
-        let _ = fs::remove_dir_all(&temp);
+    #[cfg(all(feature = "std", unix))]
+    #[test]
+    fn record_path_non_utf8_is_a_typed_artifact_error() {
+        use std::ffi::OsString;
+        use std::os::unix::ffi::OsStringExt;
+
+        let bad = PathBuf::from(OsString::from_vec(b"record-\xff".to_vec()));
+        match path_to_string(&bad) {
+            Err(ArtifactError::NonUtf8Path { path }) => assert_eq!(path, bad),
+            other => panic!("expected typed NonUtf8Path, got {other:?}"),
+        }
     }
 }

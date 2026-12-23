@@ -1,0 +1,476 @@
+{
+  "schema": "u36-evidence/2",
+  "scope": {
+    "production_source_changes": false,
+    "test_behavior_changes": false,
+    "external_provers": false
+  },
+  "historical_u31": {
+    "base": "2453b82d0eac9125e8d84b4a8eeaed97ad152477",
+    "head": "4312216c1cf855edad54e21ec7da8353e7b9418e",
+    "extraction": {
+      "path": "docs/plans/u31-mutations/api-records.json",
+      "sha256": "e2bcbc853b7f7627f98d62edc71574d8a53db4ed6fb9134a94833ab2cc474e02",
+      "counts": {
+        "raw": 295,
+        "production": 276,
+        "fixture": 19,
+        "raw_by_side": {
+          "+": 238,
+          "-": 57
+        },
+        "production_by_side": {
+          "+": 219,
+          "-": 57
+        },
+        "fixture_by_side": {
+          "+": 19,
+          "-": 0
+        }
+      },
+      "classification": {
+        "production_totals": {
+          "addition": 138,
+          "breaking": 128,
+          "not-a-change": 10
+        },
+        "fixture_totals": {
+          "test-fixture-non-api": 19
+        },
+        "corrections": [
+          {
+            "row_id": "P245",
+            "file": "karpal-verify/src/runner.rs",
+            "side": "-",
+            "occurrence": 4,
+            "from": "not-a-change",
+            "to": "breaking",
+            "migration_id": "B05"
+          },
+          {
+            "row_id": "P251",
+            "file": "karpal-verify/src/runner.rs",
+            "side": "+",
+            "occurrence": 41,
+            "from": "not-a-change",
+            "to": "breaking",
+            "migration_id": "B05"
+          }
+        ]
+      }
+    },
+    "plan_path": "docs/plans/audit-0.10-karpal-verify-u31.md",
+    "ledger_path": "docs/plans/audit-0.10-karpal-verify-u31-mutation-ledger.md",
+    "map_path": "docs/plans/audit-0.10-karpal-verify-u23-map.md"
+  },
+  "incremental_u36": {
+    "base": "4312216c1cf855edad54e21ec7da8353e7b9418e",
+    "head": "1fac76f21098c0d5ca2c0cceb94a5f1dbb7dddc2",
+    "extraction": {
+      "path": "docs/plans/u36-mutations/api-records.json",
+      "sha256": "e9f332a14e731bf0e3f2f0c9ae13a3f6b679607506c6868fdd4c7610770c1e38",
+      "counts": {
+        "raw": 3,
+        "production": 3,
+        "fixture": 0,
+        "raw_by_side": {
+          "+": 3,
+          "-": 0
+        },
+        "production_by_side": {
+          "+": 3,
+          "-": 0
+        },
+        "fixture_by_side": {
+          "+": 0,
+          "-": 0
+        }
+      },
+      "production_totals": {
+        "addition": 3,
+        "breaking": 0,
+        "not-a-change": 0
+      }
+    }
+  },
+  "declaration_oracle": {
+    "script": "docs/plans/u36-mutations/declaration_oracle.py",
+    "files": [
+      "karpal-verify/src/json.rs",
+      "karpal-verify/src/kani.rs",
+      "karpal-verify/src/obligation.rs",
+      "karpal-verify/src/report.rs",
+      "karpal-verify/src/runner.rs",
+      "karpal-verify/src/smt.rs",
+      "karpal-verify/src/trust.rs"
+    ],
+    "headers": {
+      "base": 147,
+      "head": 147,
+      "changed": 0,
+      "per_file": {
+        "karpal-verify/src/json.rs": 9,
+        "karpal-verify/src/kani.rs": 2,
+        "karpal-verify/src/obligation.rs": 63,
+        "karpal-verify/src/report.rs": 27,
+        "karpal-verify/src/runner.rs": 28,
+        "karpal-verify/src/smt.rs": 3,
+        "karpal-verify/src/trust.rs": 15
+      }
+    },
+    "continuation_mutation_control": {
+      "detected": true,
+      "pub_line_regex_matches": 0,
+      "anchor_file": "karpal-verify/src/json.rs",
+      "anchor_function": "decode_top_level_string_field_with_work"
+    },
+    "script_sha256": "9693b3d57dd0dcfec84ad485ef49512feebada39c085aa53fc37d31d553c32a5",
+    "result_path": "docs/plans/u36-mutations/source-results/declaration.json",
+    "result_sha256": "cd263929c19c8e8840d6559726f175609002dbbd3fcc4f7ed2fcb0ab6f1c226c"
+  },
+  "behavior_oracle": {
+    "script": "docs/plans/u36-mutations/behavior_oracle.py",
+    "function": "parse_smt_status",
+    "signature": "parse_smt_status(stdout: &str) -> Option<ExecutionStatus>",
+    "signature_unchanged": true,
+    "inputs": {
+      "multi": "sat\nunsat",
+      "unsupported": "unsupported"
+    },
+    "base": {
+      "revision": "2453b82d0eac9125e8d84b4a8eeaed97ad152477",
+      "outputs": {
+        "multi": "Some(Unsat)",
+        "unsupported": "None"
+      }
+    },
+    "historical_map_head": {
+      "revision": "4312216c1cf855edad54e21ec7da8353e7b9418e",
+      "outputs": {
+        "multi": "Some(Sat)",
+        "unsupported": "Some(Unknown)"
+      }
+    },
+    "final": {
+      "revision": "1fac76f21098c0d5ca2c0cceb94a5f1dbb7dddc2",
+      "outputs": {
+        "multi": "Some(Sat)",
+        "unsupported": "Some(Unknown)"
+      }
+    },
+    "script_sha256": "07066ed92d956679bc7f3fde7a46657ff3063a0f6def53ebb8577d44b27ddcdc",
+    "result_path": "docs/plans/u36-mutations/source-results/behavior.json",
+    "result_sha256": "3e9f9d548eeea7af4d7e93b25289ab90b3cc45c6f85eb713c323ab2778d5330c"
+  },
+  "parse_status_mappings": {
+    "migration_id": "B05",
+    "base_revision": "2453b82d0eac9125e8d84b4a8eeaed97ad152477",
+    "final_revision": "1fac76f21098c0d5ca2c0cceb94a5f1dbb7dddc2",
+    "historical_map_head_revision": "4312216c1cf855edad54e21ec7da8353e7b9418e",
+    "pairs": [
+      {
+        "label": "multi",
+        "input": "sat\nunsat",
+        "base": "Some(Unsat)",
+        "final": "Some(Sat)"
+      },
+      {
+        "label": "unsupported",
+        "input": "unsupported",
+        "base": "None",
+        "final": "Some(Unknown)"
+      }
+    ]
+  },
+  "api_inventory": {
+    "additive_rows": [
+      {
+        "id": "A01",
+        "item": "JsonTranscriptPolicy",
+        "file": "karpal-verify/src/json.rs",
+        "side": "+",
+        "occurrence": 1,
+        "classification": "addition",
+        "destination": "`json::JsonTranscriptPolicy` added (U33)"
+      },
+      {
+        "id": "A02",
+        "item": "admission",
+        "file": "karpal-verify/src/json.rs",
+        "side": "+",
+        "occurrence": 2,
+        "classification": "addition",
+        "destination": "`json::JsonTranscriptPolicy` added (U33)"
+      },
+      {
+        "id": "A03",
+        "item": "error_marker",
+        "file": "karpal-verify/src/json.rs",
+        "side": "+",
+        "occurrence": 3,
+        "classification": "addition",
+        "destination": "`json::JsonTranscriptPolicy` added (U33)"
+      }
+    ],
+    "derives": {
+      "id": "I03",
+      "symbol": "JsonTranscriptPolicy",
+      "traits": [
+        "Debug",
+        "Clone",
+        "Copy",
+        "PartialEq",
+        "Eq",
+        "Default"
+      ],
+      "root_reexport": false,
+      "classification": "addition",
+      "destination": "`json::JsonTranscriptPolicy` added (U33)"
+    },
+    "non_regex_inventory": [
+      {
+        "id": "I01",
+        "group": "Multiline public signatures",
+        "location": "`karpal-verify/src/{json,kani,obligation,report,runner,smt,trust}.rs`; complete-declaration oracle `u36-mutations/declaration_oracle.py`",
+        "classification": "no-change",
+        "destination": "Complete-declaration comparison of all 147 public function headers (9/2/63/27/28/3/15) found 0 changed; separate from regex extraction of changed `pub` lines."
+      },
+      {
+        "id": "I02",
+        "group": "Public enum variants/payloads",
+        "location": "`karpal-verify/src/report.rs`, `json.rs`, `runner.rs`",
+        "classification": "no-change",
+        "destination": "No public enum variant/payload edited; `MappingValidation` is a private report helper and `Frame::Object` is a private JSON parser field."
+      },
+      {
+        "id": "I03",
+        "group": "Public trait impls / derives",
+        "location": "`json.rs::JsonTranscriptPolicy` (`Debug, Clone, Copy, PartialEq, Eq, Default`)",
+        "classification": "addition",
+        "destination": "`json::JsonTranscriptPolicy` added (U33)"
+      },
+      {
+        "id": "I04",
+        "group": "Private trait impls / visibility",
+        "location": "private `obligation.rs` modules (`work_counters`, `candidate_state`, `ready_frontier`, `adjacency`), private report/json helpers",
+        "classification": "no-change",
+        "destination": "Types/helpers are private or `pub(super)`/`pub(crate)` (`decode_top_level_string_fields_with_policy`, `validate_direct_identity`, `validate_module_path_and_operand`, `is_prohibited_text_control`, `obligation_digest`); not exported API and no migration needed."
+      },
+      {
+        "id": "I05",
+        "group": "Root re-exports",
+        "location": "`karpal-verify/src/lib.rs` unchanged between base and head",
+        "classification": "no-change",
+        "destination": "No root re-export or member list changed; `JsonTranscriptPolicy` remains module-only at `karpal_verify::json`; no unexpected production API row."
+      }
+    ]
+  },
+  "behavior_records": [
+    {
+      "id": "B01",
+      "unit": "U32",
+      "statement": "Inert SMT metadata: `obligation.name`, `property` and `summary()` render as exactly one sanitized physical comment line each (prohibited controls replaced by `?`), so metadata cannot inject directives or promote false; ordinary SMT bytes and Lean's CR/LF refusal remain. Kani Rust strings and `// property:` comments are direction-safe/control-sanitized, preserving ordinary escaping and original assertion-message bytes.",
+      "destination": "backend literal and comment safety (U32)"
+    },
+    {
+      "id": "B02",
+      "unit": "U33",
+      "statement": "Streaming JSON transcript policy evaluates decoded string values (keys excluded) with ASCII-case-insensitive `sorry` admission and error markers, aggregates once per original physical record, commits no partial effects on malformed records, avoids duplicate error diagnostics when severity is `error`, and preserves strict top-level selection. Direct certificate issuance checks SMT/Kani position (`binding.position() == plan.obligation_id == Some(position)`) and Lean positions plus module path/operand identity after private rejection \u2192 unobserved \u2192 execution changed \u2192 unbound \u2192 not checking precedence.",
+      "destination": "streaming JSON transcript policy and direct-certificate identity (U33)"
+    },
+    {
+      "id": "B03",
+      "unit": "U34",
+      "statement": "Canonical attribution validates the complete ordered theorem map (all derived fields and both span endpoints), row identities/witnesses, per operation with no persistent cache; validation shared within each operation; refuses inconsistent maps as typed `theorem mapping` without reattribution, anchors transcript attribution to original evidence (observed receipt or non-dry matching artifact digest; dry runs do not drive row/module theorem failures), separates dry/transcript paths, and preserves receipt/statement/valid-prefix precedence.",
+      "destination": "report attribution integrity (U34)"
+    },
+    {
+      "id": "B04",
+      "unit": "U35",
+      "statement": "Borrowed deterministic validation uses borrowed adjacency and a deterministic ready frontier; Kani builds the reserved-name set once and passes it by reference; exact topological order, cycle/undeclared error behavior, Kani output bytes and error text are preserved; operation and allocation counters are isolated for counted-work bounds.",
+      "destination": "deterministic validation and Kani allocation work bounds (U35)"
+    },
+    {
+      "id": "B05",
+      "unit": "U36",
+      "statement": "Historical P245/P251 correction and explicit behavior-only migration: at base `2453b82d0eac9125e8d84b4a8eeaed97ad152477`, `parse_smt_status(\"sat\\nunsat\")` is `Some(Unsat)` and `parse_smt_status(\"unsupported\")` is `None`; at final head `1fac76f21098c0d5ca2c0cceb94a5f1dbb7dddc2` (and historical map head `4312216c`), `parse_smt_status(\"sat\\nunsat\")` is `Some(Sat)` and `parse_smt_status(\"unsupported\")` is `Some(Unknown)`.",
+      "destination": "`parse_smt_status` behavior-only migration (U36): `parse_smt_status(\"sat\\nunsat\")` base `Some(Unsat)` -> final HEAD `Some(Sat)`; `parse_smt_status(\"unsupported\")` base `None` -> final HEAD `Some(Unknown)`"
+    },
+    {
+      "id": "B06",
+      "unit": "U37",
+      "statement": "SMT renders each `Sort::Named(name)` through an injective deterministic allocated identifier disjoint from built-in `Bool`, `Int` and `Real`, declares each distinct named sort exactly once before variable/function declarations in deterministic first-use order, and preserves byte-identical built-in-only scripts, metadata safety and existing public signatures.",
+      "destination": "SMT named-sort semantics (U37)"
+    },
+    {
+      "id": "B07",
+      "unit": "U38",
+      "statement": "Lean diagnostic attribution validates source identity before physical-line fallback: direct paths whose module file identity matches the checked module and legitimate snapshot aliases whose filename encodes a matching digest prefix of at least eight hexadecimal characters of the source digest and matches the actual execution artifact or bound input digest attribute normally, while foreign files, unknown-file line-only fallback, digest-less snapshot prefixes and wrong-digest aliases are refused; raw module diagnostics and aggregate policy counts are preserved and certificate/receipt precedence is unchanged. Public signatures are unchanged, but the context-free legacy helpers `LeanOutput::theorem_diagnostics` and `LeanOutput::has_theorem_failure` changed behavior: they carry no module or digest identity, so physical-line-only attribution now fails closed; for an in-span diagnostic at `KarpalVerify.lean:10:2`, `theorem_diagnostics` goes from one result to none and `has_theorem_failure` from true to false. Callers needing module-aware attribution should use `LeanOutput::theorem_diagnostics_in_module` and `LeanOutput::has_theorem_failure_in_module`.",
+      "destination": "source-aware Lean diagnostic attribution (U38)",
+      "structured": {
+        "legacy_context_free_helpers": {
+          "theorem_diagnostics": "fails_closed",
+          "has_theorem_failure": "fails_closed"
+        },
+        "signatures_unchanged": true,
+        "alias_digest_prefix": {
+          "emitted_hex_chars": 16,
+          "min_hex_chars": 8
+        }
+      }
+    },
+    {
+      "id": "B08",
+      "unit": "U39",
+      "statement": "Test-harness fixture safety and integrity: predictable fixture roots are claimed with ownership markers and sentinel survival, a shared execution oracle covers read/assertion outcomes, the certificate test uses the writer-issued genuine 377-byte associativity script, and non-Unix/non-Linux Unix cfg projections compile and run; the failed-read class carries recorded residuals and U39 closed at achieved scope without meeting its zero-P1/P2 gate.",
+      "destination": "fixture safety and integrity at achieved scope (U39), residuals R1-R7 in audit-0.10-karpal-verify-u39.md"
+    }
+  ],
+  "source_results": {
+    "u32": {
+      "path": "docs/plans/u36-mutations/source-results/u32.json",
+      "accepted_source": "/tmp/verify-u32-mutations-v2/results.json",
+      "sha256": "bf786a2daab9ce71a93afb23376e819248130b1944142216ad22e081305f8d08",
+      "unit": "U32",
+      "behavior_id": "B01"
+    },
+    "u33": {
+      "path": "docs/plans/u36-mutations/source-results/u33.json",
+      "accepted_source": "/tmp/verify-u33-mutations-v1/results.json",
+      "sha256": "573c5f3c3401a1edfaee5e6b726a07edab6cd916d7a1b8b2139666520a1a0e8a",
+      "unit": "U33",
+      "behavior_id": "B02"
+    },
+    "u34": {
+      "path": "docs/plans/u36-mutations/source-results/u34.json",
+      "accepted_source": "/tmp/verify-u34-mutations-v1/results.json",
+      "sha256": "c036b16188c5cc3ef255e97ed9453edfa426aab3d654a4c4f3f0c24b0da5f6e1",
+      "unit": "U34",
+      "behavior_id": "B03"
+    },
+    "u35": {
+      "path": "docs/plans/u36-mutations/source-results/u35.json",
+      "accepted_source": "/tmp/verify-u35-mutations-v1/results.json",
+      "sha256": "5ebd42ec2a84f702a4c3d20c916ec6746b697fe447bcbd9cbffa96a5be4e4609",
+      "unit": "U35",
+      "behavior_id": "B04"
+    },
+    "u37": {
+      "path": "docs/plans/u36-mutations/source-results/u37.json",
+      "accepted_source": "/tmp/verify-u37-mutations-v1/results.json",
+      "sha256": "507dbaa907f511cb2b15cb0fee029eec8976c7dcdb69290daa7526840e78ace9",
+      "unit": "U37",
+      "behavior_id": "B06"
+    },
+    "u38": {
+      "path": "docs/plans/u36-mutations/source-results/u38.json",
+      "accepted_source": "/tmp/verify-u38-mutations-v1/results.json",
+      "sha256": "71d74821dda8673bccbc29e12605898a0db1eb8cf838c313d2066d985a84d2b4",
+      "unit": "U38",
+      "behavior_id": "B07"
+    },
+    "u39": {
+      "path": "docs/plans/u36-mutations/source-results/u39.json",
+      "accepted_source": "/tmp/verify-u39-mutations-v7/results.json",
+      "sha256": "ad0bb9a4aba7d9f2ec8282ceca935c3791000c6a6ee8ccfcb6e0c09b0750b8de",
+      "unit": "U39",
+      "behavior_id": "B08"
+    }
+  },
+  "historical_u19": {
+    "unit": "U19",
+    "correction": {
+      "named_kills": 3,
+      "aborts": 5,
+      "compile_failures": 0,
+      "survivors": 0,
+      "anchor_misses": 0,
+      "total_mutants": 8
+    },
+    "abort_signal": "SIGABRT (signal 6)",
+    "owned_move": {
+      "base_revision": "2453b82d0eac9125e8d84b4a8eeaed97ad152477",
+      "base_rc": 0,
+      "head_revision": "1fac76f21098c0d5ca2c0cceb94a5f1dbb7dddc2",
+      "head_rc": 101,
+      "head_error": "E0509",
+      "borrowed_revision": "1fac76f21098c0d5ca2c0cceb94a5f1dbb7dddc2",
+      "borrowed_rc": 0,
+      "borrowed_stdout": [
+        "x",
+        "x",
+        "x"
+      ]
+    },
+    "owned_move_reference": "final code HEAD",
+    "plan_path": "docs/plans/audit-0.10-karpal-verify-u31.md",
+    "ledger_path": "docs/plans/audit-0.10-karpal-verify-u31-mutation-ledger.md"
+  },
+  "incremental_u40": {
+    "base": "1fac76f21098c0d5ca2c0cceb94a5f1dbb7dddc2",
+    "head": "a64521baa96f1ab6cc89c1454ab5da2ae3c9548d",
+    "extraction": {
+      "path": "docs/plans/u36-mutations/api-records-u40.json",
+      "sha256": "4c73f6bd2c1c3d4d3f24a24f681c7354778028e8cfc3cb5efe0d1671669e24be",
+      "counts": {
+        "raw": 79,
+        "production": 0,
+        "fixture": 79,
+        "raw_by_side": {
+          "+": 78,
+          "-": 1
+        },
+        "production_by_side": {
+          "+": 0,
+          "-": 0
+        },
+        "fixture_by_side": {
+          "+": 78,
+          "-": 1
+        }
+      },
+      "production_totals": {
+        "addition": 0,
+        "breaking": 0,
+        "not-a-change": 0
+      }
+    }
+  },
+  "declaration_oracle_u40": {
+    "script": "docs/plans/u36-mutations/declaration_oracle.py",
+    "files": [
+      "karpal-verify/src/amari.rs",
+      "karpal-verify/src/artifact.rs",
+      "karpal-verify/src/lib.rs",
+      "karpal-verify/src/report.rs",
+      "karpal-verify/src/runner.rs",
+      "karpal-verify/src/session.rs",
+      "karpal-verify/src/smt.rs",
+      "karpal-verify/src/trust.rs"
+    ],
+    "headers": {
+      "base": 124,
+      "head": 124,
+      "changed": 0,
+      "per_file": {
+        "karpal-verify/src/amari.rs": 22,
+        "karpal-verify/src/artifact.rs": 11,
+        "karpal-verify/src/lib.rs": 0,
+        "karpal-verify/src/report.rs": 27,
+        "karpal-verify/src/runner.rs": 28,
+        "karpal-verify/src/session.rs": 18,
+        "karpal-verify/src/smt.rs": 3,
+        "karpal-verify/src/trust.rs": 15
+      }
+    },
+    "continuation_mutation_control": {
+      "detected": true,
+      "pub_line_regex_matches": 0,
+      "anchor_file": "karpal-verify/src/smt.rs",
+      "anchor_function": "export_bundle"
+    },
+    "script_sha256": "9693b3d57dd0dcfec84ad485ef49512feebada39c085aa53fc37d31d553c32a5",
+    "result_path": "docs/plans/u36-mutations/source-results/declaration-u40.json",
+    "result_sha256": "9eade182e68c1134f337387c0f507c36d323903fe751627547dd482db404c219"
+  }
+}

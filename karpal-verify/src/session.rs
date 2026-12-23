@@ -21,6 +21,8 @@ pub const DEFAULT_REPORT_STEM: &str = "verification-report";
 pub struct ReportFiles {
     pub json_path: String,
     pub markdown_path: String,
+    /// Construction-time diagnostics sidecar written when the report was
+    /// produced; this is a snapshot, not a claimed live view of later edits.
     pub lean_diagnostics_json_path: Option<String>,
     pub lean_manifest_path: Option<String>,
     pub three_tier_json_path: Option<String>,
@@ -105,15 +107,16 @@ impl VerificationSession {
     }
 
     /// Build dry-run artifacts and return the attached verification report.
-    pub fn dry_run_report(&self) -> VerificationReport {
+    pub fn dry_run_report(&self) -> io::Result<VerificationReport> {
         let artifacts = dry_run_bundle_artifacts(
             &self.bundle,
             &self.layout,
             &self.lean_module_name,
             &self.smt,
             &self.lean,
-        );
-        dry_run_report(&self.bundle, &artifacts)
+        )
+        .map_err(|error| io::Error::other(error.to_string()))?;
+        Ok(dry_run_report(&self.bundle, &artifacts))
     }
 
     /// Build artifacts, execute plans, and return the resulting verification report.
@@ -124,13 +127,14 @@ impl VerificationSession {
             &self.lean_module_name,
             &self.smt,
             &self.lean,
-        )?;
+        )
+        .map_err(|error| io::Error::other(error.to_string()))?;
         Ok(execute_report(&self.bundle, &artifacts, runner))
     }
 
     /// Build artifacts, execute plans locally, and return the resulting verification report.
     pub fn verify_local_report(&self) -> io::Result<VerificationReport> {
-        self.verify_report(&LocalProcessRunner)
+        self.verify_report(&LocalProcessRunner::new())
     }
 
     /// Build artifacts, execute plans, and write JSON / Markdown summaries beside them.
@@ -144,7 +148,8 @@ impl VerificationSession {
             &self.lean_module_name,
             &self.smt,
             &self.lean,
-        )?;
+        )
+        .map_err(|error| io::Error::other(error.to_string()))?;
         let report = execute_report(&self.bundle, &artifacts, runner);
         let report_files = write_report_files(
             &self.layout.root,
@@ -163,7 +168,7 @@ impl VerificationSession {
 
     /// Build artifacts, execute plans locally, and write CI-oriented summaries.
     pub fn verify_local_with_ci_outputs(&self) -> io::Result<VerificationOutput> {
-        self.verify_with_ci_outputs(&LocalProcessRunner)
+        self.verify_with_ci_outputs(&LocalProcessRunner::new())
     }
 
     /// Build artifacts via the real writer, then execute a dry-run runner.
@@ -222,13 +227,19 @@ fn write_report_files(
     let root = root.as_ref();
     fs::create_dir_all(root)?;
 
-    let lean_manifest_path = report.lean_module.as_ref().map(|module| {
-        path_to_string(
-            &root
-                .join("lean")
-                .join(format!("{}.manifest.json", module.module_name)),
-        )
-    });
+    let lean_manifest_path = report
+        .lean_module
+        .as_ref()
+        .map(|module| {
+            let directory = module
+                .artifact_path
+                .as_deref()
+                .and_then(|path| Path::new(path).parent())
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| root.join("lean"));
+            path_to_string(&directory.join(format!("{}.manifest.json", module.module_name)))
+        })
+        .transpose()?;
 
     let lean_diagnostics_json_path = report
         .lean_module
@@ -236,7 +247,7 @@ fn write_report_files(
         .map(|_| -> io::Result<String> {
             let path = root.join(format!("{report_stem}.lean-diagnostics.json"));
             fs::write(&path, render_lean_diagnostics_json(report))?;
-            Ok(path_to_string(&path))
+            path_to_string(&path)
         })
         .transpose()?;
 
@@ -248,9 +259,9 @@ fn write_report_files(
         let path = root.join(format!("{report_stem}.three-tier.json"));
         fs::write(
             &path,
-            render_three_tier_json_with_links(three_tier, report_stem, root),
+            render_three_tier_json_with_links(three_tier, report_stem, root)?,
         )?;
-        Some(path_to_string(&path))
+        Some(path_to_string(&path)?)
     } else {
         None
     };
@@ -259,9 +270,9 @@ fn write_report_files(
         let path = root.join(format!("{report_stem}.three-tier.md"));
         fs::write(
             &path,
-            render_three_tier_markdown_with_links(three_tier, report_stem, root),
+            render_three_tier_markdown_with_links(three_tier, report_stem, root)?,
         )?;
-        Some(path_to_string(&path))
+        Some(path_to_string(&path)?)
     } else {
         None
     };
@@ -273,8 +284,8 @@ fn write_report_files(
     let json_path = root.join(format!("{report_stem}.json"));
     let markdown_path = root.join(format!("{report_stem}.md"));
     let report_files = ReportFiles {
-        json_path: path_to_string(&json_path),
-        markdown_path: path_to_string(&markdown_path),
+        json_path: path_to_string(&json_path)?,
+        markdown_path: path_to_string(&markdown_path)?,
         lean_diagnostics_json_path,
         lean_manifest_path,
         three_tier_json_path,
@@ -303,31 +314,31 @@ fn render_report_json_with_links(report: &VerificationReport, files: &ReportFile
         json.push_str(&format!(
             "\"schema_version\":\"{}\",\"json_path\":\"{}\",\"markdown_path\":\"{}\"",
             VERIFICATION_SIDECAR_SCHEMA_VERSION,
-            escape_json(&files.json_path),
-            escape_json(&files.markdown_path)
+            crate::json::escape_string(&files.json_path),
+            crate::json::escape_string(&files.markdown_path)
         ));
         if let Some(path) = &files.lean_diagnostics_json_path {
             json.push_str(&format!(
                 ",\"lean_diagnostics_json_path\":\"{}\"",
-                escape_json(path)
+                crate::json::escape_string(path)
             ));
         }
         if let Some(path) = &files.lean_manifest_path {
             json.push_str(&format!(
                 ",\"lean_manifest_path\":\"{}\"",
-                escape_json(path)
+                crate::json::escape_string(path)
             ));
         }
         if let Some(path) = &files.three_tier_json_path {
             json.push_str(&format!(
                 ",\"three_tier_json_path\":\"{}\"",
-                escape_json(path)
+                crate::json::escape_string(path)
             ));
         }
         if let Some(path) = &files.three_tier_markdown_path {
             json.push_str(&format!(
                 ",\"three_tier_markdown_path\":\"{}\"",
-                escape_json(path)
+                crate::json::escape_string(path)
             ));
         }
         json.push_str("}}");
@@ -364,7 +375,7 @@ fn render_three_tier_json_with_links(
     report: &ThreeTierVerificationReport,
     report_stem: &str,
     root: &Path,
-) -> String {
+) -> io::Result<String> {
     let mut json = report.to_json();
     if json.ends_with('}') {
         json.pop();
@@ -372,16 +383,16 @@ fn render_three_tier_json_with_links(
         json.push_str(&format!(
             "\"schema_version\":\"{}\",\"json_path\":\"{}\",\"markdown_path\":\"{}\"",
             VERIFICATION_SIDECAR_SCHEMA_VERSION,
-            escape_json(&path_to_string(
+            crate::json::escape_string(&path_to_string(
                 &root.join(format!("{report_stem}.three-tier.json"))
-            )),
-            escape_json(&path_to_string(
+            )?),
+            crate::json::escape_string(&path_to_string(
                 &root.join(format!("{report_stem}.three-tier.md"))
-            ))
+            )?)
         ));
         json.push_str("}}");
     }
-    json
+    Ok(json)
 }
 
 #[cfg(feature = "amari")]
@@ -389,7 +400,7 @@ fn render_three_tier_markdown_with_links(
     report: &ThreeTierVerificationReport,
     report_stem: &str,
     root: &Path,
-) -> String {
+) -> io::Result<String> {
     let mut markdown = report.to_markdown();
     markdown.push_str("\nReport files:\n");
     markdown.push_str(&format!(
@@ -398,19 +409,13 @@ fn render_three_tier_markdown_with_links(
     ));
     markdown.push_str(&format!(
         "- JSON: `{}`\n",
-        path_to_string(&root.join(format!("{report_stem}.three-tier.json")))
+        path_to_string(&root.join(format!("{report_stem}.three-tier.json")))?
     ));
     markdown.push_str(&format!(
         "- Markdown: `{}`\n",
-        path_to_string(&root.join(format!("{report_stem}.three-tier.md")))
+        path_to_string(&root.join(format!("{report_stem}.three-tier.md")))?
     ));
-    markdown
-}
-
-fn escape_json(s: &str) -> String {
-    s.replace('\\', "\\\\")
-        .replace('"', "\\\"")
-        .replace('\n', "\\n")
+    Ok(markdown)
 }
 
 fn write_lean_manifest_with_report_links(
@@ -429,13 +434,10 @@ fn write_lean_manifest_with_report_links(
     fs::write(manifest_path, manifest.to_json())
 }
 
+/// Render the Lean diagnostics sidecar as a construction-time snapshot of the
+/// stored report diagnostics; it is not a claimed live view after transcript
+/// mutation (use the report renderers for current diagnostics).
 fn render_lean_diagnostics_json(report: &VerificationReport) -> String {
-    fn esc(s: &str) -> String {
-        s.replace('\\', "\\\\")
-            .replace('"', "\\\"")
-            .replace('\n', "\\n")
-    }
-
     let module = match &report.lean_module {
         Some(module) => module,
         None => return "null".into(),
@@ -451,16 +453,16 @@ fn render_lean_diagnostics_json(report: &VerificationReport) -> String {
             let diagnostics = obligation
                 .lean_diagnostics
                 .iter()
-                .map(|diagnostic| format!("\"{}\"", esc(diagnostic)))
+                .map(|diagnostic| format!("\"{}\"", crate::json::escape_string(diagnostic)))
                 .collect::<Vec<_>>()
                 .join(",");
             format!(
                 "{{\"obligation_name\":\"{}\",\"theorem_ref\":{},\"diagnostics\":[{}]}}",
-                esc(&obligation.obligation_name),
+                crate::json::escape_string(&obligation.obligation_name),
                 obligation
                     .lean_theorem_ref
                     .as_ref()
-                    .map(|theorem_ref| format!("\"{}\"", esc(theorem_ref)))
+                    .map(|theorem_ref| format!("\"{}\"", crate::json::escape_string(theorem_ref)))
                     .unwrap_or_else(|| "null".into()),
                 diagnostics
             )
@@ -471,89 +473,129 @@ fn render_lean_diagnostics_json(report: &VerificationReport) -> String {
     let module_diagnostics = module
         .diagnostics
         .iter()
-        .map(|diagnostic| format!("\"{}\"", esc(diagnostic)))
+        .map(|diagnostic| format!("\"{}\"", crate::json::escape_string(diagnostic)))
         .collect::<Vec<_>>()
         .join(",");
     let theorem_failures = module
         .theorem_failures
         .iter()
-        .map(|failure| format!("\"{}\"", esc(failure)))
+        .map(|failure| format!("\"{}\"", crate::json::escape_string(failure)))
         .collect::<Vec<_>>()
         .join(",");
 
     format!(
         "{{\"schema_version\":\"{}\",\"module_name\":\"{}\",\"module_diagnostics\":[{}],\"theorem_failures\":[{}],\"obligations\":[{}]}}",
         VERIFICATION_SIDECAR_SCHEMA_VERSION,
-        esc(&module.module_name),
+        crate::json::escape_string(&module.module_name),
         module_diagnostics,
         theorem_failures,
         obligation_entries
     )
 }
 
-fn path_to_string(path: &Path) -> String {
-    path.to_string_lossy().into_owned()
+fn path_to_string(path: &Path) -> io::Result<String> {
+    path.to_str().map(String::from).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("session report path is not valid UTF-8: {path:?}"),
+        )
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        AlgebraicSignature, ExecutionResult, ExecutionStatus, LeanDiagnostic, LeanOutput, Origin,
-        SmtOutput, Sort,
-    };
+    #[cfg(any(unix, feature = "amari"))]
+    use crate::fixture;
+    use crate::{ExecutionStatus, Origin, Sort};
+    #[cfg(unix)]
+    use crate::{Obligation, SymbolDeclaration, Term, VerificationTier};
     #[cfg(feature = "amari")]
     use crate::{StatisticalBound, verify_rare_event};
+    #[cfg(any(unix, feature = "amari"))]
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[cfg(any(unix, feature = "amari"))]
+    static TEMP_COUNTER: AtomicUsize = AtomicUsize::new(0);
+
+    #[cfg(any(unix, feature = "amari"))]
+    fn temp_dir(label: &str) -> fixture::OwnedFixtureDir {
+        let id = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let pid = std::process::id();
+        let base = std::env::temp_dir();
+        fixture::claim_unique("session", |attempt| {
+            let legacy = format!("karpal_verify_session_{label}_{pid}_{id}");
+            base.join(fixture::candidate_name(&legacy, attempt))
+        })
+    }
 
     fn sample_session(root: &Path) -> VerificationSession {
-        let sig = AlgebraicSignature::monoid(Sort::Int, "combine", "e");
         let bundle = ObligationBundle::monoid(
             "sum_monoid",
             Origin::new("karpal-core", "Monoid for Sum<i32>"),
-            &sig,
+            Sort::Int,
+            "combine",
+            "e",
         );
-
         VerificationSession::new(bundle, ArtifactLayout::new(root), "KarpalVerify")
     }
 
-    struct SuccessRunner;
+    #[cfg(unix)]
+    fn write_tool(dir: &Path, name: &str, body: &str) -> std::path::PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        fs::create_dir_all(dir).expect("fixture tool dir");
+        let path = dir.join(name);
+        fs::write(
+            &path,
+            format!(
+                "#!/bin/sh\ncase \"$1\" in --version|-version) echo 'fixture 1'; exit 0;; esac\n{body}"
+            ),
+        )
+        .expect("fixture tool write");
+        let mut permissions = fs::metadata(&path).expect("metadata").permissions();
+        permissions.set_mode(0o755);
+        fs::set_permissions(&path, permissions).expect("chmod");
+        path
+    }
 
-    impl VerifierRunner for SuccessRunner {
-        fn run(&self, plan: &crate::InvocationPlan) -> ExecutionResult {
-            ExecutionResult {
-                plan: plan.clone(),
-                status: match plan.kind {
-                    crate::CommandKind::Smt => ExecutionStatus::Unsat,
-                    crate::CommandKind::Lean | crate::CommandKind::Kani => ExecutionStatus::Success,
-                },
-                stdout: String::new(),
-                stderr: String::new(),
-                exit_code: Some(0),
-                backend_version: Some("tool 1.0".into()),
-                smt_output: Some(SmtOutput {
-                    status: Some(ExecutionStatus::Unsat),
-                    model: None,
-                    reason_unknown: None,
-                }),
-                lean_output: (plan.kind == crate::CommandKind::Lean).then(|| LeanOutput {
-                    diagnostics: vec![LeanDiagnostic {
-                        file: Some("lean/KarpalVerify.lean".into()),
-                        line: Some(4),
-                        column: Some(2),
-                        severity: "warning".into(),
-                        message: "declaration uses sorry: associativity".into(),
-                        theorem_hits: vec!["associativity".into()],
-                    }],
-                    theorem_hits: vec!["associativity".into()],
-                }),
-            }
-        }
+    #[cfg(unix)]
+    fn fixture_session(root: &Path) -> VerificationSession {
+        let tools = root.join("fixture-tools");
+        let smt_tool = write_tool(
+            &tools,
+            "smt-tool.sh",
+            "cat \"$1\" >/dev/null || exit $?\nprintf 'unsat\\n'\nexit 0\n",
+        );
+        let lean_tool = write_tool(
+            &tools,
+            "lean-tool.sh",
+            "cat \"$1\" >/dev/null || exit $?\nprintf '%s\\n' '{\"severity\":\"warning\",\"message\":\"unsolved goals in theorem associativity\"}'\nexit 0\n",
+        );
+        sample_session(root)
+            .with_smt_config(SmtConfig::new(smt_tool.to_str().expect("utf8")))
+            .with_lean_config(LeanConfig::new(lean_tool.to_str().expect("utf8")))
+    }
+
+    #[cfg(unix)]
+    fn assert_fixture_session_report(report: &crate::VerificationReport, context: &str) {
+        let expected_lean =
+            "{\"severity\":\"warning\",\"message\":\"unsolved goals in theorem associativity\"}\n";
+        crate::execution::assert_report_execution(
+            report,
+            &crate::execution::ReportOracle::fixture_success()
+                .require_kani_rows(false)
+                .require_lean_module(true)
+                .with_lean(crate::execution::LeanExpectation::exact(expected_lean).trusted(true)),
+            context,
+        );
     }
 
     #[test]
     fn dry_run_report_orchestrates_artifacts_and_report() {
         let session = sample_session(Path::new("target/karpal-verify-session-dry-run"));
-        let report = session.dry_run_report();
+        let report = session
+            .dry_run_report()
+            .expect("dry run artifacts should be created");
 
         assert_eq!(report.obligation_count(), 3);
         assert_eq!(report.root, "target/karpal-verify-session-dry-run");
@@ -565,17 +607,15 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn verify_report_builds_artifacts_runs_plans_and_returns_report() {
-        let temp = std::env::temp_dir().join("karpal_verify_session_report_test");
-        if temp.exists() {
-            let _ = fs::remove_dir_all(&temp);
-        }
-
-        let session = sample_session(&temp);
+        let temp = temp_dir("report");
+        let session = fixture_session(&temp);
         let report = session
-            .verify_report(&SuccessRunner)
+            .verify_report(&LocalProcessRunner::new())
             .expect("session verification should succeed");
+        assert_fixture_session_report(&report, "session verify report control");
         assert!(report.is_success());
         assert!(temp.join("smt").exists());
         assert!(temp.join("lean").exists());
@@ -584,23 +624,19 @@ mod tests {
                 .lean_module
                 .as_ref()
                 .map(|module| module.theorem_failures.clone()),
-            Some(vec!["KarpalVerify.associativity".into()])
+            Some(vec!["«KarpalVerify».«associativity»".into()])
         );
-
-        let _ = fs::remove_dir_all(&temp);
     }
 
+    #[cfg(unix)]
     #[test]
     fn verify_with_ci_outputs_writes_reports_beside_artifacts() {
-        let temp = std::env::temp_dir().join("karpal_verify_session_ci_output_test");
-        if temp.exists() {
-            let _ = fs::remove_dir_all(&temp);
-        }
-
-        let output = sample_session(&temp)
+        let temp = temp_dir("ci-output");
+        let output = fixture_session(&temp)
             .with_report_stem("summary")
-            .verify_with_ci_outputs(&SuccessRunner)
+            .verify_with_ci_outputs(&LocalProcessRunner::new())
             .expect("ci outputs should be written");
+        assert_fixture_session_report(&output.report, "session ci outputs control");
 
         assert!(output.report.is_success());
         assert!(Path::new(&output.report_files.json_path).exists());
@@ -684,18 +720,12 @@ mod tests {
         assert!(manifest.contains("\"json_path\""));
         assert!(manifest.contains("\"markdown_path\""));
         assert!(manifest.contains("\"lean_diagnostics_json_path\""));
-
-        let _ = fs::remove_dir_all(&temp);
     }
 
     #[cfg(feature = "amari")]
     #[test]
     fn verify_with_ci_outputs_writes_three_tier_sidecars_when_statistical_evidence_exists() {
-        let temp = std::env::temp_dir().join("karpal_verify_session_three_tier_test");
-        if temp.exists() {
-            let _ = fs::remove_dir_all(&temp);
-        }
-
+        let temp = temp_dir("three-tier");
         let bundle = sample_session(&temp).bundle().clone();
         let statistical = verify_rare_event(
             &bundle.obligations()[0],
@@ -741,7 +771,106 @@ mod tests {
         assert!(main_json.contains("\"three_tier_markdown_path\""));
         assert!(main_markdown.contains("Three-tier JSON"));
         assert!(main_markdown.contains("Three-tier Markdown"));
+    }
 
-        let _ = fs::remove_dir_all(&temp);
+    #[cfg(unix)]
+    #[test]
+    fn defined_kani_ci_json_and_manifest_files_keep_success() {
+        let temp = temp_dir("defined-kani-ci");
+        let tools = temp.join("fixture-tools");
+        let smt_tool = write_tool(
+            &tools,
+            "smt-tool.sh",
+            "cat \"$1\" >/dev/null || exit $?\nprintf 'unsat\\n'\nexit 0\n",
+        );
+        let lean_tool = write_tool(
+            &tools,
+            "lean-tool.sh",
+            "cat \"$1\" >/dev/null || exit $?\nexit 0\n",
+        );
+        let kani_tool = write_tool(
+            &tools,
+            "kani-tool.sh",
+            "cat \"$3\" >/dev/null || exit $?\nprintf 'VERIFICATION:- SUCCESSFUL\\n'\nexit 0\n",
+        );
+        let defined = ObligationBundle::new("defined_kani", Origin::new("karpal-core", "Defined"))
+            .with(
+                Obligation::for_property::<karpal_proof::IsAssociative>(
+                    "defined_row",
+                    Origin::new("karpal-core", "Defined"),
+                    VerificationTier::External,
+                    Term::eq(Term::app("k", []), Term::int(1)),
+                )
+                .with_symbol(SymbolDeclaration::constant_defined(
+                    "k",
+                    Sort::Int,
+                    Term::int(1),
+                )),
+            );
+        let mut artifacts = write_bundle_artifacts(
+            &defined,
+            &ArtifactLayout::new(temp.join("artifacts")),
+            "KarpalVerify",
+            &SmtConfig::new(smt_tool.to_str().expect("utf8")),
+            &LeanConfig::new(lean_tool.to_str().expect("utf8")),
+        )
+        .expect("defined artifacts should be written");
+        for plan in &mut artifacts.plans {
+            if plan.kind == crate::CommandKind::Kani {
+                plan.executable = kani_tool.to_str().expect("utf8").into();
+            }
+        }
+        let report = execute_report(&defined, &artifacts, &LocalProcessRunner::new());
+        crate::execution::assert_report_execution(
+            &report,
+            &crate::execution::ReportOracle::fixture_success()
+                .require_kani_rows(true)
+                .require_lean_module(true)
+                .trusted(true),
+            "session defined Kani control",
+        );
+        assert!(
+            report.is_success(),
+            "defined Kani fixture should succeed: {:?}",
+            report.failed_backend_details()
+        );
+        #[cfg(feature = "amari")]
+        let files = write_report_files(
+            temp.join("ci"),
+            "summary",
+            &defined,
+            &report,
+            artifacts.lean_manifest.as_ref(),
+            &[],
+        )
+        .expect("CI files should be written");
+        #[cfg(not(feature = "amari"))]
+        let files = write_report_files(
+            temp.join("ci"),
+            "summary",
+            &defined,
+            &report,
+            artifacts.lean_manifest.as_ref(),
+        )
+        .expect("CI files should be written");
+
+        let json_text = fs::read_to_string(&files.json_path).expect("CI JSON file readable");
+        let json: serde_json::Value =
+            serde_json::from_str(&json_text).expect("CI JSON file parses");
+        assert_eq!(
+            json["obligations"][0]["kani"]["status"], "success",
+            "defined Kani success must be rendered in the CI JSON file: {json_text}"
+        );
+        assert_eq!(json["obligations"][0]["kani"]["trusted"], true);
+        let manifest_path = files
+            .lean_manifest_path
+            .as_deref()
+            .expect("manifest file path should be present");
+        let manifest_text = fs::read_to_string(manifest_path).expect("manifest file readable");
+        let manifest: serde_json::Value =
+            serde_json::from_str(&manifest_text).expect("manifest file parses");
+        assert_eq!(manifest["module_name"], "KarpalVerify");
+        assert!(manifest["report_files"]["json_path"].is_string());
+        assert!(files.json_path.ends_with("summary.json"));
     }
 }

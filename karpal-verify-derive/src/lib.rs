@@ -73,14 +73,14 @@ fn expand_impl(config: ExportConfig, item_impl: ItemImpl) -> proc_macro2::TokenS
             .group_inverse
             .unwrap_or_else(|| panic!("group requires inverse = \"...\""));
         quote! {
-            {
-                let signature = karpal_verify::AlgebraicSignature::group(#carrier, #op, #identity, #inverse);
-                karpal_verify::ObligationBundle::group(
-                    #bundle_name,
-                    karpal_verify::Origin::new(#crate_name, #item_path),
-                    &signature,
-                )
-            }
+            karpal_verify::ObligationBundle::group(
+                #bundle_name,
+                karpal_verify::Origin::new(#crate_name, #item_path),
+                #carrier,
+                    #op,
+                    #identity,
+                    #inverse,
+            )
         }
     } else if let Some(add) = config.ring_add {
         let zero = config
@@ -96,14 +96,16 @@ fn expand_impl(config: ExportConfig, item_impl: ItemImpl) -> proc_macro2::TokenS
             .ring_one
             .unwrap_or_else(|| panic!("ring requires one = \"...\""));
         quote! {
-            {
-                let signature = karpal_verify::AlgebraicSignature::ring(#carrier, #add, #mul, #zero, #one, #neg);
-                karpal_verify::ObligationBundle::ring(
-                    #bundle_name,
-                    karpal_verify::Origin::new(#crate_name, #item_path),
-                    &signature,
-                )
-            }
+            karpal_verify::ObligationBundle::ring(
+                #bundle_name,
+                karpal_verify::Origin::new(#crate_name, #item_path),
+                #carrier,
+                    #add,
+                    #mul,
+                    #zero,
+                    #one,
+                    #neg,
+            )
         }
     } else if let Some(add) = config.semiring_add {
         let zero = config
@@ -116,53 +118,50 @@ fn expand_impl(config: ExportConfig, item_impl: ItemImpl) -> proc_macro2::TokenS
             .semiring_one
             .unwrap_or_else(|| panic!("semiring requires one = \"...\""));
         quote! {
-            {
-                let signature = karpal_verify::AlgebraicSignature::semiring(#carrier, #add, #mul, #zero, #one);
-                karpal_verify::ObligationBundle::semiring(
-                    #bundle_name,
-                    karpal_verify::Origin::new(#crate_name, #item_path),
-                    &signature,
-                )
-            }
+            karpal_verify::ObligationBundle::semiring(
+                #bundle_name,
+                karpal_verify::Origin::new(#crate_name, #item_path),
+                #carrier,
+                    #add,
+                    #mul,
+                    #zero,
+                    #one,
+            )
         }
     } else if let Some(meet) = config.lattice_meet {
         let join = config
             .lattice_join
             .unwrap_or_else(|| panic!("lattice requires join = \"...\""));
         quote! {
-            {
-                let signature = karpal_verify::AlgebraicSignature::lattice(#carrier, #meet, #join);
-                karpal_verify::ObligationBundle::lattice(
-                    #bundle_name,
-                    karpal_verify::Origin::new(#crate_name, #item_path),
-                    &signature,
-                )
-            }
+            karpal_verify::ObligationBundle::lattice(
+                #bundle_name,
+                karpal_verify::Origin::new(#crate_name, #item_path),
+                #carrier,
+                    #meet,
+                    #join,
+            )
         }
     } else if let Some(op) = config.monoid_op {
         let identity = config
             .monoid_identity
             .unwrap_or_else(|| panic!("monoid requires identity = \"...\""));
         quote! {
-            {
-                let signature = karpal_verify::AlgebraicSignature::monoid(#carrier, #op, #identity);
-                karpal_verify::ObligationBundle::monoid(
-                    #bundle_name,
-                    karpal_verify::Origin::new(#crate_name, #item_path),
-                    &signature,
-                )
-            }
+            karpal_verify::ObligationBundle::monoid(
+                #bundle_name,
+                karpal_verify::Origin::new(#crate_name, #item_path),
+                #carrier,
+                    #op,
+                    #identity,
+            )
         }
     } else if let Some(op) = config.semigroup_op {
         quote! {
-            {
-                let signature = karpal_verify::AlgebraicSignature::semigroup(#carrier, #op);
-                karpal_verify::ObligationBundle::semigroup(
-                    #bundle_name,
-                    karpal_verify::Origin::new(#crate_name, #item_path),
-                    &signature,
-                )
-            }
+            karpal_verify::ObligationBundle::semigroup(
+                #bundle_name,
+                karpal_verify::Origin::new(#crate_name, #item_path),
+                #carrier,
+                    #op,
+            )
         }
     } else {
         return syn::Error::new_spanned(

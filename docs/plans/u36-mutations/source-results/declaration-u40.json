@@ -1,0 +1,33 @@
+{
+  "files": [
+    "karpal-verify/src/amari.rs",
+    "karpal-verify/src/artifact.rs",
+    "karpal-verify/src/lib.rs",
+    "karpal-verify/src/report.rs",
+    "karpal-verify/src/runner.rs",
+    "karpal-verify/src/session.rs",
+    "karpal-verify/src/smt.rs",
+    "karpal-verify/src/trust.rs"
+  ],
+  "headers": {
+    "base": 124,
+    "head": 124,
+    "changed": 0,
+    "per_file": {
+      "karpal-verify/src/amari.rs": 22,
+      "karpal-verify/src/artifact.rs": 11,
+      "karpal-verify/src/lib.rs": 0,
+      "karpal-verify/src/report.rs": 27,
+      "karpal-verify/src/runner.rs": 28,
+      "karpal-verify/src/session.rs": 18,
+      "karpal-verify/src/smt.rs": 3,
+      "karpal-verify/src/trust.rs": 15
+    }
+  },
+  "continuation_mutation_control": {
+    "detected": true,
+    "pub_line_regex_matches": 0,
+    "anchor_file": "karpal-verify/src/smt.rs",
+    "anchor_function": "export_bundle"
+  }
+}
