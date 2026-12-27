@@ -1,6 +1,8 @@
 // Copyright (C) 2026 Industrial Algebra
 // SPDX-License-Identifier: Apache-2.0
 
+#![cfg(any(feature = "std", feature = "alloc"))]
+
 //! Law semantics through the strict reference evaluator.
 //!
 //! The test-only evaluator never short-circuits around an unknown, interprets
