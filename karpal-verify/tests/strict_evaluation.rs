@@ -1,6 +1,8 @@
 // Copyright (C) 2026 Industrial Algebra
 // SPDX-License-Identifier: Apache-2.0
 
+#![cfg(any(feature = "std", feature = "alloc"))]
+
 //! Strict two-pass evaluation visits every application and arithmetic child
 //! before propagating the first error or returning an unknown.
 

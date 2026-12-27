@@ -38,6 +38,17 @@ jobs:
       - name: cargo clippy -p karpal-verify --features amari
         run: cargo clippy -p karpal-verify --features amari -- -D warnings
 
+      # Test targets that need the crate's `alloc` types are gated on `std` or
+      # `alloc`. With no features at all and `--all-targets`, Clippy exited 101
+      # until the 0.10 audit found it; Clippy did not run the test targets under
+      # all features either. This covers three of the eight reachable feature
+      # sets: bare, alloc-only and all features.
+      - name: "Clippy (karpal-verify, all targets: bare, alloc, all features)"
+        run: |
+          cargo clippy -p karpal-verify --all-targets --all-features -- -D warnings
+          cargo clippy -p karpal-verify --no-default-features --features alloc --all-targets -- -D warnings
+          cargo clippy -p karpal-verify --no-default-features --all-targets -- -D warnings
+
       - name: cargo test -p karpal-verify --features amari
         run: cargo test -p karpal-verify --features amari
 

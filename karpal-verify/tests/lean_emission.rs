@@ -1,6 +1,8 @@
 // Copyright (C) 2026 Industrial Algebra
 // SPDX-License-Identifier: Apache-2.0
 
+#![cfg(any(feature = "std", feature = "alloc"))]
+
 use karpal_proof::IsAssociative;
 use karpal_verify::{
     Lean4, LeanPrelude, Obligation, ObligationBundle, ObligationError, Origin, Sort,
