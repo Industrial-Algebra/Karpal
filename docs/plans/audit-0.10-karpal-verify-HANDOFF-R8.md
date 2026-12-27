@@ -7,9 +7,10 @@ reports; nothing here rests on an implementer's claim alone.
 ## Where things are
 
 - **Audited state:** branch `chore/audit-karpal-verify`, PR #194 (draft, for the
-  operator to merge), both remotes at `a078031`. The reviewed tree is
-  `d0dc926baccdca739b49e41c5ab0750e9667af38` (U40 merge); `a078031` adds only
-  the R8 contract. **This is the state to rely on.**
+  operator to merge), both remotes at `15a0fe3`. The reviewed tree is
+  `d0dc926baccdca739b49e41c5ab0750e9667af38` (U40 merge). After it: `a078031`
+  adds the R8 contract; `9fb20ad`, `bf4caea` and `f0f3f83` add this handoff;
+  `15a0fe3` merges unit U42, which closes F8. **This is the state to rely on.**
 - **U41 work in progress, not for merge:** branch `verify-u41` at `b2060ec`,
   both remotes. A typed fixture-script discipline that five design reviews
   found unsound. Worktree `/home/lucien/worktrees/Karpal/verify-u41`.
@@ -28,7 +29,8 @@ R8 reviewed `2453b82d..d0dc926` with two independent reviewers and returned
 **not converged**: production code clean from both (soundness, emission and
 identity, transcript and JSON, attribution, deterministic work, evidence
 tooling at 107/107 probes, and the full matrix all passed); **15 test-harness
-root causes open, 8 at P1 and 7 at P2**. U39 had closed at achieved scope with
+root causes found, 8 at P1 and 7 at P2; U42 has since closed F8, so 14 remain
+open**. U39 had closed at achieved scope with
 seven recorded residuals. The list, with both reviewers' identifiers and
 reproductions, is PR #194 comment `7959890385`; the comprehensive sweep
 behind it is comment `7972557809` (17,198 cases, 10,717 detected).
@@ -49,7 +51,7 @@ behind it is comment `7972557809` (17,198 cases, 10,717 detected).
 | R7 | P2 | Padded `wc -l` rejected; unconditional `pipefail` (regression against base) | `tests/invocation_authority.rs:2354, 2588, 2615, 2635`; `deadlines.rs:367, 391`; `execution_receipt.rs:847, 878, 2390` |
 | F6 | P2 | Failed synchronization sleeps ignored | `tests/invocation_authority.rs:2590, 2645, 2647`; `snapshots.rs:264` |
 | F7 | P2 | Probe failure unasserted | `tests/diagnostic_source.rs:56`; `runner_policy.rs:94`; `text_injection.rs:49–51, 540` |
-| F8 | P2 | Bare no-default all-targets Clippy exits 101 | thirteen test files and `tests/common/mod.rs:22` |
+| F8 | P2 | **Closed by U42** (unit `77176dd`, merge `15a0fe3`): bare no-default all-targets Clippy exited 101 | thirteen test files, each now gated `#![cfg(any(feature = "std", feature = "alloc"))]` |
 
 Standing P3 advisories: the B07 literal duplication in
 `docs/plans/u36-mutations/check_u36_evidence.py`; duplicated certificate
@@ -157,14 +159,16 @@ renderer split.
   label) was fully green on every tree the reviewers failed. It does not
   exercise the failed-read class beyond one coarse `cat` mode. Only per-read
   fault injection sees that class.
-- One real gap, now pinned to the exact gates: bare `cargo clippy -p karpal-verify
-  --no-default-features --all-targets -- -D warnings` exits 101 on the audited
-  tree (F8; reproduced at `9fb20ad`, 13 test files and the shared test module).
-  Gate 07 checked the bare configuration for the library only and gate 16
-  checked all targets with `alloc` on; the combination in between was never
-  run, and CI ran neither for test targets. The WIP branch contains a fix (cfg
-  gates on the thirteen test files and the shared test module), reviewed as
-  honest in design rounds one to five.
+- The F8 gap, closed by U42. Bare `cargo clippy -p karpal-verify
+  --no-default-features --all-targets -- -D warnings` exited 101 (reproduced at
+  `9fb20ad`: thirteen test files and the shared test module). Gate 07 checked the
+  bare configuration for the library only and gate 16 checked all targets with
+  `alloc` on; the combination in between was never run, and CI ran Clippy over
+  test targets for no feature set of this crate. U42 gates each of the thirteen
+  files, adds the combination as gate 07b (native and projected), and adds a CI
+  step for the bare, alloc-only and all-features sets. With no features at all
+  the suite is empty (45 binaries, 0 tests), so that configuration checks
+  compilation only. Every other count is unchanged from the audited state.
 - Pre-existing and outside these units: `TmpEnv` mutates `TMPDIR` process-wide
   in `tests/snapshots.rs`; the repository carries an old stash on `develop`
   (a `ROADMAP.md` work in progress from May 2026), left untouched.
@@ -176,9 +180,8 @@ renderer split.
 
 ## Suggested next steps, for the operator to choose
 
-1. **A small, certain unit for F8 on the audited branch:** port the cfg gates
-   from the WIP branch, add the Clippy combination to the gates. Independent of
-   the discipline.
+1. **F8 is closed (U42, `15a0fe3`).** The operator chose this first; it was small
+   and certain. Nothing else was merged.
 2. **The discipline, if it is still wanted:** do not resume the
    fix-the-named-case loop. Start from the A5 findings with (a) a stronger
    implementer model for the generator and the driver, (b) behavioural RED
