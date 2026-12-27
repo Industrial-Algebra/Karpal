@@ -152,15 +152,19 @@ renderer split.
 
 ## Gate notes
 
-- The orchestrator's gate set (`/tmp/verify-u39-orchestrator-gates.sh`,
-  `/tmp/verify-u39-projection-gates.sh`, `/tmp/verify-u39-readfault-gates.sh`,
-  all taking the repository root and a label) was fully green on every tree
-  the reviewers failed. It does not exercise the failed-read class beyond one
-  coarse `cat` mode. Only per-read fault injection sees that class.
-- One real gap: bare `cargo clippy -p karpal-verify --no-default-features
-  --all-targets -- -D warnings` exits 101 on the audited tree (F8). The WIP
-  branch contains a fix (cfg gates on thirteen test files and the gating in
-  `tests/common/mod.rs`), reviewed as honest in design rounds one to five.
+- The orchestrator's gate set (the three `verify-u39-*-gates.sh` scripts under
+  `~/.local/state/karpal-audit/gates/`, each taking the repository root and a
+  label) was fully green on every tree the reviewers failed. It does not
+  exercise the failed-read class beyond one coarse `cat` mode. Only per-read
+  fault injection sees that class.
+- One real gap, now pinned to the exact gates: bare `cargo clippy -p karpal-verify
+  --no-default-features --all-targets -- -D warnings` exits 101 on the audited
+  tree (F8; reproduced at `9fb20ad`, 13 test files and the shared test module).
+  Gate 07 checked the bare configuration for the library only and gate 16
+  checked all targets with `alloc` on; the combination in between was never
+  run, and CI ran neither for test targets. The WIP branch contains a fix (cfg
+  gates on the thirteen test files and the shared test module), reviewed as
+  honest in design rounds one to five.
 - Pre-existing and outside these units: `TmpEnv` mutates `TMPDIR` process-wide
   in `tests/snapshots.rs`; the repository carries an old stash on `develop`
   (a `ROADMAP.md` work in progress from May 2026), left untouched.
