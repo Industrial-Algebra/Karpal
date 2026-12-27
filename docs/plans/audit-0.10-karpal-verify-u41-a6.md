@@ -394,3 +394,21 @@ The operator has not decided these questions. The r1 reviewer's proposals are ad
 4. Obtain `readlink -f /bin/sh` and the installed package version in the actual CI job. I could verify the workflow label, not that remote image. Confirm whether acceptance will pin a clean snapshot or an externally supplied digest of a dirty overlay.
 
    **Reviewer proposal:** prefer a clean externally pinned snapshot. Record actual CI shell resolution and package version. Accept a dirty overlay only with an independently supplied full-content digest.
+
+## Status log
+
+### A6.1 — accepted (2026-12-27)
+
+Implemented on `gpt-6.3-astra` exactly as commissioned: `karpal-verify/tests/common/u41_effects.rs` (367 lines, SHA-256 `ab04eef048260f0090e51eaa0d00be98d2c6ef9a8841613ba09a3e8b98f32f0c`) and `karpal-verify/tests/u41_effects.rs` (633 lines, SHA-256 `e864e3fd4828a35ba9b2fea4efd3ced86980dab850126a8b662a0f45ef2070df`). No other file changed.
+
+- **Gates (orchestrator's own runs):** the contract's six completion gates all exit 0 with 11 passed in each test configuration. The crate gate set on this tree: 28 native and 10 projected, all exit 0. Native totals are the previous tree's plus exactly the eleven new tests: default 647/0/1, `amari` 656/0/1, all-features 656/0/1, workspace 2430/0/13; alloc 53/0/0, doctests 12/0/0, runner ×3 36/0/0, awkward TMPDIR 84/0/0; every Clippy scope 0; rustdoc 0 unresolved links. Projections: non-Linux Unix 645/0/1 and 654/0/1, non-Unix 377/0/1 and 384/0/1, zero external prover runs (no projected baseline existed for the pre-A6.1 tree; one is being recorded at `54af570`).
+- **Mutants:** the contract's eight, replayed by the orchestrator from the implementer's saved diffs (same failing sets, same ordered witnesses, module restored to its original checksum each time); eleven further mutants of the orchestrator's, all killed; thirteen more from the independent review.
+- **Independent code review (`gpt-6.3-astra`): APPROVED, 0 P1, 0 P2, 3 P3.** No deviation found. Judgment: a sound foundation for A6.2 and A6.3 *as a stream kernel*, provided raw streams stay behind control-only access, a lane is assigned before concurrent work (the `&mut Lane` borrow serializes a lane), and neither an unbounded `read_to_end` nor a lane held across two pipe drains is used as a deadline mechanism.
+
+Advisories carried forward, not patched after the final review:
+
+1. `Plan::decode` copies a well-formed foreign key before the scope check rejects it (about 32 MiB of avoidable memory on a hostile 32 MiB field). Return a borrowed key and copy only after validation when plans first arrive from outside the process (A6.5a).
+2. Five mutants survive the *specified* controls although the implementation is correct; the reviewer's supplemental probes kill all five: a plan magic accepted with its version byte missing; a field length truncated through `as u32 as usize`; an `Interrupted` read error treated as end of input; a later natural failure overwriting a latched injected one; and delivery inferred from an `Io(Other)` result. Fold `prefix_magic`, `length_wrap`, `read_interrupted`, `injected_then_natural` and `natural_other` into tests 4, 9 and 10 under A6.2's review.
+3. The orchestrator's two replay scripts misreport: one compared a byte count with a hex digest (printing `restored=False` for a correct restore); the other took cargo's `error: test failed` trailer for a compiler diagnostic. The underlying kills were re-verified independently. Future replay scripts: write and close, then re-read the digest; require a parsed harness summary, not a match on every `error:` line.
+
+Outside the kernel's contract, for later units: a `Write` implementation returning more than the slice length breaks `Write` and panics inside `write_all`; a caught panic must never be accepted as completion.
