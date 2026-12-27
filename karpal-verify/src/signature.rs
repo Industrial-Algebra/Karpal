@@ -2,9 +2,15 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #[cfg(not(feature = "std"))]
-use alloc::{collections::BTreeMap, string::String};
+use alloc::{
+    collections::BTreeMap,
+    string::{String, ToString},
+};
 #[cfg(feature = "std")]
-use std::{collections::BTreeMap, string::String};
+use std::{
+    collections::BTreeMap,
+    string::{String, ToString},
+};
 
 use crate::obligation::Sort;
 
@@ -142,21 +148,54 @@ impl AlgebraicSignature {
         self.constants.get(role).map(|symbol| symbol.name.as_str())
     }
 
-    pub fn require_binary(&self, role: &str) -> &str {
+    pub fn try_binary(&self, role: &str) -> Result<&str, SignatureError> {
         self.binary(role)
-            .unwrap_or_else(|| panic!("missing binary symbol for role `{role}`"))
+            .ok_or_else(|| SignatureError::MissingBinary {
+                role: role.to_string(),
+            })
     }
 
-    pub fn require_unary(&self, role: &str) -> &str {
+    pub fn try_unary(&self, role: &str) -> Result<&str, SignatureError> {
         self.unary(role)
-            .unwrap_or_else(|| panic!("missing unary symbol for role `{role}`"))
+            .ok_or_else(|| SignatureError::MissingUnary {
+                role: role.to_string(),
+            })
     }
 
-    pub fn require_constant(&self, role: &str) -> &str {
+    pub fn try_constant(&self, role: &str) -> Result<&str, SignatureError> {
         self.constant(role)
-            .unwrap_or_else(|| panic!("missing constant symbol for role `{role}`"))
+            .ok_or_else(|| SignatureError::MissingConstant {
+                role: role.to_string(),
+            })
     }
 }
+
+/// Error raised when an [`AlgebraicSignature`] is missing a requested role.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SignatureError {
+    MissingBinary { role: String },
+    MissingUnary { role: String },
+    MissingConstant { role: String },
+}
+
+impl core::fmt::Display for SignatureError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::MissingBinary { role } => {
+                write!(f, "missing binary symbol for role `{role}`")
+            }
+            Self::MissingUnary { role } => {
+                write!(f, "missing unary symbol for role `{role}`")
+            }
+            Self::MissingConstant { role } => {
+                write!(f, "missing constant symbol for role `{role}`")
+            }
+        }
+    }
+}
+
+#[cfg(feature = "std")]
+impl std::error::Error for SignatureError {}
 
 #[cfg(test)]
 mod tests {
@@ -165,17 +204,17 @@ mod tests {
     #[test]
     fn group_signature_registers_expected_roles() {
         let sig = AlgebraicSignature::group(Sort::Int, "combine", "e", "inv");
-        assert_eq!(sig.require_binary("combine"), "combine");
-        assert_eq!(sig.require_constant("identity"), "e");
-        assert_eq!(sig.require_unary("inverse"), "inv");
+        assert_eq!(sig.try_binary("combine"), Ok("combine"));
+        assert_eq!(sig.try_constant("identity"), Ok("e"));
+        assert_eq!(sig.try_unary("inverse"), Ok("inv"));
     }
 
     #[test]
     fn semiring_signature_registers_expected_roles() {
         let sig = AlgebraicSignature::semiring(Sort::Int, "add", "mul", "zero", "one");
-        assert_eq!(sig.require_binary("add"), "add");
-        assert_eq!(sig.require_binary("mul"), "mul");
-        assert_eq!(sig.require_constant("zero"), "zero");
-        assert_eq!(sig.require_constant("one"), "one");
+        assert_eq!(sig.try_binary("add"), Ok("add"));
+        assert_eq!(sig.try_binary("mul"), Ok("mul"));
+        assert_eq!(sig.try_constant("zero"), Ok("zero"));
+        assert_eq!(sig.try_constant("one"), Ok("one"));
     }
 }

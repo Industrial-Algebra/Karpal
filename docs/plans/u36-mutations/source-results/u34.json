@@ -1,0 +1,82 @@
+[
+  {
+    "name": "control-attribution",
+    "rc": 0,
+    "verdict": "control"
+  },
+  {
+    "name": "control-consumption",
+    "rc": 0,
+    "verdict": "control"
+  },
+  {
+    "name": "control-lib",
+    "rc": 0,
+    "verdict": "control"
+  },
+  {
+    "name": "theorem_map_validation_removed",
+    "rc": 101,
+    "verdict": "kill"
+  },
+  {
+    "name": "theorem_map_only_length_checked",
+    "rc": 101,
+    "verdict": "kill"
+  },
+  {
+    "name": "theorem_map_spans_not_checked",
+    "rc": 101,
+    "verdict": "kill"
+  },
+  {
+    "name": "row_identity_guard_bypassed",
+    "rc": 101,
+    "verdict": "kill"
+  },
+  {
+    "name": "row_witness_guard_bypassed",
+    "rc": 101,
+    "verdict": "kill"
+  },
+  {
+    "name": "mapping_validation_cached",
+    "rc": 101,
+    "verdict": "kill"
+  },
+  {
+    "name": "row_diagnostic_guard_bypassed",
+    "rc": 101,
+    "verdict": "kill"
+  },
+  {
+    "name": "module_theorem_failure_guard_bypassed",
+    "rc": 101,
+    "verdict": "kill"
+  },
+  {
+    "name": "observed_binding_anchor_bypassed",
+    "rc": 101,
+    "verdict": "kill"
+  },
+  {
+    "name": "execution_digest_contradiction_ignored",
+    "rc": 101,
+    "verdict": "kill"
+  },
+  {
+    "name": "missing_digest_guard_removed",
+    "rc": 101,
+    "verdict": "kill"
+  },
+  {
+    "name": "dry_public_digest_allows_attribution",
+    "rc": 101,
+    "verdict": "kill"
+  },
+  {
+    "name": "missing_result_witness_fallback",
+    "rc": 101,
+    "verdict": "kill"
+  }
+]

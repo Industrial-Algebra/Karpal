@@ -1,0 +1,3550 @@
+{
+  "base": "2453b82d0eac9125e8d84b4a8eeaed97ad152477",
+  "head": "4312216c1cf855edad54e21ec7da8353e7b9418e",
+  "raw": [
+    {
+      "file": "karpal-verify/src/artifact.rs",
+      "side": "+",
+      "text": "+pub enum ArtifactError {",
+      "occurrence": 1
+    },
+    {
+      "file": "karpal-verify/src/artifact.rs",
+      "side": "+",
+      "text": "+pub enum ArtifactKind {",
+      "occurrence": 2
+    },
+    {
+      "file": "karpal-verify/src/artifact.rs",
+      "side": "+",
+      "text": "+    pub id: Option<usize>,",
+      "occurrence": 3
+    },
+    {
+      "file": "karpal-verify/src/artifact.rs",
+      "side": "+",
+      "text": "+    pub kind: ArtifactKind,",
+      "occurrence": 4
+    },
+    {
+      "file": "karpal-verify/src/artifact.rs",
+      "side": "+",
+      "text": "+    pub fn record(&self, kind: ArtifactKind, id: usize) -> Option<&ArtifactRecord> {",
+      "occurrence": 5
+    },
+    {
+      "file": "karpal-verify/src/artifact.rs",
+      "side": "+",
+      "text": "+    pub fn plan(&self, kind: crate::CommandKind, id: usize) -> Option<&InvocationPlan> {",
+      "occurrence": 6
+    },
+    {
+      "file": "karpal-verify/src/artifact.rs",
+      "side": "+",
+      "text": "+    pub fn validate(&self) -> Result<(), ArtifactError> {",
+      "occurrence": 7
+    },
+    {
+      "file": "karpal-verify/src/bundle.rs",
+      "side": "+",
+      "text": "+    pub fn validate(&self) -> Result<(), ObligationError> {",
+      "occurrence": 1
+    },
+    {
+      "file": "karpal-verify/src/bundle.rs",
+      "side": "-",
+      "text": "-    pub fn monoid(name: impl Into<String>, origin: Origin, signature: &AlgebraicSignature) -> Self {",
+      "occurrence": 1
+    },
+    {
+      "file": "karpal-verify/src/bundle.rs",
+      "side": "+",
+      "text": "+    pub fn semigroup_in(",
+      "occurrence": 2
+    },
+    {
+      "file": "karpal-verify/src/bundle.rs",
+      "side": "+",
+      "text": "+    pub fn monoid(",
+      "occurrence": 3
+    },
+    {
+      "file": "karpal-verify/src/bundle.rs",
+      "side": "+",
+      "text": "+    pub fn monoid_in(",
+      "occurrence": 4
+    },
+    {
+      "file": "karpal-verify/src/bundle.rs",
+      "side": "-",
+      "text": "-    pub fn group(name: impl Into<String>, origin: Origin, signature: &AlgebraicSignature) -> Self {",
+      "occurrence": 2
+    },
+    {
+      "file": "karpal-verify/src/bundle.rs",
+      "side": "+",
+      "text": "+    pub fn group(",
+      "occurrence": 5
+    },
+    {
+      "file": "karpal-verify/src/bundle.rs",
+      "side": "-",
+      "text": "-    pub fn semiring(",
+      "occurrence": 3
+    },
+    {
+      "file": "karpal-verify/src/bundle.rs",
+      "side": "+",
+      "text": "+    pub fn group_in(",
+      "occurrence": 6
+    },
+    {
+      "file": "karpal-verify/src/bundle.rs",
+      "side": "+",
+      "text": "+    pub fn semiring(",
+      "occurrence": 7
+    },
+    {
+      "file": "karpal-verify/src/bundle.rs",
+      "side": "+",
+      "text": "+    pub fn semiring_in(",
+      "occurrence": 8
+    },
+    {
+      "file": "karpal-verify/src/bundle.rs",
+      "side": "-",
+      "text": "-    pub fn ring(name: impl Into<String>, origin: Origin, signature: &AlgebraicSignature) -> Self {",
+      "occurrence": 4
+    },
+    {
+      "file": "karpal-verify/src/bundle.rs",
+      "side": "+",
+      "text": "+    pub fn ring(",
+      "occurrence": 9
+    },
+    {
+      "file": "karpal-verify/src/bundle.rs",
+      "side": "+",
+      "text": "+    pub fn ring_in(",
+      "occurrence": 10
+    },
+    {
+      "file": "karpal-verify/src/bundle.rs",
+      "side": "+",
+      "text": "+    pub fn lattice(",
+      "occurrence": 11
+    },
+    {
+      "file": "karpal-verify/src/bundle.rs",
+      "side": "-",
+      "text": "-    pub fn lattice(",
+      "occurrence": 5
+    },
+    {
+      "file": "karpal-verify/src/bundle.rs",
+      "side": "+",
+      "text": "+    pub fn lattice_in(",
+      "occurrence": 12
+    },
+    {
+      "file": "karpal-verify/src/command.rs",
+      "side": "+",
+      "text": "+pub enum InvocationError {",
+      "occurrence": 1
+    },
+    {
+      "file": "karpal-verify/src/command.rs",
+      "side": "+",
+      "text": "+pub struct PlanBinding {",
+      "occurrence": 2
+    },
+    {
+      "file": "karpal-verify/src/command.rs",
+      "side": "+",
+      "text": "+    pub fn backend(&self) -> CommandKind {",
+      "occurrence": 3
+    },
+    {
+      "file": "karpal-verify/src/command.rs",
+      "side": "+",
+      "text": "+    pub fn position(&self) -> Option<usize> {",
+      "occurrence": 4
+    },
+    {
+      "file": "karpal-verify/src/command.rs",
+      "side": "+",
+      "text": "+    pub fn statement_digests(&self) -> &[String] {",
+      "occurrence": 5
+    },
+    {
+      "file": "karpal-verify/src/command.rs",
+      "side": "+",
+      "text": "+    pub fn input_digests(&self) -> &[String] {",
+      "occurrence": 6
+    },
+    {
+      "file": "karpal-verify/src/command.rs",
+      "side": "+",
+      "text": "+    pub fn driver(&self) -> Option<LeanDriver> {",
+      "occurrence": 7
+    },
+    {
+      "file": "karpal-verify/src/command.rs",
+      "side": "+",
+      "text": "+    pub fn selector(&self) -> Option<&str> {",
+      "occurrence": 8
+    },
+    {
+      "file": "karpal-verify/src/command.rs",
+      "side": "+",
+      "text": "+    pub fn module(&self) -> Option<&str> {",
+      "occurrence": 9
+    },
+    {
+      "file": "karpal-verify/src/command.rs",
+      "side": "+",
+      "text": "+    pub obligation_id: Option<usize>,",
+      "occurrence": 10
+    },
+    {
+      "file": "karpal-verify/src/command.rs",
+      "side": "+",
+      "text": "+    pub binding: Option<PlanBinding>,",
+      "occurrence": 11
+    },
+    {
+      "file": "karpal-verify/src/command.rs",
+      "side": "+",
+      "text": "+    pub fn with_obligation_id(mut self, obligation_id: usize) -> Self {",
+      "occurrence": 12
+    },
+    {
+      "file": "karpal-verify/src/command.rs",
+      "side": "-",
+      "text": "-    pub fn smt(config: &SmtConfig, script: impl AsRef<Path>) -> Self {",
+      "occurrence": 1
+    },
+    {
+      "file": "karpal-verify/src/command.rs",
+      "side": "+",
+      "text": "+    pub fn smt(config: &SmtConfig, script: impl AsRef<Path>) -> Result<Self, InvocationError> {",
+      "occurrence": 13
+    },
+    {
+      "file": "karpal-verify/src/command.rs",
+      "side": "-",
+      "text": "-    pub fn lean(config: &LeanConfig, module: impl AsRef<Path>) -> Self {",
+      "occurrence": 2
+    },
+    {
+      "file": "karpal-verify/src/command.rs",
+      "side": "+",
+      "text": "+    pub fn lean(config: &LeanConfig, module: impl AsRef<Path>) -> Result<Self, InvocationError> {",
+      "occurrence": 14
+    },
+    {
+      "file": "karpal-verify/src/command.rs",
+      "side": "-",
+      "text": "-    pub fn kani(config: &KaniConfig, harness: impl AsRef<Path>, harness_name: &str) -> Self {",
+      "occurrence": 3
+    },
+    {
+      "file": "karpal-verify/src/command.rs",
+      "side": "+",
+      "text": "+    pub fn lean_in_project(",
+      "occurrence": 15
+    },
+    {
+      "file": "karpal-verify/src/command.rs",
+      "side": "+",
+      "text": "+    pub fn kani(",
+      "occurrence": 16
+    },
+    {
+      "file": "karpal-verify/src/export.rs",
+      "side": "-",
+      "text": "-pub fn export_smt_bundle(bundle: &ObligationBundle) -> Vec<(String, String)> {",
+      "occurrence": 1
+    },
+    {
+      "file": "karpal-verify/src/export.rs",
+      "side": "+",
+      "text": "+pub fn export_smt_bundle(",
+      "occurrence": 1
+    },
+    {
+      "file": "karpal-verify/src/export.rs",
+      "side": "-",
+      "text": "-pub fn export_lean_bundle(module_name: &str, bundle: &ObligationBundle) -> String {",
+      "occurrence": 2
+    },
+    {
+      "file": "karpal-verify/src/export.rs",
+      "side": "+",
+      "text": "+pub fn export_lean_bundle(",
+      "occurrence": 2
+    },
+    {
+      "file": "karpal-verify/src/export.rs",
+      "side": "-",
+      "text": "-pub fn export_lean_bundle_structured(module_name: &str, bundle: &ObligationBundle) -> LeanExport {",
+      "occurrence": 3
+    },
+    {
+      "file": "karpal-verify/src/export.rs",
+      "side": "+",
+      "text": "+pub fn export_lean_bundle_structured(",
+      "occurrence": 3
+    },
+    {
+      "file": "karpal-verify/src/export.rs",
+      "side": "-",
+      "text": "-pub fn export_smt_batch(obligations: &[Obligation]) -> Vec<(String, String)> {",
+      "occurrence": 4
+    },
+    {
+      "file": "karpal-verify/src/export.rs",
+      "side": "+",
+      "text": "+pub fn export_smt_batch(",
+      "occurrence": 4
+    },
+    {
+      "file": "karpal-verify/src/hash.rs",
+      "side": "+",
+      "text": "+pub fn sha256_hex(bytes: &[u8]) -> String {",
+      "occurrence": 1
+    },
+    {
+      "file": "karpal-verify/src/json.rs",
+      "side": "+",
+      "text": "+pub fn escape_string(s: &str) -> String {",
+      "occurrence": 1
+    },
+    {
+      "file": "karpal-verify/src/json.rs",
+      "side": "+",
+      "text": "+pub fn string(s: &str) -> String {",
+      "occurrence": 2
+    },
+    {
+      "file": "karpal-verify/src/json.rs",
+      "side": "+",
+      "text": "+pub const JSON_MAX_DEPTH: usize = 64;",
+      "occurrence": 3
+    },
+    {
+      "file": "karpal-verify/src/json.rs",
+      "side": "+",
+      "text": "+pub enum JsonRecordError {",
+      "occurrence": 4
+    },
+    {
+      "file": "karpal-verify/src/json.rs",
+      "side": "+",
+      "text": "+pub struct JsonObjectWork {",
+      "occurrence": 5
+    },
+    {
+      "file": "karpal-verify/src/json.rs",
+      "side": "+",
+      "text": "+    pub depth: usize,",
+      "occurrence": 6
+    },
+    {
+      "file": "karpal-verify/src/json.rs",
+      "side": "+",
+      "text": "+    pub key_count: usize,",
+      "occurrence": 7
+    },
+    {
+      "file": "karpal-verify/src/json.rs",
+      "side": "+",
+      "text": "+    pub key_comparisons: usize,",
+      "occurrence": 8
+    },
+    {
+      "file": "karpal-verify/src/json.rs",
+      "side": "+",
+      "text": "+    pub fn key_comparison_bound(&self) -> usize {",
+      "occurrence": 9
+    },
+    {
+      "file": "karpal-verify/src/json.rs",
+      "side": "+",
+      "text": "+    pub fn within_bound(&self) -> bool {",
+      "occurrence": 10
+    },
+    {
+      "file": "karpal-verify/src/json.rs",
+      "side": "+",
+      "text": "+pub fn key_comparison_bound(key_count: usize) -> usize {",
+      "occurrence": 11
+    },
+    {
+      "file": "karpal-verify/src/json.rs",
+      "side": "+",
+      "text": "+pub struct JsonWorkReport {",
+      "occurrence": 12
+    },
+    {
+      "file": "karpal-verify/src/json.rs",
+      "side": "+",
+      "text": "+    pub objects: Vec<JsonObjectWork>,",
+      "occurrence": 13
+    },
+    {
+      "file": "karpal-verify/src/json.rs",
+      "side": "+",
+      "text": "+pub fn decode_quoted_string(literal: &str) -> Option<String> {",
+      "occurrence": 14
+    },
+    {
+      "file": "karpal-verify/src/json.rs",
+      "side": "+",
+      "text": "+pub fn decode_json_string_value(line: &str, key: &str) -> Option<String> {",
+      "occurrence": 15
+    },
+    {
+      "file": "karpal-verify/src/json.rs",
+      "side": "+",
+      "text": "+pub fn decode_top_level_string_field(",
+      "occurrence": 16
+    },
+    {
+      "file": "karpal-verify/src/json.rs",
+      "side": "+",
+      "text": "+pub fn decode_top_level_string_field_with_work(",
+      "occurrence": 17
+    },
+    {
+      "file": "karpal-verify/src/kani.rs",
+      "side": "-",
+      "text": "-pub fn export_kani_harness(obligation: &Obligation) -> KaniHarness {",
+      "occurrence": 1
+    },
+    {
+      "file": "karpal-verify/src/kani.rs",
+      "side": "+",
+      "text": "+pub fn export_kani_harness(obligation: &Obligation) -> Result<KaniHarness, ObligationError> {",
+      "occurrence": 1
+    },
+    {
+      "file": "karpal-verify/src/kani.rs",
+      "side": "-",
+      "text": "-pub fn export_kani_bundle(bundle: &ObligationBundle) -> Vec<KaniHarness> {",
+      "occurrence": 2
+    },
+    {
+      "file": "karpal-verify/src/kani.rs",
+      "side": "+",
+      "text": "+pub fn export_kani_bundle(bundle: &ObligationBundle) -> Result<Vec<KaniHarness>, ObligationError> {",
+      "occurrence": 2
+    },
+    {
+      "file": "karpal-verify/src/lean.rs",
+      "side": "-",
+      "text": "-    pub fn for_obligations(obligations: &[Obligation]) -> Self {",
+      "occurrence": 1
+    },
+    {
+      "file": "karpal-verify/src/lean.rs",
+      "side": "+",
+      "text": "+    pub fn for_obligations(_obligations: &[Obligation]) -> Self {",
+      "occurrence": 1
+    },
+    {
+      "file": "karpal-verify/src/lean.rs",
+      "side": "-",
+      "text": "-    pub fn export_module(module_name: &str, obligations: &[Obligation]) -> String {",
+      "occurrence": 2
+    },
+    {
+      "file": "karpal-verify/src/lean.rs",
+      "side": "+",
+      "text": "+    pub fn export_module(",
+      "occurrence": 2
+    },
+    {
+      "file": "karpal-verify/src/lean.rs",
+      "side": "-",
+      "text": "-    pub fn export(module_name: &str, obligations: &[Obligation]) -> LeanExport {",
+      "occurrence": 3
+    },
+    {
+      "file": "karpal-verify/src/lean.rs",
+      "side": "+",
+      "text": "+    pub fn export(",
+      "occurrence": 3
+    },
+    {
+      "file": "karpal-verify/src/lean.rs",
+      "side": "-",
+      "text": "-    pub fn export_bundle(module_name: &str, bundle: &ObligationBundle) -> String {",
+      "occurrence": 4
+    },
+    {
+      "file": "karpal-verify/src/lean.rs",
+      "side": "+",
+      "text": "+    pub fn export_bundle(",
+      "occurrence": 4
+    },
+    {
+      "file": "karpal-verify/src/lean.rs",
+      "side": "-",
+      "text": "-    pub fn export_bundle_structured(module_name: &str, bundle: &ObligationBundle) -> LeanExport {",
+      "occurrence": 5
+    },
+    {
+      "file": "karpal-verify/src/lean.rs",
+      "side": "+",
+      "text": "+    pub fn export_bundle_structured(",
+      "occurrence": 5
+    },
+    {
+      "file": "karpal-verify/src/lean.rs",
+      "side": "-",
+      "text": "-pub fn export(module_name: &str, obligations: &[Obligation]) -> LeanExport {",
+      "occurrence": 6
+    },
+    {
+      "file": "karpal-verify/src/lean.rs",
+      "side": "+",
+      "text": "+pub fn export(",
+      "occurrence": 6
+    },
+    {
+      "file": "karpal-verify/src/lean.rs",
+      "side": "-",
+      "text": "-pub fn export_module(module_name: &str, obligations: &[Obligation]) -> String {",
+      "occurrence": 7
+    },
+    {
+      "file": "karpal-verify/src/lean.rs",
+      "side": "+",
+      "text": "+pub fn export_module(",
+      "occurrence": 7
+    },
+    {
+      "file": "karpal-verify/src/lib.rs",
+      "side": "+",
+      "text": "+pub mod hash;",
+      "occurrence": 1
+    },
+    {
+      "file": "karpal-verify/src/lib.rs",
+      "side": "+",
+      "text": "+pub mod json;",
+      "occurrence": 2
+    },
+    {
+      "file": "karpal-verify/src/lib.rs",
+      "side": "-",
+      "text": "-pub use command::{CommandKind, InvocationPlan, KaniConfig, LeanConfig, LeanDriver, SmtConfig};",
+      "occurrence": 1
+    },
+    {
+      "file": "karpal-verify/src/lib.rs",
+      "side": "+",
+      "text": "+pub use command::{",
+      "occurrence": 3
+    },
+    {
+      "file": "karpal-verify/src/lib.rs",
+      "side": "+",
+      "text": "+pub use json::escape_string as escape_json_string;",
+      "occurrence": 4
+    },
+    {
+      "file": "karpal-verify/src/lib.rs",
+      "side": "-",
+      "text": "-pub use obligation::{Declaration, Obligation, Origin, ProofDialect, Sort, Term, VerificationTier};",
+      "occurrence": 2
+    },
+    {
+      "file": "karpal-verify/src/lib.rs",
+      "side": "+",
+      "text": "+pub use obligation::{",
+      "occurrence": 5
+    },
+    {
+      "file": "karpal-verify/src/lib.rs",
+      "side": "-",
+      "text": "-pub use signature::{AlgebraicSignature, BinarySymbol, ConstantSymbol, UnarySymbol};",
+      "occurrence": 3
+    },
+    {
+      "file": "karpal-verify/src/lib.rs",
+      "side": "+",
+      "text": "+pub use signature::{",
+      "occurrence": 6
+    },
+    {
+      "file": "karpal-verify/src/obligation.rs",
+      "side": "+",
+      "text": "+pub struct HasLeftIdentity;",
+      "occurrence": 1
+    },
+    {
+      "file": "karpal-verify/src/obligation.rs",
+      "side": "+",
+      "text": "+pub struct HasRightIdentity;",
+      "occurrence": 2
+    },
+    {
+      "file": "karpal-verify/src/obligation.rs",
+      "side": "+",
+      "text": "+pub struct HasIdentity;",
+      "occurrence": 3
+    },
+    {
+      "file": "karpal-verify/src/obligation.rs",
+      "side": "+",
+      "text": "+pub struct LeftDistributes;",
+      "occurrence": 4
+    },
+    {
+      "file": "karpal-verify/src/obligation.rs",
+      "side": "+",
+      "text": "+pub struct RightDistributes;",
+      "occurrence": 5
+    },
+    {
+      "file": "karpal-verify/src/obligation.rs",
+      "side": "+",
+      "text": "+pub struct LeftAnnihilates;",
+      "occurrence": 6
+    },
+    {
+      "file": "karpal-verify/src/obligation.rs",
+      "side": "+",
+      "text": "+pub struct RightAnnihilates;",
+      "occurrence": 7
+    },
+    {
+      "file": "karpal-verify/src/obligation.rs",
+      "side": "-",
+      "text": "-pub struct Declaration {",
+      "occurrence": 1
+    },
+    {
+      "file": "karpal-verify/src/obligation.rs",
+      "side": "-",
+      "text": "-    pub name: String,",
+      "occurrence": 2
+    },
+    {
+      "file": "karpal-verify/src/obligation.rs",
+      "side": "-",
+      "text": "-    pub sort: Sort,",
+      "occurrence": 3
+    },
+    {
+      "file": "karpal-verify/src/obligation.rs",
+      "side": "-",
+      "text": "-    pub fn new(name: impl Into<String>, sort: Sort) -> Self {",
+      "occurrence": 4
+    },
+    {
+      "file": "karpal-verify/src/obligation.rs",
+      "side": "+",
+      "text": "+pub enum ArithOp {",
+      "occurrence": 8
+    },
+    {
+      "file": "karpal-verify/src/obligation.rs",
+      "side": "+",
+      "text": "+    pub fn arith(op: ArithOp, args: impl IntoIterator<Item = Term>) -> Self {",
+      "occurrence": 9
+    },
+    {
+      "file": "karpal-verify/src/obligation.rs",
+      "side": "+",
+      "text": "+    pub fn add(l: Term, r: Term) -> Self {",
+      "occurrence": 10
+    },
+    {
+      "file": "karpal-verify/src/obligation.rs",
+      "side": "+",
+      "text": "+    pub fn sub(l: Term, r: Term) -> Self {",
+      "occurrence": 11
+    },
+    {
+      "file": "karpal-verify/src/obligation.rs",
+      "side": "+",
+      "text": "+    pub fn mul(l: Term, r: Term) -> Self {",
+      "occurrence": 12
+    },
+    {
+      "file": "karpal-verify/src/obligation.rs",
+      "side": "+",
+      "text": "+    pub fn neg(t: Term) -> Self {",
+      "occurrence": 13
+    },
+    {
+      "file": "karpal-verify/src/obligation.rs",
+      "side": "+",
+      "text": "+pub struct Parameter {",
+      "occurrence": 14
+    },
+    {
+      "file": "karpal-verify/src/obligation.rs",
+      "side": "+",
+      "text": "+    pub name: String,",
+      "occurrence": 15
+    },
+    {
+      "file": "karpal-verify/src/obligation.rs",
+      "side": "+",
+      "text": "+    pub sort: Sort,",
+      "occurrence": 16
+    },
+    {
+      "file": "karpal-verify/src/obligation.rs",
+      "side": "+",
+      "text": "+pub struct SymbolDeclaration {",
+      "occurrence": 17
+    },
+    {
+      "file": "karpal-verify/src/obligation.rs",
+      "side": "+",
+      "text": "+    pub name: String,",
+      "occurrence": 18
+    },
+    {
+      "file": "karpal-verify/src/obligation.rs",
+      "side": "+",
+      "text": "+    pub parameters: Vec<Parameter>,",
+      "occurrence": 19
+    },
+    {
+      "file": "karpal-verify/src/obligation.rs",
+      "side": "+",
+      "text": "+    pub result: Sort,",
+      "occurrence": 20
+    },
+    {
+      "file": "karpal-verify/src/obligation.rs",
+      "side": "+",
+      "text": "+    pub body: Option<Term>,",
+      "occurrence": 21
+    },
+    {
+      "file": "karpal-verify/src/obligation.rs",
+      "side": "+",
+      "text": "+    pub fn constant(name: impl Into<String>, sort: Sort) -> Self {",
+      "occurrence": 22
+    },
+    {
+      "file": "karpal-verify/src/obligation.rs",
+      "side": "+",
+      "text": "+    pub fn constant_defined(name: impl Into<String>, sort: Sort, body: Term) -> Self {",
+      "occurrence": 23
+    },
+    {
+      "file": "karpal-verify/src/obligation.rs",
+      "side": "+",
+      "text": "+    pub fn function(name: impl Into<String>, parameters: Vec<Parameter>, result: Sort) -> Self {",
+      "occurrence": 24
+    },
+    {
+      "file": "karpal-verify/src/obligation.rs",
+      "side": "+",
+      "text": "+    pub fn function_defined(",
+      "occurrence": 25
+    },
+    {
+      "file": "karpal-verify/src/obligation.rs",
+      "side": "+",
+      "text": "+    pub fn arity(&self) -> usize {",
+      "occurrence": 26
+    },
+    {
+      "file": "karpal-verify/src/obligation.rs",
+      "side": "+",
+      "text": "+pub enum Declaration {",
+      "occurrence": 27
+    },
+    {
+      "file": "karpal-verify/src/obligation.rs",
+      "side": "+",
+      "text": "+    pub fn variable(name: impl Into<String>, sort: Sort) -> Self {",
+      "occurrence": 28
+    },
+    {
+      "file": "karpal-verify/src/obligation.rs",
+      "side": "+",
+      "text": "+    pub fn name(&self) -> &str {",
+      "occurrence": 29
+    },
+    {
+      "file": "karpal-verify/src/obligation.rs",
+      "side": "+",
+      "text": "+pub enum ObligationError {",
+      "occurrence": 30
+    },
+    {
+      "file": "karpal-verify/src/obligation.rs",
+      "side": "-",
+      "text": "-    pub fn with_decl(mut self, name: impl Into<String>, sort: Sort) -> Self {",
+      "occurrence": 5
+    },
+    {
+      "file": "karpal-verify/src/obligation.rs",
+      "side": "+",
+      "text": "+    pub fn with_variable(mut self, name: impl Into<String>, sort: Sort) -> Self {",
+      "occurrence": 31
+    },
+    {
+      "file": "karpal-verify/src/obligation.rs",
+      "side": "+",
+      "text": "+    pub fn with_decl(mut self, declaration: Declaration) -> Self {",
+      "occurrence": 32
+    },
+    {
+      "file": "karpal-verify/src/obligation.rs",
+      "side": "+",
+      "text": "+    pub fn with_symbol(self, declaration: SymbolDeclaration) -> Self {",
+      "occurrence": 33
+    },
+    {
+      "file": "karpal-verify/src/obligation.rs",
+      "side": "+",
+      "text": "+    pub fn variables(&self) -> impl Iterator<Item = &Declaration> {",
+      "occurrence": 34
+    },
+    {
+      "file": "karpal-verify/src/obligation.rs",
+      "side": "+",
+      "text": "+    pub fn symbols(&self) -> impl Iterator<Item = &SymbolDeclaration> {",
+      "occurrence": 35
+    },
+    {
+      "file": "karpal-verify/src/obligation.rs",
+      "side": "+",
+      "text": "+    pub fn definitions_in_order(&self) -> Result<Vec<&SymbolDeclaration>, ObligationError> {",
+      "occurrence": 36
+    },
+    {
+      "file": "karpal-verify/src/obligation.rs",
+      "side": "+",
+      "text": "+    pub fn validate(&self) -> Result<(), ObligationError> {",
+      "occurrence": 37
+    },
+    {
+      "file": "karpal-verify/src/obligation.rs",
+      "side": "+",
+      "text": "+    pub fn digest(&self) -> Result<String, ObligationError> {",
+      "occurrence": 38
+    },
+    {
+      "file": "karpal-verify/src/obligation.rs",
+      "side": "+",
+      "text": "+    pub fn canonical(&self) -> String {",
+      "occurrence": 39
+    },
+    {
+      "file": "karpal-verify/src/obligation.rs",
+      "side": "+",
+      "text": "+    pub fn left_annihilator(",
+      "occurrence": 40
+    },
+    {
+      "file": "karpal-verify/src/obligation.rs",
+      "side": "+",
+      "text": "+    pub fn left_annihilator_in(",
+      "occurrence": 41
+    },
+    {
+      "file": "karpal-verify/src/obligation.rs",
+      "side": "+",
+      "text": "+    pub fn right_annihilator(",
+      "occurrence": 42
+    },
+    {
+      "file": "karpal-verify/src/obligation.rs",
+      "side": "+",
+      "text": "+    pub fn right_annihilator_in(",
+      "occurrence": 43
+    },
+    {
+      "file": "karpal-verify/src/proof_bridge.rs",
+      "side": "+",
+      "text": "+    pub fn witness_ref(&self) -> String {",
+      "occurrence": 1
+    },
+    {
+      "file": "karpal-verify/src/proof_bridge.rs",
+      "side": "+",
+      "text": "+    pub fn certificate_notes(&self) -> String {",
+      "occurrence": 2
+    },
+    {
+      "file": "karpal-verify/src/proof_bridge.rs",
+      "side": "-",
+      "text": "-    pub fn certificate<B: VerificationBackend>(",
+      "occurrence": 1
+    },
+    {
+      "file": "karpal-verify/src/proof_bridge.rs",
+      "side": "+",
+      "text": "+    pub fn certificate(",
+      "occurrence": 3
+    },
+    {
+      "file": "karpal-verify/src/report.rs",
+      "side": "+",
+      "text": "+pub struct BackendFailure {",
+      "occurrence": 1
+    },
+    {
+      "file": "karpal-verify/src/report.rs",
+      "side": "+",
+      "text": "+    pub backend: &'static str,",
+      "occurrence": 2
+    },
+    {
+      "file": "karpal-verify/src/report.rs",
+      "side": "+",
+      "text": "+    pub obligation_id: Option<usize>,",
+      "occurrence": 3
+    },
+    {
+      "file": "karpal-verify/src/report.rs",
+      "side": "+",
+      "text": "+    pub name: String,",
+      "occurrence": 4
+    },
+    {
+      "file": "karpal-verify/src/report.rs",
+      "side": "+",
+      "text": "+    pub reason: String,",
+      "occurrence": 5
+    },
+    {
+      "file": "karpal-verify/src/report.rs",
+      "side": "+",
+      "text": "+pub enum SlotCheck {",
+      "occurrence": 6
+    },
+    {
+      "file": "karpal-verify/src/report.rs",
+      "side": "+",
+      "text": "+pub enum RowOutcome {",
+      "occurrence": 7
+    },
+    {
+      "file": "karpal-verify/src/report.rs",
+      "side": "+",
+      "text": "+    pub fn as_str(self) -> &'static str {",
+      "occurrence": 8
+    },
+    {
+      "file": "karpal-verify/src/report.rs",
+      "side": "+",
+      "text": "+pub fn check_slot(",
+      "occurrence": 9
+    },
+    {
+      "file": "karpal-verify/src/report.rs",
+      "side": "+",
+      "text": "+pub fn module_check(result: Option<&ExecutionResult>, bundle: &ObligationBundle) -> SlotCheck {",
+      "occurrence": 10
+    },
+    {
+      "file": "karpal-verify/src/report.rs",
+      "side": "+",
+      "text": "+    pub obligation_id: usize,",
+      "occurrence": 11
+    },
+    {
+      "file": "karpal-verify/src/report.rs",
+      "side": "+",
+      "text": "+    pub obligation: Obligation,",
+      "occurrence": 12
+    },
+    {
+      "file": "karpal-verify/src/report.rs",
+      "side": "+",
+      "text": "+    pub fn unrun(&self) -> bool {",
+      "occurrence": 13
+    },
+    {
+      "file": "karpal-verify/src/report.rs",
+      "side": "+",
+      "text": "+    pub fn smt_check(&self) -> SlotCheck {",
+      "occurrence": 14
+    },
+    {
+      "file": "karpal-verify/src/report.rs",
+      "side": "+",
+      "text": "+    pub fn kani_check(&self) -> SlotCheck {",
+      "occurrence": 15
+    },
+    {
+      "file": "karpal-verify/src/report.rs",
+      "side": "+",
+      "text": "+    pub fn lean_check(&self) -> SlotCheck {",
+      "occurrence": 16
+    },
+    {
+      "file": "karpal-verify/src/report.rs",
+      "side": "+",
+      "text": "+    pub fn succeeded_for(&self, position: usize, obligation: &Obligation) -> bool {",
+      "occurrence": 17
+    },
+    {
+      "file": "karpal-verify/src/report.rs",
+      "side": "+",
+      "text": "+    pub fn to_json(&self) -> String {",
+      "occurrence": 18
+    },
+    {
+      "file": "karpal-verify/src/report.rs",
+      "side": "+",
+      "text": "+    pub fn to_markdown(&self) -> String {",
+      "occurrence": 19
+    },
+    {
+      "file": "karpal-verify/src/report.rs",
+      "side": "+",
+      "text": "+    pub theorems: Vec<LeanTheorem>,",
+      "occurrence": 20
+    },
+    {
+      "file": "karpal-verify/src/report.rs",
+      "side": "+",
+      "text": "+    pub module_failure: Option<String>,",
+      "occurrence": 21
+    },
+    {
+      "file": "karpal-verify/src/report.rs",
+      "side": "+",
+      "text": "+    pub export_failure: Option<String>,",
+      "occurrence": 22
+    },
+    {
+      "file": "karpal-verify/src/report.rs",
+      "side": "+",
+      "text": "+    pub source_digest: Option<String>,",
+      "occurrence": 23
+    },
+    {
+      "file": "karpal-verify/src/report.rs",
+      "side": "-",
+      "text": "-pub struct VerificationReport {",
+      "occurrence": 1
+    },
+    {
+      "file": "karpal-verify/src/report.rs",
+      "side": "-",
+      "text": "-    pub bundle_name: String,",
+      "occurrence": 2
+    },
+    {
+      "file": "karpal-verify/src/report.rs",
+      "side": "-",
+      "text": "-    pub root: String,",
+      "occurrence": 3
+    },
+    {
+      "file": "karpal-verify/src/report.rs",
+      "side": "-",
+      "text": "-    pub obligations: Vec<ObligationReport>,",
+      "occurrence": 4
+    },
+    {
+      "file": "karpal-verify/src/report.rs",
+      "side": "-",
+      "text": "-    pub lean_module: Option<ModuleReport>,",
+      "occurrence": 5
+    },
+    {
+      "file": "karpal-verify/src/report.rs",
+      "side": "-",
+      "text": "-    pub fn obligation_count(&self) -> usize {",
+      "occurrence": 6
+    },
+    {
+      "file": "karpal-verify/src/report.rs",
+      "side": "-",
+      "text": "-    pub fn success_count(&self) -> usize {",
+      "occurrence": 7
+    },
+    {
+      "file": "karpal-verify/src/report.rs",
+      "side": "-",
+      "text": "-    pub fn failure_count(&self) -> usize {",
+      "occurrence": 8
+    },
+    {
+      "file": "karpal-verify/src/report.rs",
+      "side": "-",
+      "text": "-    pub fn is_success(&self) -> bool {",
+      "occurrence": 9
+    },
+    {
+      "file": "karpal-verify/src/report.rs",
+      "side": "-",
+      "text": "-    pub fn to_json(&self) -> String {",
+      "occurrence": 10
+    },
+    {
+      "file": "karpal-verify/src/report.rs",
+      "side": "-",
+      "text": "-    pub fn to_markdown(&self) -> String {",
+      "occurrence": 11
+    },
+    {
+      "file": "karpal-verify/src/report.rs",
+      "side": "-",
+      "text": "-pub fn dry_run_report(bundle: &ObligationBundle, artifacts: &ArtifactBatch) -> VerificationReport {",
+      "occurrence": 12
+    },
+    {
+      "file": "karpal-verify/src/report.rs",
+      "side": "+",
+      "text": "+pub struct VerificationReport {",
+      "occurrence": 24
+    },
+    {
+      "file": "karpal-verify/src/report.rs",
+      "side": "+",
+      "text": "+    pub bundle_name: String,",
+      "occurrence": 25
+    },
+    {
+      "file": "karpal-verify/src/report.rs",
+      "side": "+",
+      "text": "+    pub root: String,",
+      "occurrence": 26
+    },
+    {
+      "file": "karpal-verify/src/report.rs",
+      "side": "+",
+      "text": "+    pub obligations: Vec<ObligationReport>,",
+      "occurrence": 27
+    },
+    {
+      "file": "karpal-verify/src/report.rs",
+      "side": "+",
+      "text": "+    pub lean_module: Option<ModuleReport>,",
+      "occurrence": 28
+    },
+    {
+      "file": "karpal-verify/src/report.rs",
+      "side": "+",
+      "text": "+    pub additional_failures: Vec<BackendFailure>,",
+      "occurrence": 29
+    },
+    {
+      "file": "karpal-verify/src/report.rs",
+      "side": "+",
+      "text": "+    pub fn obligation_count(&self) -> usize {",
+      "occurrence": 30
+    },
+    {
+      "file": "karpal-verify/src/report.rs",
+      "side": "+",
+      "text": "+    pub fn lean_check_for(&self, obligation: &ObligationReport) -> SlotCheck {",
+      "occurrence": 31
+    },
+    {
+      "file": "karpal-verify/src/report.rs",
+      "side": "+",
+      "text": "+    pub fn executed_count(&self) -> usize {",
+      "occurrence": 32
+    },
+    {
+      "file": "karpal-verify/src/report.rs",
+      "side": "+",
+      "text": "+    pub fn success_count(&self) -> usize {",
+      "occurrence": 33
+    },
+    {
+      "file": "karpal-verify/src/report.rs",
+      "side": "+",
+      "text": "+    pub fn failure_count(&self) -> usize {",
+      "occurrence": 34
+    },
+    {
+      "file": "karpal-verify/src/report.rs",
+      "side": "+",
+      "text": "+    pub fn unrun_count(&self) -> usize {",
+      "occurrence": 35
+    },
+    {
+      "file": "karpal-verify/src/report.rs",
+      "side": "+",
+      "text": "+    pub fn failed_backend_details(&self) -> Vec<BackendFailure> {",
+      "occurrence": 36
+    },
+    {
+      "file": "karpal-verify/src/report.rs",
+      "side": "+",
+      "text": "+    pub fn failed_backends(&self) -> Vec<String> {",
+      "occurrence": 37
+    },
+    {
+      "file": "karpal-verify/src/report.rs",
+      "side": "+",
+      "text": "+    pub fn module_check(&self) -> SlotCheck {",
+      "occurrence": 38
+    },
+    {
+      "file": "karpal-verify/src/report.rs",
+      "side": "+",
+      "text": "+    pub fn is_success(&self) -> bool {",
+      "occurrence": 39
+    },
+    {
+      "file": "karpal-verify/src/report.rs",
+      "side": "+",
+      "text": "+    pub fn to_json(&self) -> String {",
+      "occurrence": 40
+    },
+    {
+      "file": "karpal-verify/src/report.rs",
+      "side": "+",
+      "text": "+    pub fn to_markdown(&self) -> String {",
+      "occurrence": 41
+    },
+    {
+      "file": "karpal-verify/src/report.rs",
+      "side": "+",
+      "text": "+pub fn dry_run_report(bundle: &ObligationBundle, artifacts: &ArtifactBatch) -> VerificationReport {",
+      "occurrence": 42
+    },
+    {
+      "file": "karpal-verify/src/runner.rs",
+      "side": "+",
+      "text": "+pub const OUTPUT_CAP: usize = 4 * 1024 * 1024;",
+      "occurrence": 1
+    },
+    {
+      "file": "karpal-verify/src/runner.rs",
+      "side": "+",
+      "text": "+pub const SMT_REASON_UNKNOWN_VALUES: [&str; 4] = [\"incomplete\", \"memout\", \"timeout\", \"unknown\"];",
+      "occurrence": 2
+    },
+    {
+      "file": "karpal-verify/src/runner.rs",
+      "side": "+",
+      "text": "+    pub statuses: Vec<ExecutionStatus>,",
+      "occurrence": 3
+    },
+    {
+      "file": "karpal-verify/src/runner.rs",
+      "side": "+",
+      "text": "+    pub error_lines: Vec<String>,",
+      "occurrence": 4
+    },
+    {
+      "file": "karpal-verify/src/runner.rs",
+      "side": "+",
+      "text": "+    pub non_response_lines: Vec<String>,",
+      "occurrence": 5
+    },
+    {
+      "file": "karpal-verify/src/runner.rs",
+      "side": "+",
+      "text": "+pub enum SmtVerdict {",
+      "occurrence": 6
+    },
+    {
+      "file": "karpal-verify/src/runner.rs",
+      "side": "+",
+      "text": "+    pub fn verdict(&self) -> SmtVerdict {",
+      "occurrence": 7
+    },
+    {
+      "file": "karpal-verify/src/runner.rs",
+      "side": "+",
+      "text": "+    pub standalone_theorem_hits: Vec<String>,",
+      "occurrence": 8
+    },
+    {
+      "file": "karpal-verify/src/runner.rs",
+      "side": "+",
+      "text": "+    pub sorry_count: usize,",
+      "occurrence": 9
+    },
+    {
+      "file": "karpal-verify/src/runner.rs",
+      "side": "+",
+      "text": "+    pub malformed_lines: Vec<String>,",
+      "occurrence": 10
+    },
+    {
+      "file": "karpal-verify/src/runner.rs",
+      "side": "+",
+      "text": "+pub struct ExecutionResultFields {",
+      "occurrence": 11
+    },
+    {
+      "file": "karpal-verify/src/runner.rs",
+      "side": "+",
+      "text": "+    pub plan: InvocationPlan,",
+      "occurrence": 12
+    },
+    {
+      "file": "karpal-verify/src/runner.rs",
+      "side": "+",
+      "text": "+    pub status: ExecutionStatus,",
+      "occurrence": 13
+    },
+    {
+      "file": "karpal-verify/src/runner.rs",
+      "side": "+",
+      "text": "+    pub stdout: String,",
+      "occurrence": 14
+    },
+    {
+      "file": "karpal-verify/src/runner.rs",
+      "side": "+",
+      "text": "+    pub stderr: String,",
+      "occurrence": 15
+    },
+    {
+      "file": "karpal-verify/src/runner.rs",
+      "side": "+",
+      "text": "+    pub exit_code: Option<i32>,",
+      "occurrence": 16
+    },
+    {
+      "file": "karpal-verify/src/runner.rs",
+      "side": "+",
+      "text": "+    pub backend_version: Option<String>,",
+      "occurrence": 17
+    },
+    {
+      "file": "karpal-verify/src/runner.rs",
+      "side": "+",
+      "text": "+    pub smt_output: Option<SmtOutput>,",
+      "occurrence": 18
+    },
+    {
+      "file": "karpal-verify/src/runner.rs",
+      "side": "+",
+      "text": "+    pub lean_output: Option<LeanOutput>,",
+      "occurrence": 19
+    },
+    {
+      "file": "karpal-verify/src/runner.rs",
+      "side": "+",
+      "text": "+    pub artifact_digest_at_execution: Option<String>,",
+      "occurrence": 20
+    },
+    {
+      "file": "karpal-verify/src/runner.rs",
+      "side": "+",
+      "text": "+    pub output_truncated: bool,",
+      "occurrence": 21
+    },
+    {
+      "file": "karpal-verify/src/runner.rs",
+      "side": "+",
+      "text": "+pub enum ExecutionAuthority {",
+      "occurrence": 22
+    },
+    {
+      "file": "karpal-verify/src/runner.rs",
+      "side": "+",
+      "text": "+    pub artifact_digest_at_execution: Option<String>,",
+      "occurrence": 23
+    },
+    {
+      "file": "karpal-verify/src/runner.rs",
+      "side": "+",
+      "text": "+    pub output_truncated: bool,",
+      "occurrence": 24
+    },
+    {
+      "file": "karpal-verify/src/runner.rs",
+      "side": "+",
+      "text": "+    pub fn from_fields(fields: ExecutionResultFields) -> Self {",
+      "occurrence": 25
+    },
+    {
+      "file": "karpal-verify/src/runner.rs",
+      "side": "+",
+      "text": "+    pub unsafe fn from_observed_fields(",
+      "occurrence": 26
+    },
+    {
+      "file": "karpal-verify/src/runner.rs",
+      "side": "+",
+      "text": "+    pub fn fields(&self) -> ExecutionResultFields {",
+      "occurrence": 27
+    },
+    {
+      "file": "karpal-verify/src/runner.rs",
+      "side": "+",
+      "text": "+    pub fn is_observed(&self) -> bool {",
+      "occurrence": 28
+    },
+    {
+      "file": "karpal-verify/src/runner.rs",
+      "side": "+",
+      "text": "+    pub fn observation_matches(&self) -> bool {",
+      "occurrence": 29
+    },
+    {
+      "file": "karpal-verify/src/runner.rs",
+      "side": "+",
+      "text": "+    pub fn authority(&self) -> ExecutionAuthority {",
+      "occurrence": 30
+    },
+    {
+      "file": "karpal-verify/src/runner.rs",
+      "side": "+",
+      "text": "+    pub fn rejection_reason(&self) -> Option<&str> {",
+      "occurrence": 31
+    },
+    {
+      "file": "karpal-verify/src/runner.rs",
+      "side": "-",
+      "text": "-    pub fn certificate_for_obligation(&self, obligation: &str) -> Option<Certificate> {",
+      "occurrence": 1
+    },
+    {
+      "file": "karpal-verify/src/runner.rs",
+      "side": "+",
+      "text": "+    pub fn is_trusted_success(&self) -> bool {",
+      "occurrence": 32
+    },
+    {
+      "file": "karpal-verify/src/runner.rs",
+      "side": "+",
+      "text": "+    pub fn parsed_smt_output(&self) -> Option<SmtOutput> {",
+      "occurrence": 33
+    },
+    {
+      "file": "karpal-verify/src/runner.rs",
+      "side": "+",
+      "text": "+    pub fn parsed_lean_output(&self) -> Option<LeanOutput> {",
+      "occurrence": 34
+    },
+    {
+      "file": "karpal-verify/src/runner.rs",
+      "side": "+",
+      "text": "+    pub fn belongs_to(&self, plan: &InvocationPlan) -> bool {",
+      "occurrence": 35
+    },
+    {
+      "file": "karpal-verify/src/runner.rs",
+      "side": "+",
+      "text": "+    pub fn certificate_for(",
+      "occurrence": 36
+    },
+    {
+      "file": "karpal-verify/src/runner.rs",
+      "side": "-",
+      "text": "-pub struct LocalProcessRunner;",
+      "occurrence": 2
+    },
+    {
+      "file": "karpal-verify/src/runner.rs",
+      "side": "+",
+      "text": "+pub struct LocalProcessRunner {",
+      "occurrence": 37
+    },
+    {
+      "file": "karpal-verify/src/runner.rs",
+      "side": "+",
+      "text": "+    pub fn new() -> Self {",
+      "occurrence": 38
+    },
+    {
+      "file": "karpal-verify/src/runner.rs",
+      "side": "+",
+      "text": "+    pub fn with_deadline(mut self, per_process: core::time::Duration) -> Self {",
+      "occurrence": 39
+    },
+    {
+      "file": "karpal-verify/src/runner.rs",
+      "side": "-",
+      "text": "-pub fn parse_smt_output(stdout: &str) -> SmtOutput {",
+      "occurrence": 3
+    },
+    {
+      "file": "karpal-verify/src/runner.rs",
+      "side": "-",
+      "text": "-pub fn parse_smt_status(stdout: &str) -> Option<ExecutionStatus> {",
+      "occurrence": 4
+    },
+    {
+      "file": "karpal-verify/src/runner.rs",
+      "side": "-",
+      "text": "-    pub fn error_count(&self) -> usize {",
+      "occurrence": 5
+    },
+    {
+      "file": "karpal-verify/src/runner.rs",
+      "side": "-",
+      "text": "-    pub fn theorem_diagnostics<'a>(&'a self, theorem: &LeanTheorem) -> Vec<&'a LeanDiagnostic> {",
+      "occurrence": 6
+    },
+    {
+      "file": "karpal-verify/src/runner.rs",
+      "side": "-",
+      "text": "-    pub fn has_theorem_failure(&self, theorem: &LeanTheorem) -> bool {",
+      "occurrence": 7
+    },
+    {
+      "file": "karpal-verify/src/runner.rs",
+      "side": "-",
+      "text": "-pub fn parse_lean_output(stdout: &str, stderr: &str) -> LeanOutput {",
+      "occurrence": 8
+    },
+    {
+      "file": "karpal-verify/src/runner.rs",
+      "side": "+",
+      "text": "+pub fn parse_smt_output(stdout: &str, stderr: &str) -> SmtOutput {",
+      "occurrence": 40
+    },
+    {
+      "file": "karpal-verify/src/runner.rs",
+      "side": "+",
+      "text": "+pub fn parse_smt_status(stdout: &str) -> Option<ExecutionStatus> {",
+      "occurrence": 41
+    },
+    {
+      "file": "karpal-verify/src/runner.rs",
+      "side": "+",
+      "text": "+    pub fn error_count(&self) -> usize {",
+      "occurrence": 42
+    },
+    {
+      "file": "karpal-verify/src/runner.rs",
+      "side": "+",
+      "text": "+    pub fn malformed_count(&self) -> usize {",
+      "occurrence": 43
+    },
+    {
+      "file": "karpal-verify/src/runner.rs",
+      "side": "+",
+      "text": "+    pub fn theorem_diagnostics<'a>(&'a self, theorem: &LeanTheorem) -> Vec<&'a LeanDiagnostic> {",
+      "occurrence": 44
+    },
+    {
+      "file": "karpal-verify/src/runner.rs",
+      "side": "+",
+      "text": "+    pub fn theorem_diagnostics_in_module<'a>(",
+      "occurrence": 45
+    },
+    {
+      "file": "karpal-verify/src/runner.rs",
+      "side": "+",
+      "text": "+    pub fn has_theorem_failure(&self, theorem: &LeanTheorem) -> bool {",
+      "occurrence": 46
+    },
+    {
+      "file": "karpal-verify/src/runner.rs",
+      "side": "+",
+      "text": "+    pub fn has_theorem_failure_in_module(&self, module_name: &str, theorem: &LeanTheorem) -> bool {",
+      "occurrence": 47
+    },
+    {
+      "file": "karpal-verify/src/runner.rs",
+      "side": "+",
+      "text": "+pub fn parse_lean_output(stdout: &str, stderr: &str) -> LeanOutput {",
+      "occurrence": 48
+    },
+    {
+      "file": "karpal-verify/src/session.rs",
+      "side": "-",
+      "text": "-    pub fn dry_run_report(&self) -> VerificationReport {",
+      "occurrence": 1
+    },
+    {
+      "file": "karpal-verify/src/session.rs",
+      "side": "+",
+      "text": "+    pub fn dry_run_report(&self) -> io::Result<VerificationReport> {",
+      "occurrence": 1
+    },
+    {
+      "file": "karpal-verify/src/signature.rs",
+      "side": "-",
+      "text": "-    pub fn require_binary(&self, role: &str) -> &str {",
+      "occurrence": 1
+    },
+    {
+      "file": "karpal-verify/src/signature.rs",
+      "side": "+",
+      "text": "+    pub fn try_binary(&self, role: &str) -> Result<&str, SignatureError> {",
+      "occurrence": 1
+    },
+    {
+      "file": "karpal-verify/src/signature.rs",
+      "side": "-",
+      "text": "-    pub fn require_unary(&self, role: &str) -> &str {",
+      "occurrence": 2
+    },
+    {
+      "file": "karpal-verify/src/signature.rs",
+      "side": "+",
+      "text": "+    pub fn try_unary(&self, role: &str) -> Result<&str, SignatureError> {",
+      "occurrence": 2
+    },
+    {
+      "file": "karpal-verify/src/signature.rs",
+      "side": "-",
+      "text": "-    pub fn require_constant(&self, role: &str) -> &str {",
+      "occurrence": 3
+    },
+    {
+      "file": "karpal-verify/src/signature.rs",
+      "side": "+",
+      "text": "+    pub fn try_constant(&self, role: &str) -> Result<&str, SignatureError> {",
+      "occurrence": 3
+    },
+    {
+      "file": "karpal-verify/src/signature.rs",
+      "side": "+",
+      "text": "+pub enum SignatureError {",
+      "occurrence": 4
+    },
+    {
+      "file": "karpal-verify/src/smt.rs",
+      "side": "-",
+      "text": "-    pub fn export(obligation: &Obligation) -> String {",
+      "occurrence": 1
+    },
+    {
+      "file": "karpal-verify/src/smt.rs",
+      "side": "+",
+      "text": "+    pub fn export(obligation: &Obligation) -> Result<String, ObligationError> {",
+      "occurrence": 1
+    },
+    {
+      "file": "karpal-verify/src/smt.rs",
+      "side": "-",
+      "text": "-    pub fn export_bundle(bundle: &ObligationBundle) -> Vec<(String, String)> {",
+      "occurrence": 2
+    },
+    {
+      "file": "karpal-verify/src/smt.rs",
+      "side": "+",
+      "text": "+    pub fn export_bundle(",
+      "occurrence": 2
+    },
+    {
+      "file": "karpal-verify/src/smt.rs",
+      "side": "-",
+      "text": "-pub fn export_obligation(obligation: &Obligation) -> String {",
+      "occurrence": 3
+    },
+    {
+      "file": "karpal-verify/src/smt.rs",
+      "side": "+",
+      "text": "+pub fn export_obligation(obligation: &Obligation) -> Result<String, ObligationError> {",
+      "occurrence": 3
+    },
+    {
+      "file": "karpal-verify/src/trust.rs",
+      "side": "+",
+      "text": "+pub enum TrustError {",
+      "occurrence": 1
+    },
+    {
+      "file": "karpal-verify/src/trust.rs",
+      "side": "+",
+      "text": "+    pub fn matches_obligation(&self, obligation: &Obligation) -> Result<(), TrustError> {",
+      "occurrence": 2
+    },
+    {
+      "file": "karpal-verify/src/trust.rs",
+      "side": "+",
+      "text": "+    pub unsafe fn assume_checked(",
+      "occurrence": 3
+    },
+    {
+      "file": "karpal-verify/tests/common/mod.rs",
+      "side": "+",
+      "text": "+pub enum Value {",
+      "occurrence": 1
+    },
+    {
+      "file": "karpal-verify/tests/common/mod.rs",
+      "side": "+",
+      "text": "+pub type Uninterpreted<'a> = dyn Fn(&str, &[Value]) -> Option<Value> + 'a;",
+      "occurrence": 2
+    },
+    {
+      "file": "karpal-verify/tests/common/mod.rs",
+      "side": "+",
+      "text": "+pub fn eval_term(",
+      "occurrence": 3
+    },
+    {
+      "file": "karpal-verify/tests/common/mod.rs",
+      "side": "+",
+      "text": "+pub fn law_holds(",
+      "occurrence": 4
+    },
+    {
+      "file": "karpal-verify/tests/common/mod.rs",
+      "side": "+",
+      "text": "+pub mod kani_shim {",
+      "occurrence": 5
+    },
+    {
+      "file": "karpal-verify/tests/common/mod.rs",
+      "side": "+",
+      "text": "+    pub fn compile(source: &str, harness_name: &str, label: &str) -> Result<(), String> {",
+      "occurrence": 6
+    },
+    {
+      "file": "karpal-verify/tests/common/mod.rs",
+      "side": "+",
+      "text": "+    pub fn compile_and_run(source: &str, harness_name: &str, label: &str) -> Result<(), String> {",
+      "occurrence": 7
+    },
+    {
+      "file": "karpal-verify/tests/common/sh.rs",
+      "side": "+",
+      "text": "+pub struct DataDir {",
+      "occurrence": 1
+    },
+    {
+      "file": "karpal-verify/tests/common/sh.rs",
+      "side": "+",
+      "text": "+pub fn acquire() -> DataDir {",
+      "occurrence": 2
+    },
+    {
+      "file": "karpal-verify/tests/common/sh.rs",
+      "side": "+",
+      "text": "+pub fn cleanup() {",
+      "occurrence": 3
+    },
+    {
+      "file": "karpal-verify/tests/common/sh.rs",
+      "side": "+",
+      "text": "+pub fn sh_tool(script: &str) -> PathBuf {",
+      "occurrence": 4
+    },
+    {
+      "file": "karpal-verify/tests/common/sh.rs",
+      "side": "+",
+      "text": "+pub fn data_file(content: &str) -> (PathBuf, String) {",
+      "occurrence": 5
+    },
+    {
+      "file": "karpal-verify/tests/common/sh.rs",
+      "side": "+",
+      "text": "+pub fn plan_on(kind: CommandKind, tool: &Path) -> InvocationPlan {",
+      "occurrence": 6
+    },
+    {
+      "file": "karpal-verify/tests/kani_soundness.rs",
+      "side": "+",
+      "text": "+    pub trait AnyKani: Sized {",
+      "occurrence": 1
+    },
+    {
+      "file": "karpal-verify/tests/kani_soundness.rs",
+      "side": "+",
+      "text": "+    pub fn any<T: AnyKani>() -> T {",
+      "occurrence": 2
+    },
+    {
+      "file": "karpal-verify/tests/kani_soundness.rs",
+      "side": "+",
+      "text": "+    pub fn assume(condition: bool) {",
+      "occurrence": 3
+    },
+    {
+      "file": "karpal-verify/tests/kani_soundness.rs",
+      "side": "+",
+      "text": "+    pub fn assert(condition: bool, message: &str) {",
+      "occurrence": 4
+    },
+    {
+      "file": "karpal-verify/tests/kani_soundness.rs",
+      "side": "+",
+      "text": "+    pub fn compile(source: &str, harness_name: &str, label: &str) -> Result<(), String> {",
+      "occurrence": 5
+    },
+    {
+      "file": "karpal-verify/tests/kani_soundness.rs",
+      "side": "+",
+      "text": "+    pub fn compile_and_run(",
+      "occurrence": 6
+    }
+  ],
+  "source": [
+    {
+      "file": "karpal-verify/src/artifact.rs",
+      "side": "+",
+      "text": "+pub enum ArtifactError {",
+      "occurrence": 1
+    },
+    {
+      "file": "karpal-verify/src/artifact.rs",
+      "side": "+",
+      "text": "+pub enum ArtifactKind {",
+      "occurrence": 2
+    },
+    {
+      "file": "karpal-verify/src/artifact.rs",
+      "side": "+",
+      "text": "+    pub id: Option<usize>,",
+      "occurrence": 3
+    },
+    {
+      "file": "karpal-verify/src/artifact.rs",
+      "side": "+",
+      "text": "+    pub kind: ArtifactKind,",
+      "occurrence": 4
+    },
+    {
+      "file": "karpal-verify/src/artifact.rs",
+      "side": "+",
+      "text": "+    pub fn record(&self, kind: ArtifactKind, id: usize) -> Option<&ArtifactRecord> {",
+      "occurrence": 5
+    },
+    {
+      "file": "karpal-verify/src/artifact.rs",
+      "side": "+",
+      "text": "+    pub fn plan(&self, kind: crate::CommandKind, id: usize) -> Option<&InvocationPlan> {",
+      "occurrence": 6
+    },
+    {
+      "file": "karpal-verify/src/artifact.rs",
+      "side": "+",
+      "text": "+    pub fn validate(&self) -> Result<(), ArtifactError> {",
+      "occurrence": 7
+    },
+    {
+      "file": "karpal-verify/src/bundle.rs",
+      "side": "+",
+      "text": "+    pub fn validate(&self) -> Result<(), ObligationError> {",
+      "occurrence": 1
+    },
+    {
+      "file": "karpal-verify/src/bundle.rs",
+      "side": "-",
+      "text": "-    pub fn monoid(name: impl Into<String>, origin: Origin, signature: &AlgebraicSignature) -> Self {",
+      "occurrence": 1
+    },
+    {
+      "file": "karpal-verify/src/bundle.rs",
+      "side": "+",
+      "text": "+    pub fn semigroup_in(",
+      "occurrence": 2
+    },
+    {
+      "file": "karpal-verify/src/bundle.rs",
+      "side": "+",
+      "text": "+    pub fn monoid(",
+      "occurrence": 3
+    },
+    {
+      "file": "karpal-verify/src/bundle.rs",
+      "side": "+",
+      "text": "+    pub fn monoid_in(",
+      "occurrence": 4
+    },
+    {
+      "file": "karpal-verify/src/bundle.rs",
+      "side": "-",
+      "text": "-    pub fn group(name: impl Into<String>, origin: Origin, signature: &AlgebraicSignature) -> Self {",
+      "occurrence": 2
+    },
+    {
+      "file": "karpal-verify/src/bundle.rs",
+      "side": "+",
+      "text": "+    pub fn group(",
+      "occurrence": 5
+    },
+    {
+      "file": "karpal-verify/src/bundle.rs",
+      "side": "-",
+      "text": "-    pub fn semiring(",
+      "occurrence": 3
+    },
+    {
+      "file": "karpal-verify/src/bundle.rs",
+      "side": "+",
+      "text": "+    pub fn group_in(",
+      "occurrence": 6
+    },
+    {
+      "file": "karpal-verify/src/bundle.rs",
+      "side": "+",
+      "text": "+    pub fn semiring(",
+      "occurrence": 7
+    },
+    {
+      "file": "karpal-verify/src/bundle.rs",
+      "side": "+",
+      "text": "+    pub fn semiring_in(",
+      "occurrence": 8
+    },
+    {
+      "file": "karpal-verify/src/bundle.rs",
+      "side": "-",
+      "text": "-    pub fn ring(name: impl Into<String>, origin: Origin, signature: &AlgebraicSignature) -> Self {",
+      "occurrence": 4
+    },
+    {
+      "file": "karpal-verify/src/bundle.rs",
+      "side": "+",
+      "text": "+    pub fn ring(",
+      "occurrence": 9
+    },
+    {
+      "file": "karpal-verify/src/bundle.rs",
+      "side": "+",
+      "text": "+    pub fn ring_in(",
+      "occurrence": 10
+    },
+    {
+      "file": "karpal-verify/src/bundle.rs",
+      "side": "+",
+      "text": "+    pub fn lattice(",
+      "occurrence": 11
+    },
+    {
+      "file": "karpal-verify/src/bundle.rs",
+      "side": "-",
+      "text": "-    pub fn lattice(",
+      "occurrence": 5
+    },
+    {
+      "file": "karpal-verify/src/bundle.rs",
+      "side": "+",
+      "text": "+    pub fn lattice_in(",
+      "occurrence": 12
+    },
+    {
+      "file": "karpal-verify/src/command.rs",
+      "side": "+",
+      "text": "+pub enum InvocationError {",
+      "occurrence": 1
+    },
+    {
+      "file": "karpal-verify/src/command.rs",
+      "side": "+",
+      "text": "+pub struct PlanBinding {",
+      "occurrence": 2
+    },
+    {
+      "file": "karpal-verify/src/command.rs",
+      "side": "+",
+      "text": "+    pub fn backend(&self) -> CommandKind {",
+      "occurrence": 3
+    },
+    {
+      "file": "karpal-verify/src/command.rs",
+      "side": "+",
+      "text": "+    pub fn position(&self) -> Option<usize> {",
+      "occurrence": 4
+    },
+    {
+      "file": "karpal-verify/src/command.rs",
+      "side": "+",
+      "text": "+    pub fn statement_digests(&self) -> &[String] {",
+      "occurrence": 5
+    },
+    {
+      "file": "karpal-verify/src/command.rs",
+      "side": "+",
+      "text": "+    pub fn input_digests(&self) -> &[String] {",
+      "occurrence": 6
+    },
+    {
+      "file": "karpal-verify/src/command.rs",
+      "side": "+",
+      "text": "+    pub fn driver(&self) -> Option<LeanDriver> {",
+      "occurrence": 7
+    },
+    {
+      "file": "karpal-verify/src/command.rs",
+      "side": "+",
+      "text": "+    pub fn selector(&self) -> Option<&str> {",
+      "occurrence": 8
+    },
+    {
+      "file": "karpal-verify/src/command.rs",
+      "side": "+",
+      "text": "+    pub fn module(&self) -> Option<&str> {",
+      "occurrence": 9
+    },
+    {
+      "file": "karpal-verify/src/command.rs",
+      "side": "+",
+      "text": "+    pub obligation_id: Option<usize>,",
+      "occurrence": 10
+    },
+    {
+      "file": "karpal-verify/src/command.rs",
+      "side": "+",
+      "text": "+    pub binding: Option<PlanBinding>,",
+      "occurrence": 11
+    },
+    {
+      "file": "karpal-verify/src/command.rs",
+      "side": "+",
+      "text": "+    pub fn with_obligation_id(mut self, obligation_id: usize) -> Self {",
+      "occurrence": 12
+    },
+    {
+      "file": "karpal-verify/src/command.rs",
+      "side": "-",
+      "text": "-    pub fn smt(config: &SmtConfig, script: impl AsRef<Path>) -> Self {",
+      "occurrence": 1
+    },
+    {
+      "file": "karpal-verify/src/command.rs",
+      "side": "+",
+      "text": "+    pub fn smt(config: &SmtConfig, script: impl AsRef<Path>) -> Result<Self, InvocationError> {",
+      "occurrence": 13
+    },
+    {
+      "file": "karpal-verify/src/command.rs",
+      "side": "-",
+      "text": "-    pub fn lean(config: &LeanConfig, module: impl AsRef<Path>) -> Self {",
+      "occurrence": 2
+    },
+    {
+      "file": "karpal-verify/src/command.rs",
+      "side": "+",
+      "text": "+    pub fn lean(config: &LeanConfig, module: impl AsRef<Path>) -> Result<Self, InvocationError> {",
+      "occurrence": 14
+    },
+    {
+      "file": "karpal-verify/src/command.rs",
+      "side": "-",
+      "text": "-    pub fn kani(config: &KaniConfig, harness: impl AsRef<Path>, harness_name: &str) -> Self {",
+      "occurrence": 3
+    },
+    {
+      "file": "karpal-verify/src/command.rs",
+      "side": "+",
+      "text": "+    pub fn lean_in_project(",
+      "occurrence": 15
+    },
+    {
+      "file": "karpal-verify/src/command.rs",
+      "side": "+",
+      "text": "+    pub fn kani(",
+      "occurrence": 16
+    },
+    {
+      "file": "karpal-verify/src/export.rs",
+      "side": "-",
+      "text": "-pub fn export_smt_bundle(bundle: &ObligationBundle) -> Vec<(String, String)> {",
+      "occurrence": 1
+    },
+    {
+      "file": "karpal-verify/src/export.rs",
+      "side": "+",
+      "text": "+pub fn export_smt_bundle(",
+      "occurrence": 1
+    },
+    {
+      "file": "karpal-verify/src/export.rs",
+      "side": "-",
+      "text": "-pub fn export_lean_bundle(module_name: &str, bundle: &ObligationBundle) -> String {",
+      "occurrence": 2
+    },
+    {
+      "file": "karpal-verify/src/export.rs",
+      "side": "+",
+      "text": "+pub fn export_lean_bundle(",
+      "occurrence": 2
+    },
+    {
+      "file": "karpal-verify/src/export.rs",
+      "side": "-",
+      "text": "-pub fn export_lean_bundle_structured(module_name: &str, bundle: &ObligationBundle) -> LeanExport {",
+      "occurrence": 3
+    },
+    {
+      "file": "karpal-verify/src/export.rs",
+      "side": "+",
+      "text": "+pub fn export_lean_bundle_structured(",
+      "occurrence": 3
+    },
+    {
+      "file": "karpal-verify/src/export.rs",
+      "side": "-",
+      "text": "-pub fn export_smt_batch(obligations: &[Obligation]) -> Vec<(String, String)> {",
+      "occurrence": 4
+    },
+    {
+      "file": "karpal-verify/src/export.rs",
+      "side": "+",
+      "text": "+pub fn export_smt_batch(",
+      "occurrence": 4
+    },
+    {
+      "file": "karpal-verify/src/hash.rs",
+      "side": "+",
+      "text": "+pub fn sha256_hex(bytes: &[u8]) -> String {",
+      "occurrence": 1
+    },
+    {
+      "file": "karpal-verify/src/json.rs",
+      "side": "+",
+      "text": "+pub fn escape_string(s: &str) -> String {",
+      "occurrence": 1
+    },
+    {
+      "file": "karpal-verify/src/json.rs",
+      "side": "+",
+      "text": "+pub fn string(s: &str) -> String {",
+      "occurrence": 2
+    },
+    {
+      "file": "karpal-verify/src/json.rs",
+      "side": "+",
+      "text": "+pub const JSON_MAX_DEPTH: usize = 64;",
+      "occurrence": 3
+    },
+    {
+      "file": "karpal-verify/src/json.rs",
+      "side": "+",
+      "text": "+pub enum JsonRecordError {",
+      "occurrence": 4
+    },
+    {
+      "file": "karpal-verify/src/json.rs",
+      "side": "+",
+      "text": "+pub struct JsonObjectWork {",
+      "occurrence": 5
+    },
+    {
+      "file": "karpal-verify/src/json.rs",
+      "side": "+",
+      "text": "+    pub depth: usize,",
+      "occurrence": 6
+    },
+    {
+      "file": "karpal-verify/src/json.rs",
+      "side": "+",
+      "text": "+    pub key_count: usize,",
+      "occurrence": 7
+    },
+    {
+      "file": "karpal-verify/src/json.rs",
+      "side": "+",
+      "text": "+    pub key_comparisons: usize,",
+      "occurrence": 8
+    },
+    {
+      "file": "karpal-verify/src/json.rs",
+      "side": "+",
+      "text": "+    pub fn key_comparison_bound(&self) -> usize {",
+      "occurrence": 9
+    },
+    {
+      "file": "karpal-verify/src/json.rs",
+      "side": "+",
+      "text": "+    pub fn within_bound(&self) -> bool {",
+      "occurrence": 10
+    },
+    {
+      "file": "karpal-verify/src/json.rs",
+      "side": "+",
+      "text": "+pub fn key_comparison_bound(key_count: usize) -> usize {",
+      "occurrence": 11
+    },
+    {
+      "file": "karpal-verify/src/json.rs",
+      "side": "+",
+      "text": "+pub struct JsonWorkReport {",
+      "occurrence": 12
+    },
+    {
+      "file": "karpal-verify/src/json.rs",
+      "side": "+",
+      "text": "+    pub objects: Vec<JsonObjectWork>,",
+      "occurrence": 13
+    },
+    {
+      "file": "karpal-verify/src/json.rs",
+      "side": "+",
+      "text": "+pub fn decode_quoted_string(literal: &str) -> Option<String> {",
+      "occurrence": 14
+    },
+    {
+      "file": "karpal-verify/src/json.rs",
+      "side": "+",
+      "text": "+pub fn decode_json_string_value(line: &str, key: &str) -> Option<String> {",
+      "occurrence": 15
+    },
+    {
+      "file": "karpal-verify/src/json.rs",
+      "side": "+",
+      "text": "+pub fn decode_top_level_string_field(",
+      "occurrence": 16
+    },
+    {
+      "file": "karpal-verify/src/json.rs",
+      "side": "+",
+      "text": "+pub fn decode_top_level_string_field_with_work(",
+      "occurrence": 17
+    },
+    {
+      "file": "karpal-verify/src/kani.rs",
+      "side": "-",
+      "text": "-pub fn export_kani_harness(obligation: &Obligation) -> KaniHarness {",
+      "occurrence": 1
+    },
+    {
+      "file": "karpal-verify/src/kani.rs",
+      "side": "+",
+      "text": "+pub fn export_kani_harness(obligation: &Obligation) -> Result<KaniHarness, ObligationError> {",
+      "occurrence": 1
+    },
+    {
+      "file": "karpal-verify/src/kani.rs",
+      "side": "-",
+      "text": "-pub fn export_kani_bundle(bundle: &ObligationBundle) -> Vec<KaniHarness> {",
+      "occurrence": 2
+    },
+    {
+      "file": "karpal-verify/src/kani.rs",
+      "side": "+",
+      "text": "+pub fn export_kani_bundle(bundle: &ObligationBundle) -> Result<Vec<KaniHarness>, ObligationError> {",
+      "occurrence": 2
+    },
+    {
+      "file": "karpal-verify/src/lean.rs",
+      "side": "-",
+      "text": "-    pub fn for_obligations(obligations: &[Obligation]) -> Self {",
+      "occurrence": 1
+    },
+    {
+      "file": "karpal-verify/src/lean.rs",
+      "side": "+",
+      "text": "+    pub fn for_obligations(_obligations: &[Obligation]) -> Self {",
+      "occurrence": 1
+    },
+    {
+      "file": "karpal-verify/src/lean.rs",
+      "side": "-",
+      "text": "-    pub fn export_module(module_name: &str, obligations: &[Obligation]) -> String {",
+      "occurrence": 2
+    },
+    {
+      "file": "karpal-verify/src/lean.rs",
+      "side": "+",
+      "text": "+    pub fn export_module(",
+      "occurrence": 2
+    },
+    {
+      "file": "karpal-verify/src/lean.rs",
+      "side": "-",
+      "text": "-    pub fn export(module_name: &str, obligations: &[Obligation]) -> LeanExport {",
+      "occurrence": 3
+    },
+    {
+      "file": "karpal-verify/src/lean.rs",
+      "side": "+",
+      "text": "+    pub fn export(",
+      "occurrence": 3
+    },
+    {
+      "file": "karpal-verify/src/lean.rs",
+      "side": "-",
+      "text": "-    pub fn export_bundle(module_name: &str, bundle: &ObligationBundle) -> String {",
+      "occurrence": 4
+    },
+    {
+      "file": "karpal-verify/src/lean.rs",
+      "side": "+",
+      "text": "+    pub fn export_bundle(",
+      "occurrence": 4
+    },
+    {
+      "file": "karpal-verify/src/lean.rs",
+      "side": "-",
+      "text": "-    pub fn export_bundle_structured(module_name: &str, bundle: &ObligationBundle) -> LeanExport {",
+      "occurrence": 5
+    },
+    {
+      "file": "karpal-verify/src/lean.rs",
+      "side": "+",
+      "text": "+    pub fn export_bundle_structured(",
+      "occurrence": 5
+    },
+    {
+      "file": "karpal-verify/src/lean.rs",
+      "side": "-",
+      "text": "-pub fn export(module_name: &str, obligations: &[Obligation]) -> LeanExport {",
+      "occurrence": 6
+    },
+    {
+      "file": "karpal-verify/src/lean.rs",
+      "side": "+",
+      "text": "+pub fn export(",
+      "occurrence": 6
+    },
+    {
+      "file": "karpal-verify/src/lean.rs",
+      "side": "-",
+      "text": "-pub fn export_module(module_name: &str, obligations: &[Obligation]) -> String {",
+      "occurrence": 7
+    },
+    {
+      "file": "karpal-verify/src/lean.rs",
+      "side": "+",
+      "text": "+pub fn export_module(",
+      "occurrence": 7
+    },
+    {
+      "file": "karpal-verify/src/lib.rs",
+      "side": "+",
+      "text": "+pub mod hash;",
+      "occurrence": 1
+    },
+    {
+      "file": "karpal-verify/src/lib.rs",
+      "side": "+",
+      "text": "+pub mod json;",
+      "occurrence": 2
+    },
+    {
+      "file": "karpal-verify/src/lib.rs",
+      "side": "-",
+      "text": "-pub use command::{CommandKind, InvocationPlan, KaniConfig, LeanConfig, LeanDriver, SmtConfig};",
+      "occurrence": 1
+    },
+    {
+      "file": "karpal-verify/src/lib.rs",
+      "side": "+",
+      "text": "+pub use command::{",
+      "occurrence": 3
+    },
+    {
+      "file": "karpal-verify/src/lib.rs",
+      "side": "+",
+      "text": "+pub use json::escape_string as escape_json_string;",
+      "occurrence": 4
+    },
+    {
+      "file": "karpal-verify/src/lib.rs",
+      "side": "-",
+      "text": "-pub use obligation::{Declaration, Obligation, Origin, ProofDialect, Sort, Term, VerificationTier};",
+      "occurrence": 2
+    },
+    {
+      "file": "karpal-verify/src/lib.rs",
+      "side": "+",
+      "text": "+pub use obligation::{",
+      "occurrence": 5
+    },
+    {
+      "file": "karpal-verify/src/lib.rs",
+      "side": "-",
+      "text": "-pub use signature::{AlgebraicSignature, BinarySymbol, ConstantSymbol, UnarySymbol};",
+      "occurrence": 3
+    },
+    {
+      "file": "karpal-verify/src/lib.rs",
+      "side": "+",
+      "text": "+pub use signature::{",
+      "occurrence": 6
+    },
+    {
+      "file": "karpal-verify/src/obligation.rs",
+      "side": "+",
+      "text": "+pub struct HasLeftIdentity;",
+      "occurrence": 1
+    },
+    {
+      "file": "karpal-verify/src/obligation.rs",
+      "side": "+",
+      "text": "+pub struct HasRightIdentity;",
+      "occurrence": 2
+    },
+    {
+      "file": "karpal-verify/src/obligation.rs",
+      "side": "+",
+      "text": "+pub struct HasIdentity;",
+      "occurrence": 3
+    },
+    {
+      "file": "karpal-verify/src/obligation.rs",
+      "side": "+",
+      "text": "+pub struct LeftDistributes;",
+      "occurrence": 4
+    },
+    {
+      "file": "karpal-verify/src/obligation.rs",
+      "side": "+",
+      "text": "+pub struct RightDistributes;",
+      "occurrence": 5
+    },
+    {
+      "file": "karpal-verify/src/obligation.rs",
+      "side": "+",
+      "text": "+pub struct LeftAnnihilates;",
+      "occurrence": 6
+    },
+    {
+      "file": "karpal-verify/src/obligation.rs",
+      "side": "+",
+      "text": "+pub struct RightAnnihilates;",
+      "occurrence": 7
+    },
+    {
+      "file": "karpal-verify/src/obligation.rs",
+      "side": "-",
+      "text": "-pub struct Declaration {",
+      "occurrence": 1
+    },
+    {
+      "file": "karpal-verify/src/obligation.rs",
+      "side": "-",
+      "text": "-    pub name: String,",
+      "occurrence": 2
+    },
+    {
+      "file": "karpal-verify/src/obligation.rs",
+      "side": "-",
+      "text": "-    pub sort: Sort,",
+      "occurrence": 3
+    },
+    {
+      "file": "karpal-verify/src/obligation.rs",
+      "side": "-",
+      "text": "-    pub fn new(name: impl Into<String>, sort: Sort) -> Self {",
+      "occurrence": 4
+    },
+    {
+      "file": "karpal-verify/src/obligation.rs",
+      "side": "+",
+      "text": "+pub enum ArithOp {",
+      "occurrence": 8
+    },
+    {
+      "file": "karpal-verify/src/obligation.rs",
+      "side": "+",
+      "text": "+    pub fn arith(op: ArithOp, args: impl IntoIterator<Item = Term>) -> Self {",
+      "occurrence": 9
+    },
+    {
+      "file": "karpal-verify/src/obligation.rs",
+      "side": "+",
+      "text": "+    pub fn add(l: Term, r: Term) -> Self {",
+      "occurrence": 10
+    },
+    {
+      "file": "karpal-verify/src/obligation.rs",
+      "side": "+",
+      "text": "+    pub fn sub(l: Term, r: Term) -> Self {",
+      "occurrence": 11
+    },
+    {
+      "file": "karpal-verify/src/obligation.rs",
+      "side": "+",
+      "text": "+    pub fn mul(l: Term, r: Term) -> Self {",
+      "occurrence": 12
+    },
+    {
+      "file": "karpal-verify/src/obligation.rs",
+      "side": "+",
+      "text": "+    pub fn neg(t: Term) -> Self {",
+      "occurrence": 13
+    },
+    {
+      "file": "karpal-verify/src/obligation.rs",
+      "side": "+",
+      "text": "+pub struct Parameter {",
+      "occurrence": 14
+    },
+    {
+      "file": "karpal-verify/src/obligation.rs",
+      "side": "+",
+      "text": "+    pub name: String,",
+      "occurrence": 15
+    },
+    {
+      "file": "karpal-verify/src/obligation.rs",
+      "side": "+",
+      "text": "+    pub sort: Sort,",
+      "occurrence": 16
+    },
+    {
+      "file": "karpal-verify/src/obligation.rs",
+      "side": "+",
+      "text": "+pub struct SymbolDeclaration {",
+      "occurrence": 17
+    },
+    {
+      "file": "karpal-verify/src/obligation.rs",
+      "side": "+",
+      "text": "+    pub name: String,",
+      "occurrence": 18
+    },
+    {
+      "file": "karpal-verify/src/obligation.rs",
+      "side": "+",
+      "text": "+    pub parameters: Vec<Parameter>,",
+      "occurrence": 19
+    },
+    {
+      "file": "karpal-verify/src/obligation.rs",
+      "side": "+",
+      "text": "+    pub result: Sort,",
+      "occurrence": 20
+    },
+    {
+      "file": "karpal-verify/src/obligation.rs",
+      "side": "+",
+      "text": "+    pub body: Option<Term>,",
+      "occurrence": 21
+    },
+    {
+      "file": "karpal-verify/src/obligation.rs",
+      "side": "+",
+      "text": "+    pub fn constant(name: impl Into<String>, sort: Sort) -> Self {",
+      "occurrence": 22
+    },
+    {
+      "file": "karpal-verify/src/obligation.rs",
+      "side": "+",
+      "text": "+    pub fn constant_defined(name: impl Into<String>, sort: Sort, body: Term) -> Self {",
+      "occurrence": 23
+    },
+    {
+      "file": "karpal-verify/src/obligation.rs",
+      "side": "+",
+      "text": "+    pub fn function(name: impl Into<String>, parameters: Vec<Parameter>, result: Sort) -> Self {",
+      "occurrence": 24
+    },
+    {
+      "file": "karpal-verify/src/obligation.rs",
+      "side": "+",
+      "text": "+    pub fn function_defined(",
+      "occurrence": 25
+    },
+    {
+      "file": "karpal-verify/src/obligation.rs",
+      "side": "+",
+      "text": "+    pub fn arity(&self) -> usize {",
+      "occurrence": 26
+    },
+    {
+      "file": "karpal-verify/src/obligation.rs",
+      "side": "+",
+      "text": "+pub enum Declaration {",
+      "occurrence": 27
+    },
+    {
+      "file": "karpal-verify/src/obligation.rs",
+      "side": "+",
+      "text": "+    pub fn variable(name: impl Into<String>, sort: Sort) -> Self {",
+      "occurrence": 28
+    },
+    {
+      "file": "karpal-verify/src/obligation.rs",
+      "side": "+",
+      "text": "+    pub fn name(&self) -> &str {",
+      "occurrence": 29
+    },
+    {
+      "file": "karpal-verify/src/obligation.rs",
+      "side": "+",
+      "text": "+pub enum ObligationError {",
+      "occurrence": 30
+    },
+    {
+      "file": "karpal-verify/src/obligation.rs",
+      "side": "-",
+      "text": "-    pub fn with_decl(mut self, name: impl Into<String>, sort: Sort) -> Self {",
+      "occurrence": 5
+    },
+    {
+      "file": "karpal-verify/src/obligation.rs",
+      "side": "+",
+      "text": "+    pub fn with_variable(mut self, name: impl Into<String>, sort: Sort) -> Self {",
+      "occurrence": 31
+    },
+    {
+      "file": "karpal-verify/src/obligation.rs",
+      "side": "+",
+      "text": "+    pub fn with_decl(mut self, declaration: Declaration) -> Self {",
+      "occurrence": 32
+    },
+    {
+      "file": "karpal-verify/src/obligation.rs",
+      "side": "+",
+      "text": "+    pub fn with_symbol(self, declaration: SymbolDeclaration) -> Self {",
+      "occurrence": 33
+    },
+    {
+      "file": "karpal-verify/src/obligation.rs",
+      "side": "+",
+      "text": "+    pub fn variables(&self) -> impl Iterator<Item = &Declaration> {",
+      "occurrence": 34
+    },
+    {
+      "file": "karpal-verify/src/obligation.rs",
+      "side": "+",
+      "text": "+    pub fn symbols(&self) -> impl Iterator<Item = &SymbolDeclaration> {",
+      "occurrence": 35
+    },
+    {
+      "file": "karpal-verify/src/obligation.rs",
+      "side": "+",
+      "text": "+    pub fn definitions_in_order(&self) -> Result<Vec<&SymbolDeclaration>, ObligationError> {",
+      "occurrence": 36
+    },
+    {
+      "file": "karpal-verify/src/obligation.rs",
+      "side": "+",
+      "text": "+    pub fn validate(&self) -> Result<(), ObligationError> {",
+      "occurrence": 37
+    },
+    {
+      "file": "karpal-verify/src/obligation.rs",
+      "side": "+",
+      "text": "+    pub fn digest(&self) -> Result<String, ObligationError> {",
+      "occurrence": 38
+    },
+    {
+      "file": "karpal-verify/src/obligation.rs",
+      "side": "+",
+      "text": "+    pub fn canonical(&self) -> String {",
+      "occurrence": 39
+    },
+    {
+      "file": "karpal-verify/src/obligation.rs",
+      "side": "+",
+      "text": "+    pub fn left_annihilator(",
+      "occurrence": 40
+    },
+    {
+      "file": "karpal-verify/src/obligation.rs",
+      "side": "+",
+      "text": "+    pub fn left_annihilator_in(",
+      "occurrence": 41
+    },
+    {
+      "file": "karpal-verify/src/obligation.rs",
+      "side": "+",
+      "text": "+    pub fn right_annihilator(",
+      "occurrence": 42
+    },
+    {
+      "file": "karpal-verify/src/obligation.rs",
+      "side": "+",
+      "text": "+    pub fn right_annihilator_in(",
+      "occurrence": 43
+    },
+    {
+      "file": "karpal-verify/src/proof_bridge.rs",
+      "side": "+",
+      "text": "+    pub fn witness_ref(&self) -> String {",
+      "occurrence": 1
+    },
+    {
+      "file": "karpal-verify/src/proof_bridge.rs",
+      "side": "+",
+      "text": "+    pub fn certificate_notes(&self) -> String {",
+      "occurrence": 2
+    },
+    {
+      "file": "karpal-verify/src/proof_bridge.rs",
+      "side": "-",
+      "text": "-    pub fn certificate<B: VerificationBackend>(",
+      "occurrence": 1
+    },
+    {
+      "file": "karpal-verify/src/proof_bridge.rs",
+      "side": "+",
+      "text": "+    pub fn certificate(",
+      "occurrence": 3
+    },
+    {
+      "file": "karpal-verify/src/report.rs",
+      "side": "+",
+      "text": "+pub struct BackendFailure {",
+      "occurrence": 1
+    },
+    {
+      "file": "karpal-verify/src/report.rs",
+      "side": "+",
+      "text": "+    pub backend: &'static str,",
+      "occurrence": 2
+    },
+    {
+      "file": "karpal-verify/src/report.rs",
+      "side": "+",
+      "text": "+    pub obligation_id: Option<usize>,",
+      "occurrence": 3
+    },
+    {
+      "file": "karpal-verify/src/report.rs",
+      "side": "+",
+      "text": "+    pub name: String,",
+      "occurrence": 4
+    },
+    {
+      "file": "karpal-verify/src/report.rs",
+      "side": "+",
+      "text": "+    pub reason: String,",
+      "occurrence": 5
+    },
+    {
+      "file": "karpal-verify/src/report.rs",
+      "side": "+",
+      "text": "+pub enum SlotCheck {",
+      "occurrence": 6
+    },
+    {
+      "file": "karpal-verify/src/report.rs",
+      "side": "+",
+      "text": "+pub enum RowOutcome {",
+      "occurrence": 7
+    },
+    {
+      "file": "karpal-verify/src/report.rs",
+      "side": "+",
+      "text": "+    pub fn as_str(self) -> &'static str {",
+      "occurrence": 8
+    },
+    {
+      "file": "karpal-verify/src/report.rs",
+      "side": "+",
+      "text": "+pub fn check_slot(",
+      "occurrence": 9
+    },
+    {
+      "file": "karpal-verify/src/report.rs",
+      "side": "+",
+      "text": "+pub fn module_check(result: Option<&ExecutionResult>, bundle: &ObligationBundle) -> SlotCheck {",
+      "occurrence": 10
+    },
+    {
+      "file": "karpal-verify/src/report.rs",
+      "side": "+",
+      "text": "+    pub obligation_id: usize,",
+      "occurrence": 11
+    },
+    {
+      "file": "karpal-verify/src/report.rs",
+      "side": "+",
+      "text": "+    pub obligation: Obligation,",
+      "occurrence": 12
+    },
+    {
+      "file": "karpal-verify/src/report.rs",
+      "side": "+",
+      "text": "+    pub fn unrun(&self) -> bool {",
+      "occurrence": 13
+    },
+    {
+      "file": "karpal-verify/src/report.rs",
+      "side": "+",
+      "text": "+    pub fn smt_check(&self) -> SlotCheck {",
+      "occurrence": 14
+    },
+    {
+      "file": "karpal-verify/src/report.rs",
+      "side": "+",
+      "text": "+    pub fn kani_check(&self) -> SlotCheck {",
+      "occurrence": 15
+    },
+    {
+      "file": "karpal-verify/src/report.rs",
+      "side": "+",
+      "text": "+    pub fn lean_check(&self) -> SlotCheck {",
+      "occurrence": 16
+    },
+    {
+      "file": "karpal-verify/src/report.rs",
+      "side": "+",
+      "text": "+    pub fn succeeded_for(&self, position: usize, obligation: &Obligation) -> bool {",
+      "occurrence": 17
+    },
+    {
+      "file": "karpal-verify/src/report.rs",
+      "side": "+",
+      "text": "+    pub fn to_json(&self) -> String {",
+      "occurrence": 18
+    },
+    {
+      "file": "karpal-verify/src/report.rs",
+      "side": "+",
+      "text": "+    pub fn to_markdown(&self) -> String {",
+      "occurrence": 19
+    },
+    {
+      "file": "karpal-verify/src/report.rs",
+      "side": "+",
+      "text": "+    pub theorems: Vec<LeanTheorem>,",
+      "occurrence": 20
+    },
+    {
+      "file": "karpal-verify/src/report.rs",
+      "side": "+",
+      "text": "+    pub module_failure: Option<String>,",
+      "occurrence": 21
+    },
+    {
+      "file": "karpal-verify/src/report.rs",
+      "side": "+",
+      "text": "+    pub export_failure: Option<String>,",
+      "occurrence": 22
+    },
+    {
+      "file": "karpal-verify/src/report.rs",
+      "side": "+",
+      "text": "+    pub source_digest: Option<String>,",
+      "occurrence": 23
+    },
+    {
+      "file": "karpal-verify/src/report.rs",
+      "side": "-",
+      "text": "-pub struct VerificationReport {",
+      "occurrence": 1
+    },
+    {
+      "file": "karpal-verify/src/report.rs",
+      "side": "-",
+      "text": "-    pub bundle_name: String,",
+      "occurrence": 2
+    },
+    {
+      "file": "karpal-verify/src/report.rs",
+      "side": "-",
+      "text": "-    pub root: String,",
+      "occurrence": 3
+    },
+    {
+      "file": "karpal-verify/src/report.rs",
+      "side": "-",
+      "text": "-    pub obligations: Vec<ObligationReport>,",
+      "occurrence": 4
+    },
+    {
+      "file": "karpal-verify/src/report.rs",
+      "side": "-",
+      "text": "-    pub lean_module: Option<ModuleReport>,",
+      "occurrence": 5
+    },
+    {
+      "file": "karpal-verify/src/report.rs",
+      "side": "-",
+      "text": "-    pub fn obligation_count(&self) -> usize {",
+      "occurrence": 6
+    },
+    {
+      "file": "karpal-verify/src/report.rs",
+      "side": "-",
+      "text": "-    pub fn success_count(&self) -> usize {",
+      "occurrence": 7
+    },
+    {
+      "file": "karpal-verify/src/report.rs",
+      "side": "-",
+      "text": "-    pub fn failure_count(&self) -> usize {",
+      "occurrence": 8
+    },
+    {
+      "file": "karpal-verify/src/report.rs",
+      "side": "-",
+      "text": "-    pub fn is_success(&self) -> bool {",
+      "occurrence": 9
+    },
+    {
+      "file": "karpal-verify/src/report.rs",
+      "side": "-",
+      "text": "-    pub fn to_json(&self) -> String {",
+      "occurrence": 10
+    },
+    {
+      "file": "karpal-verify/src/report.rs",
+      "side": "-",
+      "text": "-    pub fn to_markdown(&self) -> String {",
+      "occurrence": 11
+    },
+    {
+      "file": "karpal-verify/src/report.rs",
+      "side": "-",
+      "text": "-pub fn dry_run_report(bundle: &ObligationBundle, artifacts: &ArtifactBatch) -> VerificationReport {",
+      "occurrence": 12
+    },
+    {
+      "file": "karpal-verify/src/report.rs",
+      "side": "+",
+      "text": "+pub struct VerificationReport {",
+      "occurrence": 24
+    },
+    {
+      "file": "karpal-verify/src/report.rs",
+      "side": "+",
+      "text": "+    pub bundle_name: String,",
+      "occurrence": 25
+    },
+    {
+      "file": "karpal-verify/src/report.rs",
+      "side": "+",
+      "text": "+    pub root: String,",
+      "occurrence": 26
+    },
+    {
+      "file": "karpal-verify/src/report.rs",
+      "side": "+",
+      "text": "+    pub obligations: Vec<ObligationReport>,",
+      "occurrence": 27
+    },
+    {
+      "file": "karpal-verify/src/report.rs",
+      "side": "+",
+      "text": "+    pub lean_module: Option<ModuleReport>,",
+      "occurrence": 28
+    },
+    {
+      "file": "karpal-verify/src/report.rs",
+      "side": "+",
+      "text": "+    pub additional_failures: Vec<BackendFailure>,",
+      "occurrence": 29
+    },
+    {
+      "file": "karpal-verify/src/report.rs",
+      "side": "+",
+      "text": "+    pub fn obligation_count(&self) -> usize {",
+      "occurrence": 30
+    },
+    {
+      "file": "karpal-verify/src/report.rs",
+      "side": "+",
+      "text": "+    pub fn lean_check_for(&self, obligation: &ObligationReport) -> SlotCheck {",
+      "occurrence": 31
+    },
+    {
+      "file": "karpal-verify/src/report.rs",
+      "side": "+",
+      "text": "+    pub fn executed_count(&self) -> usize {",
+      "occurrence": 32
+    },
+    {
+      "file": "karpal-verify/src/report.rs",
+      "side": "+",
+      "text": "+    pub fn success_count(&self) -> usize {",
+      "occurrence": 33
+    },
+    {
+      "file": "karpal-verify/src/report.rs",
+      "side": "+",
+      "text": "+    pub fn failure_count(&self) -> usize {",
+      "occurrence": 34
+    },
+    {
+      "file": "karpal-verify/src/report.rs",
+      "side": "+",
+      "text": "+    pub fn unrun_count(&self) -> usize {",
+      "occurrence": 35
+    },
+    {
+      "file": "karpal-verify/src/report.rs",
+      "side": "+",
+      "text": "+    pub fn failed_backend_details(&self) -> Vec<BackendFailure> {",
+      "occurrence": 36
+    },
+    {
+      "file": "karpal-verify/src/report.rs",
+      "side": "+",
+      "text": "+    pub fn failed_backends(&self) -> Vec<String> {",
+      "occurrence": 37
+    },
+    {
+      "file": "karpal-verify/src/report.rs",
+      "side": "+",
+      "text": "+    pub fn module_check(&self) -> SlotCheck {",
+      "occurrence": 38
+    },
+    {
+      "file": "karpal-verify/src/report.rs",
+      "side": "+",
+      "text": "+    pub fn is_success(&self) -> bool {",
+      "occurrence": 39
+    },
+    {
+      "file": "karpal-verify/src/report.rs",
+      "side": "+",
+      "text": "+    pub fn to_json(&self) -> String {",
+      "occurrence": 40
+    },
+    {
+      "file": "karpal-verify/src/report.rs",
+      "side": "+",
+      "text": "+    pub fn to_markdown(&self) -> String {",
+      "occurrence": 41
+    },
+    {
+      "file": "karpal-verify/src/report.rs",
+      "side": "+",
+      "text": "+pub fn dry_run_report(bundle: &ObligationBundle, artifacts: &ArtifactBatch) -> VerificationReport {",
+      "occurrence": 42
+    },
+    {
+      "file": "karpal-verify/src/runner.rs",
+      "side": "+",
+      "text": "+pub const OUTPUT_CAP: usize = 4 * 1024 * 1024;",
+      "occurrence": 1
+    },
+    {
+      "file": "karpal-verify/src/runner.rs",
+      "side": "+",
+      "text": "+pub const SMT_REASON_UNKNOWN_VALUES: [&str; 4] = [\"incomplete\", \"memout\", \"timeout\", \"unknown\"];",
+      "occurrence": 2
+    },
+    {
+      "file": "karpal-verify/src/runner.rs",
+      "side": "+",
+      "text": "+    pub statuses: Vec<ExecutionStatus>,",
+      "occurrence": 3
+    },
+    {
+      "file": "karpal-verify/src/runner.rs",
+      "side": "+",
+      "text": "+    pub error_lines: Vec<String>,",
+      "occurrence": 4
+    },
+    {
+      "file": "karpal-verify/src/runner.rs",
+      "side": "+",
+      "text": "+    pub non_response_lines: Vec<String>,",
+      "occurrence": 5
+    },
+    {
+      "file": "karpal-verify/src/runner.rs",
+      "side": "+",
+      "text": "+pub enum SmtVerdict {",
+      "occurrence": 6
+    },
+    {
+      "file": "karpal-verify/src/runner.rs",
+      "side": "+",
+      "text": "+    pub fn verdict(&self) -> SmtVerdict {",
+      "occurrence": 7
+    },
+    {
+      "file": "karpal-verify/src/runner.rs",
+      "side": "+",
+      "text": "+    pub standalone_theorem_hits: Vec<String>,",
+      "occurrence": 8
+    },
+    {
+      "file": "karpal-verify/src/runner.rs",
+      "side": "+",
+      "text": "+    pub sorry_count: usize,",
+      "occurrence": 9
+    },
+    {
+      "file": "karpal-verify/src/runner.rs",
+      "side": "+",
+      "text": "+    pub malformed_lines: Vec<String>,",
+      "occurrence": 10
+    },
+    {
+      "file": "karpal-verify/src/runner.rs",
+      "side": "+",
+      "text": "+pub struct ExecutionResultFields {",
+      "occurrence": 11
+    },
+    {
+      "file": "karpal-verify/src/runner.rs",
+      "side": "+",
+      "text": "+    pub plan: InvocationPlan,",
+      "occurrence": 12
+    },
+    {
+      "file": "karpal-verify/src/runner.rs",
+      "side": "+",
+      "text": "+    pub status: ExecutionStatus,",
+      "occurrence": 13
+    },
+    {
+      "file": "karpal-verify/src/runner.rs",
+      "side": "+",
+      "text": "+    pub stdout: String,",
+      "occurrence": 14
+    },
+    {
+      "file": "karpal-verify/src/runner.rs",
+      "side": "+",
+      "text": "+    pub stderr: String,",
+      "occurrence": 15
+    },
+    {
+      "file": "karpal-verify/src/runner.rs",
+      "side": "+",
+      "text": "+    pub exit_code: Option<i32>,",
+      "occurrence": 16
+    },
+    {
+      "file": "karpal-verify/src/runner.rs",
+      "side": "+",
+      "text": "+    pub backend_version: Option<String>,",
+      "occurrence": 17
+    },
+    {
+      "file": "karpal-verify/src/runner.rs",
+      "side": "+",
+      "text": "+    pub smt_output: Option<SmtOutput>,",
+      "occurrence": 18
+    },
+    {
+      "file": "karpal-verify/src/runner.rs",
+      "side": "+",
+      "text": "+    pub lean_output: Option<LeanOutput>,",
+      "occurrence": 19
+    },
+    {
+      "file": "karpal-verify/src/runner.rs",
+      "side": "+",
+      "text": "+    pub artifact_digest_at_execution: Option<String>,",
+      "occurrence": 20
+    },
+    {
+      "file": "karpal-verify/src/runner.rs",
+      "side": "+",
+      "text": "+    pub output_truncated: bool,",
+      "occurrence": 21
+    },
+    {
+      "file": "karpal-verify/src/runner.rs",
+      "side": "+",
+      "text": "+pub enum ExecutionAuthority {",
+      "occurrence": 22
+    },
+    {
+      "file": "karpal-verify/src/runner.rs",
+      "side": "+",
+      "text": "+    pub artifact_digest_at_execution: Option<String>,",
+      "occurrence": 23
+    },
+    {
+      "file": "karpal-verify/src/runner.rs",
+      "side": "+",
+      "text": "+    pub output_truncated: bool,",
+      "occurrence": 24
+    },
+    {
+      "file": "karpal-verify/src/runner.rs",
+      "side": "+",
+      "text": "+    pub fn from_fields(fields: ExecutionResultFields) -> Self {",
+      "occurrence": 25
+    },
+    {
+      "file": "karpal-verify/src/runner.rs",
+      "side": "+",
+      "text": "+    pub unsafe fn from_observed_fields(",
+      "occurrence": 26
+    },
+    {
+      "file": "karpal-verify/src/runner.rs",
+      "side": "+",
+      "text": "+    pub fn fields(&self) -> ExecutionResultFields {",
+      "occurrence": 27
+    },
+    {
+      "file": "karpal-verify/src/runner.rs",
+      "side": "+",
+      "text": "+    pub fn is_observed(&self) -> bool {",
+      "occurrence": 28
+    },
+    {
+      "file": "karpal-verify/src/runner.rs",
+      "side": "+",
+      "text": "+    pub fn observation_matches(&self) -> bool {",
+      "occurrence": 29
+    },
+    {
+      "file": "karpal-verify/src/runner.rs",
+      "side": "+",
+      "text": "+    pub fn authority(&self) -> ExecutionAuthority {",
+      "occurrence": 30
+    },
+    {
+      "file": "karpal-verify/src/runner.rs",
+      "side": "+",
+      "text": "+    pub fn rejection_reason(&self) -> Option<&str> {",
+      "occurrence": 31
+    },
+    {
+      "file": "karpal-verify/src/runner.rs",
+      "side": "-",
+      "text": "-    pub fn certificate_for_obligation(&self, obligation: &str) -> Option<Certificate> {",
+      "occurrence": 1
+    },
+    {
+      "file": "karpal-verify/src/runner.rs",
+      "side": "+",
+      "text": "+    pub fn is_trusted_success(&self) -> bool {",
+      "occurrence": 32
+    },
+    {
+      "file": "karpal-verify/src/runner.rs",
+      "side": "+",
+      "text": "+    pub fn parsed_smt_output(&self) -> Option<SmtOutput> {",
+      "occurrence": 33
+    },
+    {
+      "file": "karpal-verify/src/runner.rs",
+      "side": "+",
+      "text": "+    pub fn parsed_lean_output(&self) -> Option<LeanOutput> {",
+      "occurrence": 34
+    },
+    {
+      "file": "karpal-verify/src/runner.rs",
+      "side": "+",
+      "text": "+    pub fn belongs_to(&self, plan: &InvocationPlan) -> bool {",
+      "occurrence": 35
+    },
+    {
+      "file": "karpal-verify/src/runner.rs",
+      "side": "+",
+      "text": "+    pub fn certificate_for(",
+      "occurrence": 36
+    },
+    {
+      "file": "karpal-verify/src/runner.rs",
+      "side": "-",
+      "text": "-pub struct LocalProcessRunner;",
+      "occurrence": 2
+    },
+    {
+      "file": "karpal-verify/src/runner.rs",
+      "side": "+",
+      "text": "+pub struct LocalProcessRunner {",
+      "occurrence": 37
+    },
+    {
+      "file": "karpal-verify/src/runner.rs",
+      "side": "+",
+      "text": "+    pub fn new() -> Self {",
+      "occurrence": 38
+    },
+    {
+      "file": "karpal-verify/src/runner.rs",
+      "side": "+",
+      "text": "+    pub fn with_deadline(mut self, per_process: core::time::Duration) -> Self {",
+      "occurrence": 39
+    },
+    {
+      "file": "karpal-verify/src/runner.rs",
+      "side": "-",
+      "text": "-pub fn parse_smt_output(stdout: &str) -> SmtOutput {",
+      "occurrence": 3
+    },
+    {
+      "file": "karpal-verify/src/runner.rs",
+      "side": "-",
+      "text": "-pub fn parse_smt_status(stdout: &str) -> Option<ExecutionStatus> {",
+      "occurrence": 4
+    },
+    {
+      "file": "karpal-verify/src/runner.rs",
+      "side": "-",
+      "text": "-    pub fn error_count(&self) -> usize {",
+      "occurrence": 5
+    },
+    {
+      "file": "karpal-verify/src/runner.rs",
+      "side": "-",
+      "text": "-    pub fn theorem_diagnostics<'a>(&'a self, theorem: &LeanTheorem) -> Vec<&'a LeanDiagnostic> {",
+      "occurrence": 6
+    },
+    {
+      "file": "karpal-verify/src/runner.rs",
+      "side": "-",
+      "text": "-    pub fn has_theorem_failure(&self, theorem: &LeanTheorem) -> bool {",
+      "occurrence": 7
+    },
+    {
+      "file": "karpal-verify/src/runner.rs",
+      "side": "-",
+      "text": "-pub fn parse_lean_output(stdout: &str, stderr: &str) -> LeanOutput {",
+      "occurrence": 8
+    },
+    {
+      "file": "karpal-verify/src/runner.rs",
+      "side": "+",
+      "text": "+pub fn parse_smt_output(stdout: &str, stderr: &str) -> SmtOutput {",
+      "occurrence": 40
+    },
+    {
+      "file": "karpal-verify/src/runner.rs",
+      "side": "+",
+      "text": "+pub fn parse_smt_status(stdout: &str) -> Option<ExecutionStatus> {",
+      "occurrence": 41
+    },
+    {
+      "file": "karpal-verify/src/runner.rs",
+      "side": "+",
+      "text": "+    pub fn error_count(&self) -> usize {",
+      "occurrence": 42
+    },
+    {
+      "file": "karpal-verify/src/runner.rs",
+      "side": "+",
+      "text": "+    pub fn malformed_count(&self) -> usize {",
+      "occurrence": 43
+    },
+    {
+      "file": "karpal-verify/src/runner.rs",
+      "side": "+",
+      "text": "+    pub fn theorem_diagnostics<'a>(&'a self, theorem: &LeanTheorem) -> Vec<&'a LeanDiagnostic> {",
+      "occurrence": 44
+    },
+    {
+      "file": "karpal-verify/src/runner.rs",
+      "side": "+",
+      "text": "+    pub fn theorem_diagnostics_in_module<'a>(",
+      "occurrence": 45
+    },
+    {
+      "file": "karpal-verify/src/runner.rs",
+      "side": "+",
+      "text": "+    pub fn has_theorem_failure(&self, theorem: &LeanTheorem) -> bool {",
+      "occurrence": 46
+    },
+    {
+      "file": "karpal-verify/src/runner.rs",
+      "side": "+",
+      "text": "+    pub fn has_theorem_failure_in_module(&self, module_name: &str, theorem: &LeanTheorem) -> bool {",
+      "occurrence": 47
+    },
+    {
+      "file": "karpal-verify/src/runner.rs",
+      "side": "+",
+      "text": "+pub fn parse_lean_output(stdout: &str, stderr: &str) -> LeanOutput {",
+      "occurrence": 48
+    },
+    {
+      "file": "karpal-verify/src/session.rs",
+      "side": "-",
+      "text": "-    pub fn dry_run_report(&self) -> VerificationReport {",
+      "occurrence": 1
+    },
+    {
+      "file": "karpal-verify/src/session.rs",
+      "side": "+",
+      "text": "+    pub fn dry_run_report(&self) -> io::Result<VerificationReport> {",
+      "occurrence": 1
+    },
+    {
+      "file": "karpal-verify/src/signature.rs",
+      "side": "-",
+      "text": "-    pub fn require_binary(&self, role: &str) -> &str {",
+      "occurrence": 1
+    },
+    {
+      "file": "karpal-verify/src/signature.rs",
+      "side": "+",
+      "text": "+    pub fn try_binary(&self, role: &str) -> Result<&str, SignatureError> {",
+      "occurrence": 1
+    },
+    {
+      "file": "karpal-verify/src/signature.rs",
+      "side": "-",
+      "text": "-    pub fn require_unary(&self, role: &str) -> &str {",
+      "occurrence": 2
+    },
+    {
+      "file": "karpal-verify/src/signature.rs",
+      "side": "+",
+      "text": "+    pub fn try_unary(&self, role: &str) -> Result<&str, SignatureError> {",
+      "occurrence": 2
+    },
+    {
+      "file": "karpal-verify/src/signature.rs",
+      "side": "-",
+      "text": "-    pub fn require_constant(&self, role: &str) -> &str {",
+      "occurrence": 3
+    },
+    {
+      "file": "karpal-verify/src/signature.rs",
+      "side": "+",
+      "text": "+    pub fn try_constant(&self, role: &str) -> Result<&str, SignatureError> {",
+      "occurrence": 3
+    },
+    {
+      "file": "karpal-verify/src/signature.rs",
+      "side": "+",
+      "text": "+pub enum SignatureError {",
+      "occurrence": 4
+    },
+    {
+      "file": "karpal-verify/src/smt.rs",
+      "side": "-",
+      "text": "-    pub fn export(obligation: &Obligation) -> String {",
+      "occurrence": 1
+    },
+    {
+      "file": "karpal-verify/src/smt.rs",
+      "side": "+",
+      "text": "+    pub fn export(obligation: &Obligation) -> Result<String, ObligationError> {",
+      "occurrence": 1
+    },
+    {
+      "file": "karpal-verify/src/smt.rs",
+      "side": "-",
+      "text": "-    pub fn export_bundle(bundle: &ObligationBundle) -> Vec<(String, String)> {",
+      "occurrence": 2
+    },
+    {
+      "file": "karpal-verify/src/smt.rs",
+      "side": "+",
+      "text": "+    pub fn export_bundle(",
+      "occurrence": 2
+    },
+    {
+      "file": "karpal-verify/src/smt.rs",
+      "side": "-",
+      "text": "-pub fn export_obligation(obligation: &Obligation) -> String {",
+      "occurrence": 3
+    },
+    {
+      "file": "karpal-verify/src/smt.rs",
+      "side": "+",
+      "text": "+pub fn export_obligation(obligation: &Obligation) -> Result<String, ObligationError> {",
+      "occurrence": 3
+    },
+    {
+      "file": "karpal-verify/src/trust.rs",
+      "side": "+",
+      "text": "+pub enum TrustError {",
+      "occurrence": 1
+    },
+    {
+      "file": "karpal-verify/src/trust.rs",
+      "side": "+",
+      "text": "+    pub fn matches_obligation(&self, obligation: &Obligation) -> Result<(), TrustError> {",
+      "occurrence": 2
+    },
+    {
+      "file": "karpal-verify/src/trust.rs",
+      "side": "+",
+      "text": "+    pub unsafe fn assume_checked(",
+      "occurrence": 3
+    }
+  ],
+  "fixture": [
+    {
+      "file": "karpal-verify/tests/common/mod.rs",
+      "side": "+",
+      "text": "+pub enum Value {",
+      "occurrence": 1
+    },
+    {
+      "file": "karpal-verify/tests/common/mod.rs",
+      "side": "+",
+      "text": "+pub type Uninterpreted<'a> = dyn Fn(&str, &[Value]) -> Option<Value> + 'a;",
+      "occurrence": 2
+    },
+    {
+      "file": "karpal-verify/tests/common/mod.rs",
+      "side": "+",
+      "text": "+pub fn eval_term(",
+      "occurrence": 3
+    },
+    {
+      "file": "karpal-verify/tests/common/mod.rs",
+      "side": "+",
+      "text": "+pub fn law_holds(",
+      "occurrence": 4
+    },
+    {
+      "file": "karpal-verify/tests/common/mod.rs",
+      "side": "+",
+      "text": "+pub mod kani_shim {",
+      "occurrence": 5
+    },
+    {
+      "file": "karpal-verify/tests/common/mod.rs",
+      "side": "+",
+      "text": "+    pub fn compile(source: &str, harness_name: &str, label: &str) -> Result<(), String> {",
+      "occurrence": 6
+    },
+    {
+      "file": "karpal-verify/tests/common/mod.rs",
+      "side": "+",
+      "text": "+    pub fn compile_and_run(source: &str, harness_name: &str, label: &str) -> Result<(), String> {",
+      "occurrence": 7
+    },
+    {
+      "file": "karpal-verify/tests/common/sh.rs",
+      "side": "+",
+      "text": "+pub struct DataDir {",
+      "occurrence": 1
+    },
+    {
+      "file": "karpal-verify/tests/common/sh.rs",
+      "side": "+",
+      "text": "+pub fn acquire() -> DataDir {",
+      "occurrence": 2
+    },
+    {
+      "file": "karpal-verify/tests/common/sh.rs",
+      "side": "+",
+      "text": "+pub fn cleanup() {",
+      "occurrence": 3
+    },
+    {
+      "file": "karpal-verify/tests/common/sh.rs",
+      "side": "+",
+      "text": "+pub fn sh_tool(script: &str) -> PathBuf {",
+      "occurrence": 4
+    },
+    {
+      "file": "karpal-verify/tests/common/sh.rs",
+      "side": "+",
+      "text": "+pub fn data_file(content: &str) -> (PathBuf, String) {",
+      "occurrence": 5
+    },
+    {
+      "file": "karpal-verify/tests/common/sh.rs",
+      "side": "+",
+      "text": "+pub fn plan_on(kind: CommandKind, tool: &Path) -> InvocationPlan {",
+      "occurrence": 6
+    },
+    {
+      "file": "karpal-verify/tests/kani_soundness.rs",
+      "side": "+",
+      "text": "+    pub trait AnyKani: Sized {",
+      "occurrence": 1
+    },
+    {
+      "file": "karpal-verify/tests/kani_soundness.rs",
+      "side": "+",
+      "text": "+    pub fn any<T: AnyKani>() -> T {",
+      "occurrence": 2
+    },
+    {
+      "file": "karpal-verify/tests/kani_soundness.rs",
+      "side": "+",
+      "text": "+    pub fn assume(condition: bool) {",
+      "occurrence": 3
+    },
+    {
+      "file": "karpal-verify/tests/kani_soundness.rs",
+      "side": "+",
+      "text": "+    pub fn assert(condition: bool, message: &str) {",
+      "occurrence": 4
+    },
+    {
+      "file": "karpal-verify/tests/kani_soundness.rs",
+      "side": "+",
+      "text": "+    pub fn compile(source: &str, harness_name: &str, label: &str) -> Result<(), String> {",
+      "occurrence": 5
+    },
+    {
+      "file": "karpal-verify/tests/kani_soundness.rs",
+      "side": "+",
+      "text": "+    pub fn compile_and_run(",
+      "occurrence": 6
+    }
+  ]
+}

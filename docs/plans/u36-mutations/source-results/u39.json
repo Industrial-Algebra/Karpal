@@ -1,0 +1,542 @@
+{
+  "meta": {
+    "label": "v7-r18",
+    "tree": "/tmp/u39-r18-ledger/tree",
+    "head": null,
+    "pristine_sha256": {
+      "karpal-verify/src/runner.rs": "d5ebd214418d55295db000f338a9dbcc5fae1bb43cbf61b882a02ec562910b85",
+      "karpal-verify/tests/common/execution.rs": "05d9ba091b61d4dfbc0ab38b0414a0de3e3565d389a8cc2ad9ea94bdb6dbe895",
+      "karpal-verify/tests/common/fixture.rs": "3d7c3a439cb3511b7b931870553f0e1e0a05e9a56dfeadcefa5694f292b06d65"
+    },
+    "toolchain": "nightly-2026-12-11",
+    "tree_restored": true
+  },
+  "results": [
+    {
+      "name": "before-control-guard",
+      "verdict": "control",
+      "rc": 0,
+      "seconds": 3.3
+    },
+    {
+      "name": "before-control-regression",
+      "verdict": "control",
+      "rc": 0,
+      "seconds": 6.9
+    },
+    {
+      "name": "before-control-certificate",
+      "verdict": "control",
+      "rc": 0,
+      "seconds": 2.1
+    },
+    {
+      "name": "delete_before_create_removes_unowned_root",
+      "class": "root-deletion",
+      "path": "karpal-verify/tests/common/fixture.rs",
+      "edits": [
+        {
+          "anchor_sha256": "56674eec416d41975609c12f2702f79ee7ec5d668809e6ea6a52830d11318c15",
+          "replacement_sha256": "7266c34df4474419f127b14d99ef44c23f78d7527c0bc67990ab342dc96a355e"
+        }
+      ],
+      "pristine_file_sha256": "3d7c3a439cb3511b7b931870553f0e1e0a05e9a56dfeadcefa5694f292b06d65",
+      "anchor_counts": [
+        1
+      ],
+      "mutated_file_sha256": "187521376772143d1cdd01ef02ead2637d9ff44784eca7c75a6f28c1b027b3e9",
+      "verdict": "kill",
+      "rc": 101,
+      "failed_tests": [],
+      "seconds": 0.3
+    },
+    {
+      "name": "existing_marker_overwritten",
+      "class": "root-deletion",
+      "path": "karpal-verify/tests/common/fixture.rs",
+      "edits": [
+        {
+          "anchor_sha256": "267ad7f8e0187b924b38f4f5e5ba4c86ae103d3d95d5421b92c5e40770954c2c",
+          "replacement_sha256": "c013795581bea4d206fac6b370673f801ea41fbf593f84aa989cbc918996b234"
+        }
+      ],
+      "pristine_file_sha256": "3d7c3a439cb3511b7b931870553f0e1e0a05e9a56dfeadcefa5694f292b06d65",
+      "anchor_counts": [
+        1
+      ],
+      "mutated_file_sha256": "befe5205784220814b5ffa2f04baa6b0b0c7c110a077d9891cab49d822a6c26f",
+      "verdict": "kill",
+      "rc": 101,
+      "failed_tests": [],
+      "seconds": 0.3
+    },
+    {
+      "name": "fail_closed_policy_ignored",
+      "class": "cfg-setup-bypass",
+      "path": "karpal-verify/tests/common/fixture.rs",
+      "edits": [
+        {
+          "anchor_sha256": "3c65aa84ee4548840e2879841ca05b7b3d10916482ba87d2c11df47c40f088e2",
+          "replacement_sha256": "0994a734cdea9274ebfa3a0113c1ebf9e28b6390d88766f0f1e50cabc4be4366"
+        }
+      ],
+      "pristine_file_sha256": "3d7c3a439cb3511b7b931870553f0e1e0a05e9a56dfeadcefa5694f292b06d65",
+      "anchor_counts": [
+        1
+      ],
+      "mutated_file_sha256": "20519821e0b222b7e3bd8c1d1a43f7a16f5e2266010caee0ce9ff1a709cfe3dc",
+      "verdict": "kill",
+      "rc": 101,
+      "failed_tests": [],
+      "seconds": 0.3
+    },
+    {
+      "name": "root_link_target_not_verified",
+      "class": "root-deletion",
+      "path": "karpal-verify/tests/common/fixture.rs",
+      "edits": [
+        {
+          "anchor_sha256": "af652688e62a7140611c6296c631b889f6f0437690491653be478555904f3d14",
+          "replacement_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        }
+      ],
+      "pristine_file_sha256": "3d7c3a439cb3511b7b931870553f0e1e0a05e9a56dfeadcefa5694f292b06d65",
+      "anchor_counts": [
+        1
+      ],
+      "mutated_file_sha256": "0daf58c4c92fe2a10b6e3c7e8791dccc173862b1fd2c63d6f96645dd52b3db32",
+      "verdict": "kill",
+      "rc": 101,
+      "failed_tests": [],
+      "seconds": 0.3
+    },
+    {
+      "name": "path_identity_not_reverified_after_clearing",
+      "class": "root-deletion",
+      "path": "karpal-verify/tests/common/fixture.rs",
+      "edits": [
+        {
+          "anchor_sha256": "fd9fc2979b5d147c3f4103594c8d8a7c28221e4887500d5d8870ed92da44632d",
+          "replacement_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        }
+      ],
+      "pristine_file_sha256": "3d7c3a439cb3511b7b931870553f0e1e0a05e9a56dfeadcefa5694f292b06d65",
+      "anchor_counts": [
+        1
+      ],
+      "mutated_file_sha256": "5990ffb07eb374a7fc27e6498cffae2d8a0a71dd9f6f06461840e97c79da6a02",
+      "verdict": "kill",
+      "rc": 101,
+      "failed_tests": [],
+      "seconds": 0.3
+    },
+    {
+      "name": "marker_not_reverified_before_removal",
+      "class": "root-deletion",
+      "path": "karpal-verify/tests/common/fixture.rs",
+      "edits": [
+        {
+          "anchor_sha256": "46601e1537d7550ba756caa61495efac221ee93dd22061a96780e458e198bab8",
+          "replacement_sha256": "e812b598ada2c001bc629c5b2e03367bbff20f4fdefba535e6695d964d956063"
+        }
+      ],
+      "pristine_file_sha256": "3d7c3a439cb3511b7b931870553f0e1e0a05e9a56dfeadcefa5694f292b06d65",
+      "anchor_counts": [
+        1
+      ],
+      "mutated_file_sha256": "174ce1640ff62ffa18fe2bf589479ba831804187919a563608a45594fb51ace7",
+      "verdict": "kill",
+      "rc": 101,
+      "failed_tests": [],
+      "seconds": 0.2
+    },
+    {
+      "name": "marker_token_not_checked_in_entry",
+      "class": "root-deletion",
+      "path": "karpal-verify/tests/common/fixture.rs",
+      "edits": [
+        {
+          "anchor_sha256": "6ed6cdbc9cfd60aa37ec8bc9eb991d57e4011837bc413a126954d1a03fad62aa",
+          "replacement_sha256": "010f48655d77cf54af3802f3f1b8ca1b25fb4b59af774a2484357f3246fe3e53"
+        }
+      ],
+      "pristine_file_sha256": "3d7c3a439cb3511b7b931870553f0e1e0a05e9a56dfeadcefa5694f292b06d65",
+      "anchor_counts": [
+        1
+      ],
+      "mutated_file_sha256": "ff0f913f15e87581423253a0dc31197b6738d3e89a99400633fa1bd89a8ae2db",
+      "verdict": "kill",
+      "rc": 101,
+      "failed_tests": [],
+      "seconds": 0.3
+    },
+    {
+      "name": "node_identity_not_checked_in_entry",
+      "class": "root-deletion",
+      "path": "karpal-verify/tests/common/fixture.rs",
+      "edits": [
+        {
+          "anchor_sha256": "71611ee0d719979caa9d2ab9a7efea8c0b7ae4118ff37212b1a389de5449f5d0",
+          "replacement_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        }
+      ],
+      "pristine_file_sha256": "3d7c3a439cb3511b7b931870553f0e1e0a05e9a56dfeadcefa5694f292b06d65",
+      "anchor_counts": [
+        1
+      ],
+      "mutated_file_sha256": "b21839662c093df01fb652e5162e85c3aee3bb204fc25bb64bd7c3058b71c021",
+      "verdict": "kill",
+      "rc": 101,
+      "failed_tests": [],
+      "seconds": 0.3
+    },
+    {
+      "name": "path_identity_verification_removed",
+      "class": "root-deletion",
+      "path": "karpal-verify/tests/common/fixture.rs",
+      "edits": [
+        {
+          "anchor_sha256": "af652688e62a7140611c6296c631b889f6f0437690491653be478555904f3d14",
+          "replacement_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        {
+          "anchor_sha256": "71611ee0d719979caa9d2ab9a7efea8c0b7ae4118ff37212b1a389de5449f5d0",
+          "replacement_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        }
+      ],
+      "pristine_file_sha256": "3d7c3a439cb3511b7b931870553f0e1e0a05e9a56dfeadcefa5694f292b06d65",
+      "anchor_counts": [
+        1,
+        1
+      ],
+      "mutated_file_sha256": "89f1ac6a654c9633c7e844d1e6c67dcab1edf9cfa5092d73725927f3205b94b0",
+      "verdict": "kill",
+      "rc": 101,
+      "failed_tests": [],
+      "seconds": 0.3
+    },
+    {
+      "name": "marker_verification_removed",
+      "class": "root-deletion",
+      "path": "karpal-verify/tests/common/fixture.rs",
+      "edits": [
+        {
+          "anchor_sha256": "6ed6cdbc9cfd60aa37ec8bc9eb991d57e4011837bc413a126954d1a03fad62aa",
+          "replacement_sha256": "010f48655d77cf54af3802f3f1b8ca1b25fb4b59af774a2484357f3246fe3e53"
+        },
+        {
+          "anchor_sha256": "46601e1537d7550ba756caa61495efac221ee93dd22061a96780e458e198bab8",
+          "replacement_sha256": "e812b598ada2c001bc629c5b2e03367bbff20f4fdefba535e6695d964d956063"
+        }
+      ],
+      "pristine_file_sha256": "3d7c3a439cb3511b7b931870553f0e1e0a05e9a56dfeadcefa5694f292b06d65",
+      "anchor_counts": [
+        1,
+        1
+      ],
+      "mutated_file_sha256": "f17258e4dc6670e36e467233b896b5e658a383bf98f0d40a618bef9f878b60f0",
+      "verdict": "kill",
+      "rc": 101,
+      "failed_tests": [],
+      "seconds": 0.2
+    },
+    {
+      "name": "ignored_read_failure_exit_not_asserted",
+      "class": "ignored-read-failure",
+      "path": "karpal-verify/tests/common/execution.rs",
+      "edits": [
+        {
+          "anchor_sha256": "0a7cfb8e94d89d6a70f1cad0f6000630752114cd5be08f90df5b3e3ec2fb205a",
+          "replacement_sha256": "e19dc5d54feb1abeea348b055d90f67e7701fa47e7fe2dad8b20abda7f1fc79b"
+        }
+      ],
+      "pristine_file_sha256": "05d9ba091b61d4dfbc0ab38b0414a0de3e3565d389a8cc2ad9ea94bdb6dbe895",
+      "anchor_counts": [
+        1
+      ],
+      "mutated_file_sha256": "ceab9e7899703878d0ee2897eedac8453936b3c855ab2e5c482cc78757f3bb00",
+      "verdict": "kill",
+      "rc": 101,
+      "failed_tests": [],
+      "seconds": 6.5
+    },
+    {
+      "name": "stdout_equality_removed",
+      "class": "ignored-read-failure",
+      "path": "karpal-verify/tests/common/execution.rs",
+      "edits": [
+        {
+          "anchor_sha256": "7de67d77ab0021e625978971c82c0149a4c42f3420e92fb128f22f5a11169c7c",
+          "replacement_sha256": "c654076fbf85242d3c01863ba05eaf3ed0c471b3e74c8658307650609fc347aa"
+        }
+      ],
+      "pristine_file_sha256": "05d9ba091b61d4dfbc0ab38b0414a0de3e3565d389a8cc2ad9ea94bdb6dbe895",
+      "anchor_counts": [
+        1
+      ],
+      "mutated_file_sha256": "bb71f1ca2b1ba9ee0a6630d76c7666e86b47f7ba80c80cc79ff7f5f45012998a",
+      "verdict": "kill",
+      "rc": 101,
+      "failed_tests": [],
+      "seconds": 0.3
+    },
+    {
+      "name": "stderr_equality_removed",
+      "class": "ignored-read-failure",
+      "path": "karpal-verify/tests/common/execution.rs",
+      "edits": [
+        {
+          "anchor_sha256": "dfba39b9e4598ea1e80ae62f411db18cd228d4711f04c5b62ac29e704f60ac56",
+          "replacement_sha256": "c654076fbf85242d3c01863ba05eaf3ed0c471b3e74c8658307650609fc347aa"
+        }
+      ],
+      "pristine_file_sha256": "05d9ba091b61d4dfbc0ab38b0414a0de3e3565d389a8cc2ad9ea94bdb6dbe895",
+      "anchor_counts": [
+        1
+      ],
+      "mutated_file_sha256": "9152f9e3f15e79818ad911b4ea03c52459785ebd0cdfca916f109a4bae817a7a",
+      "verdict": "kill",
+      "rc": 101,
+      "failed_tests": [],
+      "seconds": 6.5
+    },
+    {
+      "name": "status_equality_removed",
+      "class": "ignored-read-failure",
+      "path": "karpal-verify/tests/common/execution.rs",
+      "edits": [
+        {
+          "anchor_sha256": "25f11f3ceef41fe89fe65b80728ef10771bdabfa479369e98526e9101b5bd60d",
+          "replacement_sha256": "bdbad1db787cf6183e342f63fd2a6db5035a26833719dfed0321982e370bf006"
+        }
+      ],
+      "pristine_file_sha256": "05d9ba091b61d4dfbc0ab38b0414a0de3e3565d389a8cc2ad9ea94bdb6dbe895",
+      "anchor_counts": [
+        1
+      ],
+      "mutated_file_sha256": "9a06c3b7825f418bf49ab6f8e6f255ab72d72e7f415a1fc70501402ae15c9629",
+      "verdict": "kill",
+      "rc": 101,
+      "failed_tests": [],
+      "seconds": 0.3
+    },
+    {
+      "name": "smt_status_equality_removed",
+      "class": "ignored-read-failure",
+      "path": "karpal-verify/tests/common/execution.rs",
+      "edits": [
+        {
+          "anchor_sha256": "a671c1a83bc08a970b69b329eb1b986ceb2a50711ed03e3010a2f04dc45c0e90",
+          "replacement_sha256": "138146857ec63b772b262523db96d419a695f9d57b6ee3c244beeeb8a2b60a66"
+        }
+      ],
+      "pristine_file_sha256": "05d9ba091b61d4dfbc0ab38b0414a0de3e3565d389a8cc2ad9ea94bdb6dbe895",
+      "anchor_counts": [
+        1
+      ],
+      "mutated_file_sha256": "50ce16c9573706cbfcd8e4c0cc0c1a0b176703ff86ccc1bc9794d3bbe0d12189",
+      "verdict": "kill",
+      "rc": 101,
+      "failed_tests": [],
+      "seconds": 6.5
+    },
+    {
+      "name": "kani_status_equality_removed",
+      "class": "ignored-read-failure",
+      "path": "karpal-verify/tests/common/execution.rs",
+      "edits": [
+        {
+          "anchor_sha256": "c4c03fa9a36a42595cedc33a9bfbd819b420713ff61d72c79f591f7163c9069e",
+          "replacement_sha256": "cded3cf26b363ae842d3ff0d1f3d0e39595dae35ba753c4d16d5d8f661469d5c"
+        }
+      ],
+      "pristine_file_sha256": "05d9ba091b61d4dfbc0ab38b0414a0de3e3565d389a8cc2ad9ea94bdb6dbe895",
+      "anchor_counts": [
+        1
+      ],
+      "mutated_file_sha256": "9a99cebac174d16c748a493219ac4314acc4d02f9b569a6bc13816a049d35fdf",
+      "verdict": "kill",
+      "rc": 101,
+      "failed_tests": [],
+      "seconds": 0.3
+    },
+    {
+      "name": "lean_status_equality_removed",
+      "class": "ignored-read-failure",
+      "path": "karpal-verify/tests/common/execution.rs",
+      "edits": [
+        {
+          "anchor_sha256": "ab4c59ac35929336386da92b71c3a07d5ae80d9c3668c20d423193b98d74cfd2",
+          "replacement_sha256": "6c2475c7057d53bd53cdd8a958fd5fff30577de4c9e1ac0410e0582ed68d0e3f"
+        }
+      ],
+      "pristine_file_sha256": "05d9ba091b61d4dfbc0ab38b0414a0de3e3565d389a8cc2ad9ea94bdb6dbe895",
+      "anchor_counts": [
+        1
+      ],
+      "mutated_file_sha256": "9daee6d3d6f78c22ce2314ffe8ec1b06fa7bb1a4f1ac2d54ea022a96ab4adcd0",
+      "verdict": "kill",
+      "rc": 101,
+      "failed_tests": [],
+      "seconds": 0.3
+    },
+    {
+      "name": "report_rows_after_first_unchecked",
+      "class": "ignored-read-failure",
+      "path": "karpal-verify/tests/common/execution.rs",
+      "edits": [
+        {
+          "anchor_sha256": "d3edfe91339e11aeda4bfc3cacca3f42632aaa721da4e2a73e2c8110f4fb7eea",
+          "replacement_sha256": "1859ad49b71f3da605ae78b56381ec72393f15825a5d229eb8379ef4d112f194"
+        }
+      ],
+      "pristine_file_sha256": "05d9ba091b61d4dfbc0ab38b0414a0de3e3565d389a8cc2ad9ea94bdb6dbe895",
+      "anchor_counts": [
+        1
+      ],
+      "mutated_file_sha256": "a7ad15281dc1681cbbbc0a33332e9dce3327342a5971710c983305360b04d60f",
+      "verdict": "kill",
+      "rc": 101,
+      "failed_tests": [],
+      "seconds": 0.3
+    },
+    {
+      "name": "required_smt_row_absence_accepted",
+      "class": "ignored-read-failure",
+      "path": "karpal-verify/tests/common/execution.rs",
+      "edits": [
+        {
+          "anchor_sha256": "9d99e7b83e62acd9237fbae6c0c973b08bd944db6d8722ad5a62d15f38cd3337",
+          "replacement_sha256": "8a433b660350f92f9dfba66e420c01dd10bd014054a8937fa15d641b40087076"
+        }
+      ],
+      "pristine_file_sha256": "05d9ba091b61d4dfbc0ab38b0414a0de3e3565d389a8cc2ad9ea94bdb6dbe895",
+      "anchor_counts": [
+        1
+      ],
+      "mutated_file_sha256": "279f6fd73a2ddca445bda31432bfa9e7e0231cc85c49642aaceb563451779503",
+      "verdict": "kill",
+      "rc": 101,
+      "failed_tests": [],
+      "seconds": 0.4
+    },
+    {
+      "name": "expected_trust_not_asserted",
+      "class": "ignored-read-failure",
+      "path": "karpal-verify/tests/common/execution.rs",
+      "edits": [
+        {
+          "anchor_sha256": "65ad2114894cf7fa3137758ca20292e49cd533b6524c01057999c33a88c4290f",
+          "replacement_sha256": "de28a0bc90107e5c73d8c2628defe8827fff5306b4f74c0b77b5aa0f787f40bc"
+        }
+      ],
+      "pristine_file_sha256": "05d9ba091b61d4dfbc0ab38b0414a0de3e3565d389a8cc2ad9ea94bdb6dbe895",
+      "anchor_counts": [
+        1
+      ],
+      "mutated_file_sha256": "0c5c88baff8b1f8ef51f2a8293b7442b8d8118597e88f6b346fc23dd670f42aa",
+      "verdict": "kill",
+      "rc": 101,
+      "failed_tests": [],
+      "seconds": 0.4
+    },
+    {
+      "name": "stored_smt_parse_mismatch_accepted",
+      "class": "ignored-read-failure",
+      "path": "karpal-verify/tests/common/execution.rs",
+      "edits": [
+        {
+          "anchor_sha256": "cd4007cf133c3d1c516d205f10a1315b17328ebaec80f392ac10dcd7a18b6f86",
+          "replacement_sha256": "422ff304fda43983cda48ebb2616d05e119656b689455d92884f59aa57cb3d72"
+        }
+      ],
+      "pristine_file_sha256": "05d9ba091b61d4dfbc0ab38b0414a0de3e3565d389a8cc2ad9ea94bdb6dbe895",
+      "anchor_counts": [
+        1
+      ],
+      "mutated_file_sha256": "79734c7586990bc5053bc3e28695d72cbd7aee30894d6b50130a6d3473c74e3e",
+      "verdict": "kill",
+      "rc": 101,
+      "failed_tests": [],
+      "seconds": 0.4
+    },
+    {
+      "name": "stored_lean_parse_mismatch_accepted",
+      "class": "ignored-read-failure",
+      "path": "karpal-verify/tests/common/execution.rs",
+      "edits": [
+        {
+          "anchor_sha256": "510ad8261e3e1eeefcea182a57b1d985f8c6376e93dcd8603234168fe3fd0e82",
+          "replacement_sha256": "49ae6e6e9a6e00eddccc9ae62071ced64946d6116110917d555d446f169ebee0"
+        }
+      ],
+      "pristine_file_sha256": "05d9ba091b61d4dfbc0ab38b0414a0de3e3565d389a8cc2ad9ea94bdb6dbe895",
+      "anchor_counts": [
+        1
+      ],
+      "mutated_file_sha256": "cc202d8a8f8beafde6d5f901b6582a8d44eac38fe72c106d81f977a78ca4e16e",
+      "verdict": "kill",
+      "rc": 101,
+      "failed_tests": [],
+      "seconds": 0.4
+    },
+    {
+      "name": "process_failure_exit_not_asserted",
+      "class": "ignored-read-failure",
+      "path": "karpal-verify/tests/common/execution.rs",
+      "edits": [
+        {
+          "anchor_sha256": "3874a8c2859c86a37f5f8b507d755b2f2c9f1cb091067f3938dc5204846be719",
+          "replacement_sha256": "4c4f78364a36feb0ee9c9977195746f11284cf1557f529481c07f7bee927a81e"
+        }
+      ],
+      "pristine_file_sha256": "05d9ba091b61d4dfbc0ab38b0414a0de3e3565d389a8cc2ad9ea94bdb6dbe895",
+      "anchor_counts": [
+        1
+      ],
+      "mutated_file_sha256": "e0adf3d333f0f82e4f84bbc2d76693c072e6fe81e1ef0faad5dc75e161ac3dad",
+      "verdict": "kill",
+      "rc": 101,
+      "failed_tests": [],
+      "seconds": 1.2
+    },
+    {
+      "name": "substituted_certificate_bytes_accepted",
+      "class": "substituted-certificate-bytes",
+      "path": "karpal-verify/src/runner.rs",
+      "edits": [
+        {
+          "anchor_sha256": "d92d265ab48b850193edb74ff5f5fb1356abf633a77650b5c13b61d94a080869",
+          "replacement_sha256": "fea0a44d0ba6bc121c2ddf0ec4e59ad1db44afb34952440d3e22f8650ef99568"
+        }
+      ],
+      "pristine_file_sha256": "d5ebd214418d55295db000f338a9dbcc5fae1bb43cbf61b882a02ec562910b85",
+      "anchor_counts": [
+        1
+      ],
+      "mutated_file_sha256": "b842303b43e0550c6fe94b655e80140ea62ef03066e04bbb631bd93049466556",
+      "verdict": "kill",
+      "rc": 101,
+      "failed_tests": [],
+      "seconds": 0.9
+    },
+    {
+      "name": "after-control-guard",
+      "verdict": "control",
+      "rc": 0,
+      "seconds": 0.7
+    },
+    {
+      "name": "after-control-regression",
+      "verdict": "control",
+      "rc": 0,
+      "seconds": 6.8
+    },
+    {
+      "name": "after-control-certificate",
+      "verdict": "control",
+      "rc": 0,
+      "seconds": 1.1
+    }
+  ]
+}

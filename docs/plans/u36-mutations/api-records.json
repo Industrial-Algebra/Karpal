@@ -1,0 +1,45 @@
+{
+  "base": "4312216c1cf855edad54e21ec7da8353e7b9418e",
+  "head": "1fac76f21098c0d5ca2c0cceb94a5f1dbb7dddc2",
+  "raw": [
+    {
+      "file": "karpal-verify/src/json.rs",
+      "side": "+",
+      "text": "+pub struct JsonTranscriptPolicy {",
+      "occurrence": 1
+    },
+    {
+      "file": "karpal-verify/src/json.rs",
+      "side": "+",
+      "text": "+    pub admission: bool,",
+      "occurrence": 2
+    },
+    {
+      "file": "karpal-verify/src/json.rs",
+      "side": "+",
+      "text": "+    pub error_marker: bool,",
+      "occurrence": 3
+    }
+  ],
+  "source": [
+    {
+      "file": "karpal-verify/src/json.rs",
+      "side": "+",
+      "text": "+pub struct JsonTranscriptPolicy {",
+      "occurrence": 1
+    },
+    {
+      "file": "karpal-verify/src/json.rs",
+      "side": "+",
+      "text": "+    pub admission: bool,",
+      "occurrence": 2
+    },
+    {
+      "file": "karpal-verify/src/json.rs",
+      "side": "+",
+      "text": "+    pub error_marker: bool,",
+      "occurrence": 3
+    }
+  ],
+  "fixture": []
+}

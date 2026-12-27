@@ -2,13 +2,16 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #[cfg(not(feature = "std"))]
-use alloc::{string::String, vec, vec::Vec};
+use alloc::{format, string::String, vec, vec::Vec};
 #[cfg(feature = "std")]
 use std::{string::String, vec, vec::Vec};
 
 use karpal_proof::Property;
 
-use crate::{Declaration, Obligation, ObligationBundle, Origin, Sort, Term, VerificationTier};
+use crate::{
+    Declaration, Obligation, ObligationBundle, Origin, Parameter, Sort, SymbolDeclaration, Term,
+    VerificationTier,
+};
 
 pub struct IsBufferAlignedTo16;
 impl Property for IsBufferAlignedTo16 {
@@ -68,18 +71,26 @@ impl GpuObligationBundle {
     }
 
     pub fn with_buffer_alignment(mut self, buffer: impl Into<String>, alignment: i64) -> Self {
-        let buffer = buffer.into();
+        let label = buffer.into();
+        let predicate = aligned_to_symbol();
+        let binder = fresh_binder(&label, &[predicate.name.as_str()]);
         let property = if alignment == 16 {
             IsBufferAlignedTo16::NAME
         } else {
             "IsBufferAligned"
         };
         self.bundle.push(Obligation {
-            name: format_obligation_name(&buffer, "buffer_alignment"),
+            name: format_obligation_name(&label, "buffer_alignment"),
             property,
-            declarations: vec![Declaration::new(buffer.clone(), Sort::named("MTLBuffer"))],
+            declarations: vec![
+                Declaration::variable(binder.clone(), Sort::Int),
+                Declaration::Symbol(predicate),
+            ],
             assumptions: Vec::new(),
-            conclusion: Term::app("aligned_to", [Term::var(buffer), Term::int(alignment)]),
+            conclusion: Term::and(vec![
+                literal_gt(alignment, 0),
+                Term::app("aligned_to", [Term::var(binder), Term::int(alignment)]),
+            ]),
             origin: self.bundle.origin.clone(),
             tier: VerificationTier::External,
         });
@@ -87,13 +98,21 @@ impl GpuObligationBundle {
     }
 
     pub fn with_workgroup_divisibility(mut self, symbol: impl Into<String>, divisor: i64) -> Self {
-        let symbol = symbol.into();
+        let label = symbol.into();
+        let predicate = divisible_by_symbol();
+        let binder = fresh_binder(&label, &[predicate.name.as_str()]);
         self.bundle.push(Obligation {
-            name: format_obligation_name(&symbol, "workgroup_divisibility"),
+            name: format_obligation_name(&label, "workgroup_divisibility"),
             property: IsWorkgroupSizeDivisible::NAME,
-            declarations: vec![Declaration::new(symbol.clone(), Sort::Int)],
+            declarations: vec![
+                Declaration::variable(binder.clone(), Sort::Int),
+                Declaration::Symbol(predicate),
+            ],
             assumptions: Vec::new(),
-            conclusion: Term::app("divisible_by", [Term::var(symbol), Term::int(divisor)]),
+            conclusion: Term::and(vec![
+                literal_gt(divisor, 0),
+                Term::app("divisible_by", [Term::var(binder), Term::int(divisor)]),
+            ]),
             origin: self.bundle.origin.clone(),
             tier: VerificationTier::External,
         });
@@ -101,16 +120,24 @@ impl GpuObligationBundle {
     }
 
     pub fn with_dispatch_limit(mut self, symbol: impl Into<String>, limit: i64) -> Self {
-        let symbol = symbol.into();
+        let label = symbol.into();
+        let predicate = within_dispatch_limit_symbol();
+        let binder = fresh_binder(&label, &[predicate.name.as_str()]);
         self.bundle.push(Obligation {
-            name: format_obligation_name(&symbol, "dispatch_limit"),
+            name: format_obligation_name(&label, "dispatch_limit"),
             property: IsDispatchWithinLimits::NAME,
-            declarations: vec![Declaration::new(symbol.clone(), Sort::Int)],
+            declarations: vec![
+                Declaration::variable(binder.clone(), Sort::Int),
+                Declaration::Symbol(predicate),
+            ],
             assumptions: Vec::new(),
-            conclusion: Term::app(
-                "within_dispatch_limit",
-                [Term::var(symbol), Term::int(limit)],
-            ),
+            conclusion: Term::and(vec![
+                literal_le(0, limit),
+                Term::app(
+                    "within_dispatch_limit",
+                    [Term::var(binder), Term::int(limit)],
+                ),
+            ]),
             origin: self.bundle.origin.clone(),
             tier: VerificationTier::External,
         });
@@ -118,13 +145,18 @@ impl GpuObligationBundle {
     }
 
     pub fn with_kernel_determinism(mut self, kernel: impl Into<String>) -> Self {
-        let kernel = kernel.into();
+        let label = kernel.into();
+        let predicate = deterministic_kernel_symbol();
+        let binder = fresh_binder(&label, &[predicate.name.as_str()]);
         self.bundle.push(Obligation {
-            name: format_obligation_name(&kernel, "kernel_determinism"),
+            name: format_obligation_name(&label, "kernel_determinism"),
             property: IsMSLKernelDeterministic::NAME,
-            declarations: vec![Declaration::new(kernel.clone(), Sort::named("MSLKernel"))],
+            declarations: vec![
+                Declaration::variable(binder.clone(), Sort::Int),
+                Declaration::Symbol(predicate),
+            ],
             assumptions: Vec::new(),
-            conclusion: Term::app("deterministic_kernel", [Term::var(kernel)]),
+            conclusion: Term::app("deterministic_kernel", [Term::var(binder)]),
             origin: self.bundle.origin.clone(),
             tier: VerificationTier::External,
         });
@@ -160,26 +192,26 @@ impl GpuObligationBundle {
         threshold: i64,
         trials: u32,
     ) -> Self {
-        let kernel = kernel.into();
+        let label = kernel.into();
+        let predicate = numerically_correct_under_exact_match_symbol();
+        let binder = fresh_binder(&label, &[predicate.name.as_str()]);
+        let trials = i64::from(trials);
         self.bundle.push(Obligation {
-            name: format_obligation_name(&kernel, "numerical_correctness"),
+            name: format_obligation_name(&label, "numerical_correctness"),
             property: IsNumericallyCorrect::NAME,
             declarations: vec![
-                Declaration::new("threshold", Sort::Int),
-                Declaration::new("trials", Sort::Int),
+                Declaration::variable(binder.clone(), Sort::Int),
+                Declaration::Symbol(predicate),
             ],
-            assumptions: vec![
-                Term::app("le", [Term::int(0), Term::var("threshold")]),
-                Term::app("le", [Term::int(1), Term::var("trials")]),
-            ],
-            conclusion: Term::app(
-                "numerically_correct_under_exact_match",
-                [
-                    Term::var(kernel.clone()),
-                    Term::int(threshold),
-                    Term::int(i64::from(trials)),
-                ],
-            ),
+            assumptions: Vec::new(),
+            conclusion: Term::and(vec![
+                literal_le(0, threshold),
+                literal_le(1, trials),
+                Term::app(
+                    "numerically_correct_under_exact_match",
+                    [Term::var(binder), Term::int(threshold), Term::int(trials)],
+                ),
+            ]),
             origin: self.bundle.origin.clone(),
             tier: VerificationTier::Emergent,
         });
@@ -189,6 +221,82 @@ impl GpuObligationBundle {
     pub fn into_bundle(self) -> ObligationBundle {
         self.bundle
     }
+}
+
+fn fresh_binder(label: &str, reserved: &[&str]) -> String {
+    const CANDIDATES: [&str; 4] = ["x", "v", "x_", "karpal_x"];
+    for candidate in CANDIDATES {
+        if candidate != label && !reserved.contains(&candidate) {
+            return String::from(candidate);
+        }
+    }
+    let mut index = 0usize;
+    loop {
+        let candidate = format!("karpal_x{index}");
+        if candidate != label && !reserved.contains(&candidate.as_str()) {
+            return candidate;
+        }
+        index += 1;
+    }
+}
+
+fn literal_le(lhs: i64, rhs: i64) -> Term {
+    Term::Bool(lhs <= rhs)
+}
+
+fn literal_gt(lhs: i64, rhs: i64) -> Term {
+    Term::Bool(lhs > rhs)
+}
+
+fn int_parameter(name: &str) -> Parameter {
+    Parameter {
+        name: String::from(name),
+        sort: Sort::Int,
+    }
+}
+
+fn aligned_to_symbol() -> SymbolDeclaration {
+    SymbolDeclaration::function(
+        "aligned_to",
+        vec![int_parameter("buffer"), int_parameter("alignment")],
+        Sort::Bool,
+    )
+}
+
+fn divisible_by_symbol() -> SymbolDeclaration {
+    SymbolDeclaration::function(
+        "divisible_by",
+        vec![int_parameter("symbol"), int_parameter("divisor")],
+        Sort::Bool,
+    )
+}
+
+fn within_dispatch_limit_symbol() -> SymbolDeclaration {
+    SymbolDeclaration::function(
+        "within_dispatch_limit",
+        vec![int_parameter("symbol"), int_parameter("limit")],
+        Sort::Bool,
+    )
+}
+
+fn deterministic_kernel_symbol() -> SymbolDeclaration {
+    SymbolDeclaration::function(
+        "deterministic_kernel",
+        vec![int_parameter("kernel")],
+        Sort::Bool,
+    )
+}
+
+fn numerically_correct_under_exact_match_symbol() -> SymbolDeclaration {
+    SymbolDeclaration::function(
+        "numerically_correct_under_exact_match",
+        vec![
+            int_parameter("kernel"),
+            int_parameter("threshold"),
+            int_parameter("trials"),
+        ],
+        Sort::Bool,
+    )
 }
 
 fn format_obligation_name(symbol: &str, suffix: &str) -> String {
@@ -209,7 +317,8 @@ fn format_obligation_name(symbol: &str, suffix: &str) -> String {
 mod tests {
     use super::*;
     use crate::{
-        Origin, VerificationTier, export_kani_bundle, export_lean_bundle, export_smt_bundle,
+        ObligationError, Origin, VerificationTier, export_kani_bundle, export_lean_bundle,
+        export_smt_bundle,
     };
 
     #[test]
@@ -262,14 +371,19 @@ mod tests {
         .with_kernel_determinism("reduce_kernel")
         .into_bundle();
 
-        let smt = export_smt_bundle(&bundle);
-        let lean = export_lean_bundle("GpuVerify", &bundle);
+        let smt = export_smt_bundle(&bundle).expect("gpu test bundle exports");
+        let lean = export_lean_bundle("GpuVerify", &bundle).expect("gpu test bundle exports");
         let kani = export_kani_bundle(&bundle);
 
         assert_eq!(smt.len(), 4);
         assert!(lean.contains("deterministic_kernel"));
-        assert_eq!(kani.len(), 4);
-        assert!(kani[0].source.contains("kani::assert"));
+        match kani {
+            Err(ObligationError::UnsupportedExport { backend, reason }) => {
+                assert_eq!(backend, "kani");
+                assert!(!reason.is_empty());
+            }
+            other => panic!("opaque GPU symbols must refuse Kani typed, got {other:?}"),
+        }
     }
 
     // ── Numerical correctness (v0.6.0) ───────────────────────────
@@ -313,8 +427,8 @@ mod tests {
         .with_numerical_correctness("matmul_kernel", 2048, 16)
         .into_bundle();
 
-        let smt = export_smt_bundle(&bundle);
-        let lean = export_lean_bundle("GpuVerify", &bundle);
+        let smt = export_smt_bundle(&bundle).expect("gpu test bundle exports");
+        let lean = export_lean_bundle("GpuVerify", &bundle).expect("gpu test bundle exports");
         let kani = export_kani_bundle(&bundle);
 
         assert_eq!(smt.len(), 3);
@@ -322,12 +436,13 @@ mod tests {
             lean.contains("numerically_correct_under_exact_match"),
             "Lean export should contain the numerical correctness predicate"
         );
-        assert_eq!(kani.len(), 3);
-        assert!(
-            kani.iter()
-                .any(|h| h.source.contains("numerically_correct_under_exact_match")),
-            "Kani export should contain the numerical correctness predicate"
-        );
+        match kani {
+            Err(ObligationError::UnsupportedExport { backend, reason }) => {
+                assert_eq!(backend, "kani");
+                assert!(!reason.is_empty());
+            }
+            other => panic!("opaque GPU predicate must refuse Kani typed, got {other:?}"),
+        }
     }
 
     #[test]

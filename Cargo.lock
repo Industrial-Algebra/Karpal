@@ -743,6 +743,7 @@ dependencies = [
  "amari-flynn",
  "karpal-proof",
  "karpal-verify-derive",
+ "serde_json",
 ]
 
 [[package]]

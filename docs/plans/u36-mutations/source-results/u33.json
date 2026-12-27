@@ -1,0 +1,77 @@
+[
+  {
+    "name": "control-json",
+    "rc": 0,
+    "verdict": "control"
+  },
+  {
+    "name": "control-runner",
+    "rc": 0,
+    "verdict": "control"
+  },
+  {
+    "name": "control-report",
+    "rc": 0,
+    "verdict": "control"
+  },
+  {
+    "name": "control-lib",
+    "rc": 0,
+    "verdict": "control"
+  },
+  {
+    "name": "json_policy_admission_ignored",
+    "rc": 101,
+    "verdict": "kill"
+  },
+  {
+    "name": "json_policy_ignores_nested_or_escaped_values",
+    "rc": 101,
+    "verdict": "kill"
+  },
+  {
+    "name": "json_policy_counts_every_value_separately",
+    "rc": 101,
+    "verdict": "kill"
+  },
+  {
+    "name": "json_already_error_duplicated",
+    "rc": 101,
+    "verdict": "kill"
+  },
+  {
+    "name": "json_keys_counted_as_values",
+    "rc": 101,
+    "verdict": "kill"
+  },
+  {
+    "name": "json_malformed_partial_policy_committed",
+    "rc": 101,
+    "verdict": "kill"
+  },
+  {
+    "name": "direct_position_checks_only_unequal_some_ids",
+    "rc": 101,
+    "verdict": "kill"
+  },
+  {
+    "name": "direct_lean_positions_not_required_none",
+    "rc": 101,
+    "verdict": "kill"
+  },
+  {
+    "name": "direct_module_path_not_checked",
+    "rc": 101,
+    "verdict": "kill"
+  },
+  {
+    "name": "module_mismatch_details_generic",
+    "rc": 101,
+    "verdict": "kill"
+  },
+  {
+    "name": "identity_checked_before_receipt",
+    "rc": 101,
+    "verdict": "kill"
+  }
+]

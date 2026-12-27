@@ -1,0 +1,957 @@
+{
+  "base": "1fac76f21098c0d5ca2c0cceb94a5f1dbb7dddc2",
+  "head": "a64521baa96f1ab6cc89c1454ab5da2ae3c9548d",
+  "raw": [
+    {
+      "file": "karpal-verify/tests/common/execution.rs",
+      "side": "+",
+      "text": "+pub const SMT_UNSAT: &str = \"unsat\\n\";",
+      "occurrence": 1
+    },
+    {
+      "file": "karpal-verify/tests/common/execution.rs",
+      "side": "+",
+      "text": "+pub const SMT_SAT: &str = \"sat\\n\";",
+      "occurrence": 2
+    },
+    {
+      "file": "karpal-verify/tests/common/execution.rs",
+      "side": "+",
+      "text": "+pub const KANI_SUCCESS: &str = \"VERIFICATION:- SUCCESSFUL\\n\";",
+      "occurrence": 3
+    },
+    {
+      "file": "karpal-verify/tests/common/execution.rs",
+      "side": "+",
+      "text": "+pub const KANI_FAILED: &str = \"VERIFICATION:- FAILED\\n\";",
+      "occurrence": 4
+    },
+    {
+      "file": "karpal-verify/tests/common/execution.rs",
+      "side": "+",
+      "text": "+pub const LEAN_CLEAN: &str = \"\";",
+      "occurrence": 5
+    },
+    {
+      "file": "karpal-verify/tests/common/execution.rs",
+      "side": "+",
+      "text": "+pub struct ExpectedExecution<'a> {",
+      "occurrence": 6
+    },
+    {
+      "file": "karpal-verify/tests/common/execution.rs",
+      "side": "+",
+      "text": "+    pub status: ExecutionStatus,",
+      "occurrence": 7
+    },
+    {
+      "file": "karpal-verify/tests/common/execution.rs",
+      "side": "+",
+      "text": "+    pub stdout: &'a str,",
+      "occurrence": 8
+    },
+    {
+      "file": "karpal-verify/tests/common/execution.rs",
+      "side": "+",
+      "text": "+    pub stderr: &'a str,",
+      "occurrence": 9
+    },
+    {
+      "file": "karpal-verify/tests/common/execution.rs",
+      "side": "+",
+      "text": "+    pub trusted: Option<bool>,",
+      "occurrence": 10
+    },
+    {
+      "file": "karpal-verify/tests/common/execution.rs",
+      "side": "+",
+      "text": "+    pub const fn exact(status: ExecutionStatus, stdout: &'a str) -> Self {",
+      "occurrence": 11
+    },
+    {
+      "file": "karpal-verify/tests/common/execution.rs",
+      "side": "+",
+      "text": "+    pub const fn trusted(self, trusted: bool) -> Self {",
+      "occurrence": 12
+    },
+    {
+      "file": "karpal-verify/tests/common/execution.rs",
+      "side": "+",
+      "text": "+pub struct LeanExpectation<'a> {",
+      "occurrence": 13
+    },
+    {
+      "file": "karpal-verify/tests/common/execution.rs",
+      "side": "+",
+      "text": "+    pub stdout: &'a str,",
+      "occurrence": 14
+    },
+    {
+      "file": "karpal-verify/tests/common/execution.rs",
+      "side": "+",
+      "text": "+    pub stderr: &'a str,",
+      "occurrence": 15
+    },
+    {
+      "file": "karpal-verify/tests/common/execution.rs",
+      "side": "+",
+      "text": "+    pub trusted: Option<bool>,",
+      "occurrence": 16
+    },
+    {
+      "file": "karpal-verify/tests/common/execution.rs",
+      "side": "+",
+      "text": "+    pub const fn new(stdout: &'a str, stderr: &'a str) -> Self {",
+      "occurrence": 17
+    },
+    {
+      "file": "karpal-verify/tests/common/execution.rs",
+      "side": "+",
+      "text": "+    pub const fn exact(stdout: &'a str) -> Self {",
+      "occurrence": 18
+    },
+    {
+      "file": "karpal-verify/tests/common/execution.rs",
+      "side": "+",
+      "text": "+    pub const fn clean() -> Self {",
+      "occurrence": 19
+    },
+    {
+      "file": "karpal-verify/tests/common/execution.rs",
+      "side": "+",
+      "text": "+    pub const fn trusted(self, trusted: bool) -> Self {",
+      "occurrence": 20
+    },
+    {
+      "file": "karpal-verify/tests/common/execution.rs",
+      "side": "+",
+      "text": "+pub struct ReportOracle<'a> {",
+      "occurrence": 21
+    },
+    {
+      "file": "karpal-verify/tests/common/execution.rs",
+      "side": "+",
+      "text": "+    pub smt: ExpectedExecution<'a>,",
+      "occurrence": 22
+    },
+    {
+      "file": "karpal-verify/tests/common/execution.rs",
+      "side": "+",
+      "text": "+    pub kani: ExpectedExecution<'a>,",
+      "occurrence": 23
+    },
+    {
+      "file": "karpal-verify/tests/common/execution.rs",
+      "side": "+",
+      "text": "+    pub lean: LeanExpectation<'a>,",
+      "occurrence": 24
+    },
+    {
+      "file": "karpal-verify/tests/common/execution.rs",
+      "side": "+",
+      "text": "+    pub require_smt_rows: bool,",
+      "occurrence": 25
+    },
+    {
+      "file": "karpal-verify/tests/common/execution.rs",
+      "side": "+",
+      "text": "+    pub require_kani_rows: bool,",
+      "occurrence": 26
+    },
+    {
+      "file": "karpal-verify/tests/common/execution.rs",
+      "side": "+",
+      "text": "+    pub require_lean_module: bool,",
+      "occurrence": 27
+    },
+    {
+      "file": "karpal-verify/tests/common/execution.rs",
+      "side": "+",
+      "text": "+    pub fn fixture_success() -> Self {",
+      "occurrence": 28
+    },
+    {
+      "file": "karpal-verify/tests/common/execution.rs",
+      "side": "+",
+      "text": "+    pub fn with_smt(mut self, smt: ExpectedExecution<'a>) -> Self {",
+      "occurrence": 29
+    },
+    {
+      "file": "karpal-verify/tests/common/execution.rs",
+      "side": "+",
+      "text": "+    pub fn with_kani(mut self, kani: ExpectedExecution<'a>) -> Self {",
+      "occurrence": 30
+    },
+    {
+      "file": "karpal-verify/tests/common/execution.rs",
+      "side": "+",
+      "text": "+    pub fn with_lean(mut self, lean: LeanExpectation<'a>) -> Self {",
+      "occurrence": 31
+    },
+    {
+      "file": "karpal-verify/tests/common/execution.rs",
+      "side": "+",
+      "text": "+    pub fn require_smt_rows(mut self, require: bool) -> Self {",
+      "occurrence": 32
+    },
+    {
+      "file": "karpal-verify/tests/common/execution.rs",
+      "side": "+",
+      "text": "+    pub fn require_kani_rows(mut self, require: bool) -> Self {",
+      "occurrence": 33
+    },
+    {
+      "file": "karpal-verify/tests/common/execution.rs",
+      "side": "+",
+      "text": "+    pub fn require_lean_module(mut self, require: bool) -> Self {",
+      "occurrence": 34
+    },
+    {
+      "file": "karpal-verify/tests/common/execution.rs",
+      "side": "+",
+      "text": "+    pub fn trusted(mut self, trusted: bool) -> Self {",
+      "occurrence": 35
+    },
+    {
+      "file": "karpal-verify/tests/common/execution.rs",
+      "side": "+",
+      "text": "+pub fn lean_expected_status(stdout: &str, stderr: &str) -> ExecutionStatus {",
+      "occurrence": 36
+    },
+    {
+      "file": "karpal-verify/tests/common/execution.rs",
+      "side": "+",
+      "text": "+pub fn assert_exact_stdout(result: &ExecutionResult, expected_stdout: &str, context: &str) {",
+      "occurrence": 37
+    },
+    {
+      "file": "karpal-verify/tests/common/execution.rs",
+      "side": "+",
+      "text": "+pub fn assert_exact_stderr(result: &ExecutionResult, expected_stderr: &str, context: &str) {",
+      "occurrence": 38
+    },
+    {
+      "file": "karpal-verify/tests/common/execution.rs",
+      "side": "+",
+      "text": "+pub fn assert_execution(",
+      "occurrence": 39
+    },
+    {
+      "file": "karpal-verify/tests/common/execution.rs",
+      "side": "+",
+      "text": "+pub fn assert_execution_with_stderr(",
+      "occurrence": 40
+    },
+    {
+      "file": "karpal-verify/tests/common/execution.rs",
+      "side": "+",
+      "text": "+pub fn assert_smt(",
+      "occurrence": 41
+    },
+    {
+      "file": "karpal-verify/tests/common/execution.rs",
+      "side": "+",
+      "text": "+pub fn assert_smt_with_stderr(",
+      "occurrence": 42
+    },
+    {
+      "file": "karpal-verify/tests/common/execution.rs",
+      "side": "+",
+      "text": "+pub fn assert_kani(",
+      "occurrence": 43
+    },
+    {
+      "file": "karpal-verify/tests/common/execution.rs",
+      "side": "+",
+      "text": "+pub fn assert_kani_with_stderr(",
+      "occurrence": 44
+    },
+    {
+      "file": "karpal-verify/tests/common/execution.rs",
+      "side": "+",
+      "text": "+pub fn assert_lean(",
+      "occurrence": 45
+    },
+    {
+      "file": "karpal-verify/tests/common/execution.rs",
+      "side": "+",
+      "text": "+pub fn assert_lean_stdout(result: &ExecutionResult, expected_stdout: &str, context: &str) {",
+      "occurrence": 46
+    },
+    {
+      "file": "karpal-verify/tests/common/execution.rs",
+      "side": "+",
+      "text": "+pub fn assert_trusted_success(result: &ExecutionResult, context: &str) {",
+      "occurrence": 47
+    },
+    {
+      "file": "karpal-verify/tests/common/execution.rs",
+      "side": "+",
+      "text": "+pub fn assert_untrusted_success(result: &ExecutionResult, context: &str) {",
+      "occurrence": 48
+    },
+    {
+      "file": "karpal-verify/tests/common/execution.rs",
+      "side": "+",
+      "text": "+pub fn assert_report_execution_with_rows<'a, S, K>(",
+      "occurrence": 49
+    },
+    {
+      "file": "karpal-verify/tests/common/execution.rs",
+      "side": "+",
+      "text": "+pub fn assert_report_execution(",
+      "occurrence": 50
+    },
+    {
+      "file": "karpal-verify/tests/common/execution.rs",
+      "side": "+",
+      "text": "+pub fn assert_present_report_execution(report: &VerificationReport, context: &str) {",
+      "occurrence": 51
+    },
+    {
+      "file": "karpal-verify/tests/common/execution.rs",
+      "side": "+",
+      "text": "+pub fn assert_process_failure(",
+      "occurrence": 52
+    },
+    {
+      "file": "karpal-verify/tests/common/execution.rs",
+      "side": "+",
+      "text": "+pub fn assert_process_failure_with_stderr(",
+      "occurrence": 53
+    },
+    {
+      "file": "karpal-verify/tests/common/execution.rs",
+      "side": "+",
+      "text": "+pub fn assert_external_provider_success(result: &ExecutionResult, context: &str) {",
+      "occurrence": 54
+    },
+    {
+      "file": "karpal-verify/tests/common/execution.rs",
+      "side": "+",
+      "text": "+pub fn assert_fixture_report_controls(",
+      "occurrence": 55
+    },
+    {
+      "file": "karpal-verify/tests/common/execution.rs",
+      "side": "+",
+      "text": "+pub fn test_support_plan(kind: CommandKind) -> InvocationPlan {",
+      "occurrence": 56
+    },
+    {
+      "file": "karpal-verify/tests/common/execution.rs",
+      "side": "+",
+      "text": "+pub fn test_support_smt_result(stdout: &str, status: ExecutionStatus) -> ExecutionResult {",
+      "occurrence": 57
+    },
+    {
+      "file": "karpal-verify/tests/common/execution.rs",
+      "side": "+",
+      "text": "+pub fn test_support_kani_result(stdout: &str, status: ExecutionStatus) -> ExecutionResult {",
+      "occurrence": 58
+    },
+    {
+      "file": "karpal-verify/tests/common/execution.rs",
+      "side": "+",
+      "text": "+pub fn test_support_lean_result(stdout: &str, status: ExecutionStatus) -> ExecutionResult {",
+      "occurrence": 59
+    },
+    {
+      "file": "karpal-verify/tests/common/execution.rs",
+      "side": "+",
+      "text": "+pub fn test_support_report_row(",
+      "occurrence": 60
+    },
+    {
+      "file": "karpal-verify/tests/common/execution.rs",
+      "side": "+",
+      "text": "+pub fn test_support_report(",
+      "occurrence": 61
+    },
+    {
+      "file": "karpal-verify/tests/common/execution.rs",
+      "side": "+",
+      "text": "+pub fn test_support_missing_lean_module() -> ModuleReport {",
+      "occurrence": 62
+    },
+    {
+      "file": "karpal-verify/tests/common/fixture.rs",
+      "side": "+",
+      "text": "+pub fn handle_identity_supported() -> bool {",
+      "occurrence": 1
+    },
+    {
+      "file": "karpal-verify/tests/common/fixture.rs",
+      "side": "+",
+      "text": "+pub fn cleanup_supported() -> bool {",
+      "occurrence": 2
+    },
+    {
+      "file": "karpal-verify/tests/common/fixture.rs",
+      "side": "+",
+      "text": "+pub struct CleanupHooks<'a> {",
+      "occurrence": 3
+    },
+    {
+      "file": "karpal-verify/tests/common/fixture.rs",
+      "side": "+",
+      "text": "+    pub after_clear: Option<&'a mut dyn FnMut(&Path)>,",
+      "occurrence": 4
+    },
+    {
+      "file": "karpal-verify/tests/common/fixture.rs",
+      "side": "+",
+      "text": "+    pub before_marker_removal: Option<&'a mut dyn FnMut(&Path)>,",
+      "occurrence": 5
+    },
+    {
+      "file": "karpal-verify/tests/common/fixture.rs",
+      "side": "+",
+      "text": "+pub struct OwnedFixtureDir {",
+      "occurrence": 6
+    },
+    {
+      "file": "karpal-verify/tests/common/fixture.rs",
+      "side": "+",
+      "text": "+    pub fn path(&self) -> &Path {",
+      "occurrence": 7
+    },
+    {
+      "file": "karpal-verify/tests/common/fixture.rs",
+      "side": "+",
+      "text": "+    pub fn marker_path(&self) -> &Path {",
+      "occurrence": 8
+    },
+    {
+      "file": "karpal-verify/tests/common/fixture.rs",
+      "side": "+",
+      "text": "+    pub fn token(&self) -> &str {",
+      "occurrence": 9
+    },
+    {
+      "file": "karpal-verify/tests/common/fixture.rs",
+      "side": "+",
+      "text": "+    pub fn cleanup_with(&self, hooks: CleanupHooks<'_>) -> bool {",
+      "occurrence": 10
+    },
+    {
+      "file": "karpal-verify/tests/common/fixture.rs",
+      "side": "+",
+      "text": "+pub fn candidate_name(base: &str, attempt: usize) -> String {",
+      "occurrence": 11
+    },
+    {
+      "file": "karpal-verify/tests/common/fixture.rs",
+      "side": "+",
+      "text": "+pub fn claim_unique(name: &str, candidate: impl FnMut(usize) -> PathBuf) -> OwnedFixtureDir {",
+      "occurrence": 12
+    },
+    {
+      "file": "karpal-verify/tests/common/fixture.rs",
+      "side": "+",
+      "text": "+pub fn claim_unique_without_handle_identity(",
+      "occurrence": 13
+    },
+    {
+      "file": "karpal-verify/tests/common/fixture.rs",
+      "side": "+",
+      "text": "+pub fn verify_preexisting_sentinel_survives(test_name: &str, label: &str, legacy_pattern: &str) {",
+      "occurrence": 14
+    },
+    {
+      "file": "karpal-verify/tests/common/mod.rs",
+      "side": "+",
+      "text": "+pub mod fixture;",
+      "occurrence": 1
+    },
+    {
+      "file": "karpal-verify/tests/common/mod.rs",
+      "side": "+",
+      "text": "+pub mod execution;",
+      "occurrence": 2
+    },
+    {
+      "file": "karpal-verify/tests/common/sh.rs",
+      "side": "-",
+      "text": "-pub fn data_file(content: &str) -> (PathBuf, String) {",
+      "occurrence": 1
+    }
+  ],
+  "source": [],
+  "fixture": [
+    {
+      "file": "karpal-verify/tests/common/execution.rs",
+      "side": "+",
+      "text": "+pub const SMT_UNSAT: &str = \"unsat\\n\";",
+      "occurrence": 1
+    },
+    {
+      "file": "karpal-verify/tests/common/execution.rs",
+      "side": "+",
+      "text": "+pub const SMT_SAT: &str = \"sat\\n\";",
+      "occurrence": 2
+    },
+    {
+      "file": "karpal-verify/tests/common/execution.rs",
+      "side": "+",
+      "text": "+pub const KANI_SUCCESS: &str = \"VERIFICATION:- SUCCESSFUL\\n\";",
+      "occurrence": 3
+    },
+    {
+      "file": "karpal-verify/tests/common/execution.rs",
+      "side": "+",
+      "text": "+pub const KANI_FAILED: &str = \"VERIFICATION:- FAILED\\n\";",
+      "occurrence": 4
+    },
+    {
+      "file": "karpal-verify/tests/common/execution.rs",
+      "side": "+",
+      "text": "+pub const LEAN_CLEAN: &str = \"\";",
+      "occurrence": 5
+    },
+    {
+      "file": "karpal-verify/tests/common/execution.rs",
+      "side": "+",
+      "text": "+pub struct ExpectedExecution<'a> {",
+      "occurrence": 6
+    },
+    {
+      "file": "karpal-verify/tests/common/execution.rs",
+      "side": "+",
+      "text": "+    pub status: ExecutionStatus,",
+      "occurrence": 7
+    },
+    {
+      "file": "karpal-verify/tests/common/execution.rs",
+      "side": "+",
+      "text": "+    pub stdout: &'a str,",
+      "occurrence": 8
+    },
+    {
+      "file": "karpal-verify/tests/common/execution.rs",
+      "side": "+",
+      "text": "+    pub stderr: &'a str,",
+      "occurrence": 9
+    },
+    {
+      "file": "karpal-verify/tests/common/execution.rs",
+      "side": "+",
+      "text": "+    pub trusted: Option<bool>,",
+      "occurrence": 10
+    },
+    {
+      "file": "karpal-verify/tests/common/execution.rs",
+      "side": "+",
+      "text": "+    pub const fn exact(status: ExecutionStatus, stdout: &'a str) -> Self {",
+      "occurrence": 11
+    },
+    {
+      "file": "karpal-verify/tests/common/execution.rs",
+      "side": "+",
+      "text": "+    pub const fn trusted(self, trusted: bool) -> Self {",
+      "occurrence": 12
+    },
+    {
+      "file": "karpal-verify/tests/common/execution.rs",
+      "side": "+",
+      "text": "+pub struct LeanExpectation<'a> {",
+      "occurrence": 13
+    },
+    {
+      "file": "karpal-verify/tests/common/execution.rs",
+      "side": "+",
+      "text": "+    pub stdout: &'a str,",
+      "occurrence": 14
+    },
+    {
+      "file": "karpal-verify/tests/common/execution.rs",
+      "side": "+",
+      "text": "+    pub stderr: &'a str,",
+      "occurrence": 15
+    },
+    {
+      "file": "karpal-verify/tests/common/execution.rs",
+      "side": "+",
+      "text": "+    pub trusted: Option<bool>,",
+      "occurrence": 16
+    },
+    {
+      "file": "karpal-verify/tests/common/execution.rs",
+      "side": "+",
+      "text": "+    pub const fn new(stdout: &'a str, stderr: &'a str) -> Self {",
+      "occurrence": 17
+    },
+    {
+      "file": "karpal-verify/tests/common/execution.rs",
+      "side": "+",
+      "text": "+    pub const fn exact(stdout: &'a str) -> Self {",
+      "occurrence": 18
+    },
+    {
+      "file": "karpal-verify/tests/common/execution.rs",
+      "side": "+",
+      "text": "+    pub const fn clean() -> Self {",
+      "occurrence": 19
+    },
+    {
+      "file": "karpal-verify/tests/common/execution.rs",
+      "side": "+",
+      "text": "+    pub const fn trusted(self, trusted: bool) -> Self {",
+      "occurrence": 20
+    },
+    {
+      "file": "karpal-verify/tests/common/execution.rs",
+      "side": "+",
+      "text": "+pub struct ReportOracle<'a> {",
+      "occurrence": 21
+    },
+    {
+      "file": "karpal-verify/tests/common/execution.rs",
+      "side": "+",
+      "text": "+    pub smt: ExpectedExecution<'a>,",
+      "occurrence": 22
+    },
+    {
+      "file": "karpal-verify/tests/common/execution.rs",
+      "side": "+",
+      "text": "+    pub kani: ExpectedExecution<'a>,",
+      "occurrence": 23
+    },
+    {
+      "file": "karpal-verify/tests/common/execution.rs",
+      "side": "+",
+      "text": "+    pub lean: LeanExpectation<'a>,",
+      "occurrence": 24
+    },
+    {
+      "file": "karpal-verify/tests/common/execution.rs",
+      "side": "+",
+      "text": "+    pub require_smt_rows: bool,",
+      "occurrence": 25
+    },
+    {
+      "file": "karpal-verify/tests/common/execution.rs",
+      "side": "+",
+      "text": "+    pub require_kani_rows: bool,",
+      "occurrence": 26
+    },
+    {
+      "file": "karpal-verify/tests/common/execution.rs",
+      "side": "+",
+      "text": "+    pub require_lean_module: bool,",
+      "occurrence": 27
+    },
+    {
+      "file": "karpal-verify/tests/common/execution.rs",
+      "side": "+",
+      "text": "+    pub fn fixture_success() -> Self {",
+      "occurrence": 28
+    },
+    {
+      "file": "karpal-verify/tests/common/execution.rs",
+      "side": "+",
+      "text": "+    pub fn with_smt(mut self, smt: ExpectedExecution<'a>) -> Self {",
+      "occurrence": 29
+    },
+    {
+      "file": "karpal-verify/tests/common/execution.rs",
+      "side": "+",
+      "text": "+    pub fn with_kani(mut self, kani: ExpectedExecution<'a>) -> Self {",
+      "occurrence": 30
+    },
+    {
+      "file": "karpal-verify/tests/common/execution.rs",
+      "side": "+",
+      "text": "+    pub fn with_lean(mut self, lean: LeanExpectation<'a>) -> Self {",
+      "occurrence": 31
+    },
+    {
+      "file": "karpal-verify/tests/common/execution.rs",
+      "side": "+",
+      "text": "+    pub fn require_smt_rows(mut self, require: bool) -> Self {",
+      "occurrence": 32
+    },
+    {
+      "file": "karpal-verify/tests/common/execution.rs",
+      "side": "+",
+      "text": "+    pub fn require_kani_rows(mut self, require: bool) -> Self {",
+      "occurrence": 33
+    },
+    {
+      "file": "karpal-verify/tests/common/execution.rs",
+      "side": "+",
+      "text": "+    pub fn require_lean_module(mut self, require: bool) -> Self {",
+      "occurrence": 34
+    },
+    {
+      "file": "karpal-verify/tests/common/execution.rs",
+      "side": "+",
+      "text": "+    pub fn trusted(mut self, trusted: bool) -> Self {",
+      "occurrence": 35
+    },
+    {
+      "file": "karpal-verify/tests/common/execution.rs",
+      "side": "+",
+      "text": "+pub fn lean_expected_status(stdout: &str, stderr: &str) -> ExecutionStatus {",
+      "occurrence": 36
+    },
+    {
+      "file": "karpal-verify/tests/common/execution.rs",
+      "side": "+",
+      "text": "+pub fn assert_exact_stdout(result: &ExecutionResult, expected_stdout: &str, context: &str) {",
+      "occurrence": 37
+    },
+    {
+      "file": "karpal-verify/tests/common/execution.rs",
+      "side": "+",
+      "text": "+pub fn assert_exact_stderr(result: &ExecutionResult, expected_stderr: &str, context: &str) {",
+      "occurrence": 38
+    },
+    {
+      "file": "karpal-verify/tests/common/execution.rs",
+      "side": "+",
+      "text": "+pub fn assert_execution(",
+      "occurrence": 39
+    },
+    {
+      "file": "karpal-verify/tests/common/execution.rs",
+      "side": "+",
+      "text": "+pub fn assert_execution_with_stderr(",
+      "occurrence": 40
+    },
+    {
+      "file": "karpal-verify/tests/common/execution.rs",
+      "side": "+",
+      "text": "+pub fn assert_smt(",
+      "occurrence": 41
+    },
+    {
+      "file": "karpal-verify/tests/common/execution.rs",
+      "side": "+",
+      "text": "+pub fn assert_smt_with_stderr(",
+      "occurrence": 42
+    },
+    {
+      "file": "karpal-verify/tests/common/execution.rs",
+      "side": "+",
+      "text": "+pub fn assert_kani(",
+      "occurrence": 43
+    },
+    {
+      "file": "karpal-verify/tests/common/execution.rs",
+      "side": "+",
+      "text": "+pub fn assert_kani_with_stderr(",
+      "occurrence": 44
+    },
+    {
+      "file": "karpal-verify/tests/common/execution.rs",
+      "side": "+",
+      "text": "+pub fn assert_lean(",
+      "occurrence": 45
+    },
+    {
+      "file": "karpal-verify/tests/common/execution.rs",
+      "side": "+",
+      "text": "+pub fn assert_lean_stdout(result: &ExecutionResult, expected_stdout: &str, context: &str) {",
+      "occurrence": 46
+    },
+    {
+      "file": "karpal-verify/tests/common/execution.rs",
+      "side": "+",
+      "text": "+pub fn assert_trusted_success(result: &ExecutionResult, context: &str) {",
+      "occurrence": 47
+    },
+    {
+      "file": "karpal-verify/tests/common/execution.rs",
+      "side": "+",
+      "text": "+pub fn assert_untrusted_success(result: &ExecutionResult, context: &str) {",
+      "occurrence": 48
+    },
+    {
+      "file": "karpal-verify/tests/common/execution.rs",
+      "side": "+",
+      "text": "+pub fn assert_report_execution_with_rows<'a, S, K>(",
+      "occurrence": 49
+    },
+    {
+      "file": "karpal-verify/tests/common/execution.rs",
+      "side": "+",
+      "text": "+pub fn assert_report_execution(",
+      "occurrence": 50
+    },
+    {
+      "file": "karpal-verify/tests/common/execution.rs",
+      "side": "+",
+      "text": "+pub fn assert_present_report_execution(report: &VerificationReport, context: &str) {",
+      "occurrence": 51
+    },
+    {
+      "file": "karpal-verify/tests/common/execution.rs",
+      "side": "+",
+      "text": "+pub fn assert_process_failure(",
+      "occurrence": 52
+    },
+    {
+      "file": "karpal-verify/tests/common/execution.rs",
+      "side": "+",
+      "text": "+pub fn assert_process_failure_with_stderr(",
+      "occurrence": 53
+    },
+    {
+      "file": "karpal-verify/tests/common/execution.rs",
+      "side": "+",
+      "text": "+pub fn assert_external_provider_success(result: &ExecutionResult, context: &str) {",
+      "occurrence": 54
+    },
+    {
+      "file": "karpal-verify/tests/common/execution.rs",
+      "side": "+",
+      "text": "+pub fn assert_fixture_report_controls(",
+      "occurrence": 55
+    },
+    {
+      "file": "karpal-verify/tests/common/execution.rs",
+      "side": "+",
+      "text": "+pub fn test_support_plan(kind: CommandKind) -> InvocationPlan {",
+      "occurrence": 56
+    },
+    {
+      "file": "karpal-verify/tests/common/execution.rs",
+      "side": "+",
+      "text": "+pub fn test_support_smt_result(stdout: &str, status: ExecutionStatus) -> ExecutionResult {",
+      "occurrence": 57
+    },
+    {
+      "file": "karpal-verify/tests/common/execution.rs",
+      "side": "+",
+      "text": "+pub fn test_support_kani_result(stdout: &str, status: ExecutionStatus) -> ExecutionResult {",
+      "occurrence": 58
+    },
+    {
+      "file": "karpal-verify/tests/common/execution.rs",
+      "side": "+",
+      "text": "+pub fn test_support_lean_result(stdout: &str, status: ExecutionStatus) -> ExecutionResult {",
+      "occurrence": 59
+    },
+    {
+      "file": "karpal-verify/tests/common/execution.rs",
+      "side": "+",
+      "text": "+pub fn test_support_report_row(",
+      "occurrence": 60
+    },
+    {
+      "file": "karpal-verify/tests/common/execution.rs",
+      "side": "+",
+      "text": "+pub fn test_support_report(",
+      "occurrence": 61
+    },
+    {
+      "file": "karpal-verify/tests/common/execution.rs",
+      "side": "+",
+      "text": "+pub fn test_support_missing_lean_module() -> ModuleReport {",
+      "occurrence": 62
+    },
+    {
+      "file": "karpal-verify/tests/common/fixture.rs",
+      "side": "+",
+      "text": "+pub fn handle_identity_supported() -> bool {",
+      "occurrence": 1
+    },
+    {
+      "file": "karpal-verify/tests/common/fixture.rs",
+      "side": "+",
+      "text": "+pub fn cleanup_supported() -> bool {",
+      "occurrence": 2
+    },
+    {
+      "file": "karpal-verify/tests/common/fixture.rs",
+      "side": "+",
+      "text": "+pub struct CleanupHooks<'a> {",
+      "occurrence": 3
+    },
+    {
+      "file": "karpal-verify/tests/common/fixture.rs",
+      "side": "+",
+      "text": "+    pub after_clear: Option<&'a mut dyn FnMut(&Path)>,",
+      "occurrence": 4
+    },
+    {
+      "file": "karpal-verify/tests/common/fixture.rs",
+      "side": "+",
+      "text": "+    pub before_marker_removal: Option<&'a mut dyn FnMut(&Path)>,",
+      "occurrence": 5
+    },
+    {
+      "file": "karpal-verify/tests/common/fixture.rs",
+      "side": "+",
+      "text": "+pub struct OwnedFixtureDir {",
+      "occurrence": 6
+    },
+    {
+      "file": "karpal-verify/tests/common/fixture.rs",
+      "side": "+",
+      "text": "+    pub fn path(&self) -> &Path {",
+      "occurrence": 7
+    },
+    {
+      "file": "karpal-verify/tests/common/fixture.rs",
+      "side": "+",
+      "text": "+    pub fn marker_path(&self) -> &Path {",
+      "occurrence": 8
+    },
+    {
+      "file": "karpal-verify/tests/common/fixture.rs",
+      "side": "+",
+      "text": "+    pub fn token(&self) -> &str {",
+      "occurrence": 9
+    },
+    {
+      "file": "karpal-verify/tests/common/fixture.rs",
+      "side": "+",
+      "text": "+    pub fn cleanup_with(&self, hooks: CleanupHooks<'_>) -> bool {",
+      "occurrence": 10
+    },
+    {
+      "file": "karpal-verify/tests/common/fixture.rs",
+      "side": "+",
+      "text": "+pub fn candidate_name(base: &str, attempt: usize) -> String {",
+      "occurrence": 11
+    },
+    {
+      "file": "karpal-verify/tests/common/fixture.rs",
+      "side": "+",
+      "text": "+pub fn claim_unique(name: &str, candidate: impl FnMut(usize) -> PathBuf) -> OwnedFixtureDir {",
+      "occurrence": 12
+    },
+    {
+      "file": "karpal-verify/tests/common/fixture.rs",
+      "side": "+",
+      "text": "+pub fn claim_unique_without_handle_identity(",
+      "occurrence": 13
+    },
+    {
+      "file": "karpal-verify/tests/common/fixture.rs",
+      "side": "+",
+      "text": "+pub fn verify_preexisting_sentinel_survives(test_name: &str, label: &str, legacy_pattern: &str) {",
+      "occurrence": 14
+    },
+    {
+      "file": "karpal-verify/tests/common/mod.rs",
+      "side": "+",
+      "text": "+pub mod fixture;",
+      "occurrence": 1
+    },
+    {
+      "file": "karpal-verify/tests/common/mod.rs",
+      "side": "+",
+      "text": "+pub mod execution;",
+      "occurrence": 2
+    },
+    {
+      "file": "karpal-verify/tests/common/sh.rs",
+      "side": "-",
+      "text": "-pub fn data_file(content: &str) -> (PathBuf, String) {",
+      "occurrence": 1
+    }
+  ]
+}

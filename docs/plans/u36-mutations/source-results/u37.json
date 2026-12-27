@@ -1,0 +1,37 @@
+[
+  {
+    "name": "control-smt",
+    "rc": 0,
+    "verdict": "control"
+  },
+  {
+    "name": "control-lib",
+    "rc": 0,
+    "verdict": "control"
+  },
+  {
+    "name": "named_sort_rendered_as_builtin",
+    "rc": 101,
+    "verdict": "kill"
+  },
+  {
+    "name": "named_sort_declaration_removed",
+    "rc": 101,
+    "verdict": "kill"
+  },
+  {
+    "name": "named_sort_declarations_duplicated",
+    "rc": 101,
+    "verdict": "kill"
+  },
+  {
+    "name": "named_sort_declaration_order_nondeterministic",
+    "rc": 101,
+    "verdict": "kill"
+  },
+  {
+    "name": "builtin_script_changed",
+    "rc": 101,
+    "verdict": "kill"
+  }
+]

@@ -66,9 +66,11 @@ fn macro_exports_semiring_bundle() {
         .iter()
         .map(|obligation| obligation.name.as_str())
         .collect::<Vec<_>>();
-    assert_eq!(bundle.obligations().len(), 9);
+    assert_eq!(bundle.obligations().len(), 11);
     assert!(names.contains(&"left_distributivity"));
     assert!(names.contains(&"right_distributivity"));
+    assert!(names.contains(&"left_annihilation"));
+    assert!(names.contains(&"right_annihilation"));
 }
 
 struct RingLike;
@@ -89,9 +91,9 @@ fn macro_exports_ring_bundle() {
         .iter()
         .map(|obligation| obligation.name.as_str())
         .collect::<Vec<_>>();
-    assert_eq!(bundle.obligations().len(), 11);
-    assert!(names.contains(&"add_left_inverse"));
-    assert!(names.contains(&"add_right_inverse"));
+    assert_eq!(bundle.obligations().len(), 13);
+    assert!(names.contains(&"additive_left_inverse"));
+    assert!(names.contains(&"additive_right_inverse"));
 }
 
 struct LatticeLike;
@@ -115,4 +117,45 @@ fn macro_exports_lattice_bundle() {
     assert_eq!(bundle.obligations().len(), 7);
     assert!(names.contains(&"meet_associativity"));
     assert!(names.contains(&"absorption"));
+}
+
+#[test]
+fn derived_group_passes_identity_and_inverse_in_order() {
+    let bundle = GroupLike::karpal_obligation_bundle();
+    let canonical = |name: &str| {
+        bundle
+            .obligations()
+            .iter()
+            .find(|obligation| obligation.name == name)
+            .unwrap_or_else(|| panic!("group bundle should contain `{name}`"))
+            .canonical()
+    };
+    assert_eq!(
+        canonical("left_identity"),
+        "karpal-obligation 2\nname 13:left_identity\nproperty 15:HasLeftIdentity\norigin 7:example :: 9:GroupLike\ntier External\nvariable 2:x0 : Int\nsymbol 7:combine ( 1:a : Int , 1:b : Int ) : Int uninterpreted\nsymbol 5:empty () : Int uninterpreted\nconclude (= (app 7:combine 2 (app 5:empty 0) (var 2:x0)) (var 2:x0))\n"
+    );
+    assert_eq!(
+        canonical("right_identity"),
+        "karpal-obligation 2\nname 14:right_identity\nproperty 16:HasRightIdentity\norigin 7:example :: 9:GroupLike\ntier External\nvariable 2:x0 : Int\nsymbol 7:combine ( 1:a : Int , 1:b : Int ) : Int uninterpreted\nsymbol 5:empty () : Int uninterpreted\nconclude (= (app 7:combine 2 (var 2:x0) (app 5:empty 0)) (var 2:x0))\n"
+    );
+    assert_eq!(
+        canonical("left_inverse"),
+        "karpal-obligation 2\nname 12:left_inverse\nproperty 12:left inverse\norigin 7:example :: 9:GroupLike\ntier External\nvariable 2:x0 : Int\nsymbol 7:combine ( 1:a : Int , 1:b : Int ) : Int uninterpreted\nsymbol 5:empty () : Int uninterpreted\nsymbol 6:invert ( 1:a : Int ) : Int uninterpreted\nconclude (= (app 7:combine 2 (app 6:invert 1 (var 2:x0)) (var 2:x0)) (app 5:empty 0))\n"
+    );
+    assert_eq!(
+        canonical("right_inverse"),
+        "karpal-obligation 2\nname 13:right_inverse\nproperty 13:right inverse\norigin 7:example :: 9:GroupLike\ntier External\nvariable 2:x0 : Int\nsymbol 7:combine ( 1:a : Int , 1:b : Int ) : Int uninterpreted\nsymbol 5:empty () : Int uninterpreted\nsymbol 6:invert ( 1:a : Int ) : Int uninterpreted\nconclude (= (app 7:combine 2 (var 2:x0) (app 6:invert 1 (var 2:x0))) (app 5:empty 0))\n"
+    );
+}
+
+#[test]
+fn derive_multiplication_uses_mul() {
+    let bundle = RingLike::karpal_obligation_bundle();
+    let obligation = bundle
+        .obligations()
+        .iter()
+        .find(|obligation| obligation.name == "mul_associativity")
+        .expect("ring bundle should contain the multiplication associativity obligation");
+    let expected = "karpal-obligation 2\nname 17:mul_associativity\nproperty 13:associativity\norigin 7:example :: 8:RingLike\ntier External\nvariable 2:x0 : Int\nvariable 2:x1 : Int\nvariable 2:x2 : Int\nsymbol 3:mul ( 1:a : Int , 1:b : Int ) : Int uninterpreted\nconclude (= (app 3:mul 2 (app 3:mul 2 (var 2:x0) (var 2:x1)) (var 2:x2)) (app 3:mul 2 (var 2:x0) (app 3:mul 2 (var 2:x1) (var 2:x2))))\n";
+    assert_eq!(obligation.canonical(), expected);
 }

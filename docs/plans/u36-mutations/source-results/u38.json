@@ -1,0 +1,42 @@
+[
+  {
+    "name": "controls-before",
+    "rc": 0,
+    "verdict": "control"
+  },
+  {
+    "name": "foreign_file_line_fallback_accepted",
+    "rc": 101,
+    "verdict": "kill"
+  },
+  {
+    "name": "snapshot_prefix_accepted_without_digest",
+    "rc": 101,
+    "verdict": "kill"
+  },
+  {
+    "name": "wrong_snapshot_digest_accepted",
+    "rc": 101,
+    "verdict": "kill"
+  },
+  {
+    "name": "unknown_file_line_fallback_accepted",
+    "rc": 101,
+    "verdict": "kill"
+  },
+  {
+    "name": "raw_foreign_diagnostics_suppressed",
+    "rc": 101,
+    "verdict": "kill"
+  },
+  {
+    "name": "valid_module_path_rejected",
+    "rc": 101,
+    "verdict": "kill"
+  },
+  {
+    "name": "controls-after",
+    "rc": 0,
+    "verdict": "control"
+  }
+]
