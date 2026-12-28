@@ -21,6 +21,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Barrier;
 use std::thread;
 
+pub(super) struct ControlKey(());
+
+#[path = "u41_create_controls.rs"]
+mod creation;
+
 const ABC: &[u8] = b"abc";
 const DIGEST: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
 const ROLES: [Role; 3] = [Ordinary, Evidence, Program];
@@ -332,21 +337,15 @@ impl Case {
 fn structural_leaf_links_only() {
     let files = include_str!("u41_files.rs");
     let fixture = include_str!("fixture.rs");
-    let predicate = fixture
-        .split_once("fn matches_open_claim")
-        .unwrap()
-        .1
-        .split_once("\n    }")
-        .unwrap()
-        .0;
+    let predicate = section(fixture, "fn matches_open_claim", "\n    }");
     for (source, condition) in [
         (files, "metadata.is_file() && metadata.nlink() != 1"),
         (predicate, "marker.is_file() && marker.nlink() == 1"),
     ] {
-        let text = source.split_whitespace().collect::<Vec<_>>().join(" ");
-        assert_eq!(text.matches("nlink").count(), 1, "structural: nlink sites");
+        let code = structural_code(source);
+        assert_eq!(tokens(&code, "nlink"), 1, "structural: nlink sites");
         assert_eq!(
-            text.matches(condition).count(),
+            compact(&code).matches(&compact(condition)).count(),
             1,
             "structural: {condition}"
         );
@@ -373,6 +372,7 @@ fn parallel_claims() {
                     let mut a = Case::at(base, &format!("worker-{n}-{i}"));
                     let g = a.bind(Evidence);
                     let _ = a.healthy(&g, Evidence);
+                    creation::worker(&format!("new-{n}-{i}"));
                     drop(a);
                     count += 1;
                 }
@@ -388,7 +388,6 @@ fn parallel_claims() {
 
 #[test]
 fn owns_three_roles_and_rewinds() {
-    structural_leaf_links_only();
     let mut a = Case::new();
     let [ordinary, evidence, program] = ROLES.map(|role| a.bind(role));
     for (grant, role) in [
@@ -431,45 +430,48 @@ fn owns_three_roles_and_rewinds() {
         let _ = a.healthy(&g, Evidence);
     }
     parallel_claims();
+    structural_leaf_links_only();
+}
+
+// Construct the same raw inputs for registration and creation. Path::join
+// would discard the root for absolute suffixes or hide separator mistakes.
+fn invalid_paths(a: &Case, b: &Case) -> ([PathBuf; 9], [PathBuf; 4]) {
+    let root = a.paths().root.as_os_str().as_bytes();
+    let raw = |bytes: &[u8]| PathBuf::from(OsStr::from_bytes(bytes));
+    let suffix = |bytes: &[u8]| raw(&[root, bytes].concat());
+    let malformed = [
+        raw(b""),
+        raw(b"data/sub/x"),
+        raw(&[b"/".as_slice(), root, b"/data/sub/x"].concat()),
+        suffix(b"/data/sub/x\0"),
+        suffix(b"/data//sub/x"),
+        suffix(b"/data/sub/x/"),
+        suffix(b"/data/./sub/x"),
+        suffix(b"/data/../x"),
+        suffix(b"/data/sub/../sub/x"),
+    ];
+    let outside = [
+        a.paths().root.clone(),
+        b.leaf(Ordinary),
+        a.paths().marker.clone(),
+        suffix(b"-extra/data/sub/x"),
+    ];
+    (malformed, outside)
 }
 
 #[test]
 fn spelling_is_checked_before_resolution() {
     let mut a = Case::new();
     let b = Case::new();
-    let root = a.paths().root.as_os_str().as_bytes().to_vec();
-    let raw = |bytes: &[u8]| PathBuf::from(OsStr::from_bytes(bytes));
-    for bad in [
-        vec![],
-        b"data/sub/x".to_vec(),
-        [b"/".as_slice(), &root, b"/data/sub/x"].concat(),
-    ] {
-        a.refuse(&raw(&bad), Ordinary, Syntax);
+    let (malformed, outside) = invalid_paths(&a, &b);
+    for path in malformed {
+        a.refuse(&path, Ordinary, Syntax);
     }
-    for suffix in [
-        b"/data/sub/x\0".as_slice(),
-        b"/data//sub/x",
-        b"/data/sub/x/",
-        b"/data/./sub/x",
-        b"/data/../x",
-        b"/data/sub/../sub/x",
-    ] {
-        a.refuse(&raw(&[root.as_slice(), suffix].concat()), Ordinary, Syntax);
-    }
-    for path in [
-        a.paths().root.clone(),
-        b.leaf(Ordinary),
-        a.paths().marker.clone(),
-        raw(&[root.as_slice(), b"-extra/data/sub/x"].concat()),
-    ] {
+    for path in outside {
         a.refuse(&path, Ordinary, Outside);
     }
-    for suffix in [b"/data".as_slice(), b"/other/x", b"/evidence/sub/x"] {
-        a.refuse(
-            &raw(&[root.as_slice(), suffix].concat()),
-            Ordinary,
-            Reject::Role,
-        );
+    for relative in ["data", "other/x", "evidence/sub/x"] {
+        a.refuse(&a.paths().root.join(relative), Ordinary, Reject::Role);
     }
     let path = a
         .leaf(Ordinary)
@@ -746,6 +748,7 @@ fn claim_is_original_not_reacquired() {
 
 #[test]
 fn role_owner_and_registration_are_exclusive() {
+    creation::exclusive_grants();
     let mut a = Case::new();
     let mut b = Case::new();
     let grants = ROLES.map(|role| a.bind(role));
@@ -975,10 +978,22 @@ fn matching_descriptors(identity: (u64, u64)) -> usize {
     matches
 }
 
-// This source has no comment delimiters in literals. Keep whitespace so the
-// structural checks can distinguish identifiers and find whole function bodies.
-fn structural_code() -> String {
-    let mut chars = include_str!("u41_files.rs").chars().peekable();
+fn identifiers(source: &str) -> impl Iterator<Item = &str> {
+    source.split(|c: char| !c.is_alphanumeric() && c != '_')
+}
+
+fn tokens(source: &str, name: &str) -> usize {
+    identifiers(source).filter(|word| *word == name).count()
+}
+
+fn compact(source: &str) -> String {
+    source.split_whitespace().collect()
+}
+
+// Inputs use ordinary quoted strings (including byte strings), not raw strings.
+// Mask literals in the control inventory so the audit's own samples aren't uses.
+fn strip(source: &str, mask: bool) -> String {
+    let mut chars = source.chars().peekable();
     let mut code = String::new();
     let mut depth = 0;
     while let Some(c) = chars.next() {
@@ -988,6 +1003,23 @@ fn structural_code() -> String {
         } else if depth > 0 {
             if c == '*' && chars.next_if_eq(&'/').is_some() {
                 depth -= 1;
+            }
+        } else if c == '\u{22}' {
+            code.push(c);
+            while let Some(ch) = chars.next() {
+                if ch == '\u{22}' {
+                    code.push(ch);
+                    break;
+                }
+                if !mask {
+                    code.push(ch);
+                }
+                if ch == '\\' {
+                    let escaped = chars.next().expect("structural: string escape");
+                    if !mask {
+                        code.push(escaped);
+                    }
+                }
             }
         } else if c == '/' && chars.next_if_eq(&'/').is_some() {
             let _ = chars.find(|&c| c == '\n');
@@ -999,21 +1031,27 @@ fn structural_code() -> String {
     code
 }
 
+fn structural_code(source: &str) -> String {
+    strip(source, false)
+}
+
 // Structural only: the callback cannot change just the descriptor returned
 // by open, and a changed symlink is rejected by reinspection even if followed.
 fn structural_open_protocol() {
-    let files = structural_code();
+    // A quoted decoy and nested comments must neither add sites nor hide real ones.
+    let sample = "open(); let _ = \"reader write_at open() /* read_to_end */\"; \
+                  /* open /* write */ read */ read();";
+    assert_eq!(
+        compact(&strip(sample, true)),
+        "open();let_=\"\";read();",
+        "structural: literal and comment masking"
+    );
+    let files = structural_code(include_str!("u41_files.rs"));
     // Claims and their controlled replacements can all share a device.
-    let identity = files
-        .split_once("fn identity(")
-        .unwrap()
-        .1
+    let identity = section(&files, "fn identity(", "\n}")
         .split_once('{')
-        .unwrap()
-        .1
-        .split_once("\n}")
-        .unwrap()
-        .0;
+        .expect("structural: identity body")
+        .1;
     assert_eq!(
         identity.trim(),
         "(metadata.dev(), metadata.ino())",
@@ -1023,15 +1061,15 @@ fn structural_open_protocol() {
     let compact = files.split_whitespace().collect::<String>();
     assert_eq!(
         compact.matches("OpenOptions::new()").count(),
-        1,
+        2,
         "structural: OpenOptions::new()"
     );
-    // Account for every open-like name before `(`, including the Node,
-    // Pin and Claim declarations. A retry cannot hide beside the audited call.
+    // Pin the known call and declaration forms, then inventory identifiers
+    // independently: e.g. a turbofish can separate the name from `(`.
     let sites = [
         ("Dir::open(\"/\")", 1),
         ("parent.open_dir_with(", 1),
-        ("parent.open_file_with(", 1),
+        ("parent.open_file_with(", 2),
         ("T::open_at(", 1),
         ("Pin::<Dir>::open(", 2),
         ("Pin::<File>::open(", 1),
@@ -1042,15 +1080,11 @@ fn structural_open_protocol() {
     for (site, count) in sites {
         assert_eq!(compact.matches(site).count(), count, "structural: {site}");
     }
-    let opens = files
-        .split('(')
-        .filter_map(|prefix| {
-            prefix
-                .trim_end()
-                .rsplit(|c: char| !c.is_alphanumeric() && c != '_')
-                .next()
-        })
-        .filter(|name| name.starts_with("open"))
+    let code = strip(include_str!("u41_files.rs"), true);
+    // The local result in Pin::acquire is the only non-site exception.
+    assert_eq!(tokens(&code, "opened"), 2, "structural: opened result");
+    let opens = identifiers(&code)
+        .filter(|name| name.starts_with("open") && *name != "opened")
         .count();
     assert_eq!(
         opens,
@@ -1071,13 +1105,7 @@ fn structural_open_protocol() {
         !compact.contains("nofollow(false)"),
         "structural: nofollow(false)"
     );
-    let acquire = files
-        .split_once("fn acquire(")
-        .unwrap()
-        .1
-        .split_once("\n    }")
-        .unwrap()
-        .0
+    let acquire = section(&files, "fn acquire(", "\n    }")
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ");
@@ -1118,21 +1146,277 @@ fn structural_open_protocol() {
             "parent.open_file_with(name, options)",
         ),
     ] {
-        let body = files
-            .split_once(implementation)
-            .unwrap()
-            .1
-            .split_once("fn open_at(")
-            .unwrap()
-            .1
+        let node = section(&files, implementation, "\n}");
+        let body = section(node, "fn open_at(", "\n    }")
             .split_once('{')
-            .unwrap()
-            .1
-            .split_once("\n    }")
-            .unwrap()
-            .0;
+            .expect("structural: adapter body")
+            .1;
         assert_eq!(body.trim(), call, "structural: options forwarding");
     }
+    structural_creation_opens(&files);
+}
+
+fn once(source: &str, expected: &str, label: &str) {
+    assert_eq!(
+        compact(source).matches(&compact(expected)).count(),
+        1,
+        "structural: {label}"
+    );
+}
+
+fn section<'a>(code: &'a str, start: &str, end: &str) -> &'a str {
+    code.split_once(start)
+        .unwrap_or_else(|| panic!("structural: missing {start}"))
+        .1
+        .split_once(end)
+        .unwrap_or_else(|| panic!("structural: missing {end}"))
+        .0
+}
+
+fn structural_creation_opens(files: &str) {
+    once(
+        files,
+        "fn new_stage(parent: &Dir, stage: &OsStr) -> io::Result<File> {
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true).mode(0o600).nofollow(true).nonblocking(true);
+        parent.open_file_with(stage, &options)
+    }",
+        "exclusive options and forwarding",
+    );
+    assert_eq!(
+        tokens(files, "new_stage"),
+        2,
+        "structural: exclusive stage sites"
+    );
+    let mkdir = section(files, "fn mkdir_inner(", "\n    }");
+    once(
+        mkdir,
+        "let dirs = vault.walk(&names,true)?; let parent = vault.parent(&dirs);
+        let name = names.last().unwrap(); vault.vacant(parent,&names)?;
+        observe(Phase::Vacant); vault.recheck(&names)?;
+        parent.create_dir(name).map_err(collision)?;
+        let id = Pin::<Dir>::observe(parent,name)?;
+        let pin = Pin::<Dir>::acquire(parent,name,id,|| {})?;
+        observe(Phase::Directory);",
+        "directory identity acquisition",
+    );
+    once(mkdir,"vault.recheck(&names)?; pin.check(parent,name)?;
+        File::from(OwnedFd::from(pin.handle.try_clone()?)).set_permissions(Permissions::from_mode(0o700))?;
+        vault.recheck(&names)?; require_mode(&pin.check(parent,name)?,0o700)?;
+        vault.directories.push((names,Rc::new(pin))); Ok(())", "directory identity commit");
+    for (token, count) in [("id", 2), ("pin", 5)] {
+        assert_eq!(tokens(mkdir, token), count, "structural: mkdir {token}");
+    }
+    let create = section(files, "fn create_inner(", "\n    }");
+    once(
+        create,
+        "let dirs = vault.walk(&names,true)?; let parent = vault.parent(&dirs);
+        let name = names.last().unwrap(); vault.vacant(parent,&names)?;
+        let stage = OsStr::new(if name == \".u41-part\" { \".u41-part-2\" } else { \".u41-part\" });
+        let mut stage_names = names.clone(); *stage_names.last_mut().unwrap() = stage.to_owned();
+        vault.vacant(parent,&stage_names)?; observe(Phase::Vacant);
+        vault.recheck(&names)?; vault.vacant(parent,&names)?;
+        let handle = new_stage(parent,stage).map_err(collision)?;
+        let metadata = handle.metadata()?; let id = identity(&metadata);
+        let mut file = Pin { handle,id };
+        let acquired = (|| { File::inspect(&metadata)?; file.check(parent,stage)?;",
+        "exclusive descriptor identity",
+    );
+    once(create,"Pin::<File>::acquire(parent,stage,id,|| {}) })(); let leaf = acquired.map_err(|first| vault.cleanup(&names,parent,stage,&file,first))?;
+        drop(file); observe(Phase::Sealed);
+        let mut binding = Binding { path:path.with_file_name(stage), names:stage_names, dirs:dirs.clone(), leaf, role, mode:role.mode(), };", "provisional read pin");
+    once(create,"observe(Phase::Published); binding.path = path.to_owned(); binding.names = names;
+        vault.recheck(&binding.names)?; binding.check(&vault.claim)?; vault.unique(binding.leaf.id)?;
+        Ok(vault.commit(binding,program))", "unchanged read pin commit");
+    for (token, count) in [
+        ("id", 4),
+        ("handle", 6),
+        ("file", 11),
+        ("stage", 13),
+        ("parent", 21),
+        ("names", 23),
+        ("stage_names", 4),
+        ("writer", 2),
+        ("reader", 2),
+        ("bytes", 4),
+        ("actual", 3),
+        ("leaf", 4),
+        ("binding", 11),
+    ] {
+        assert_eq!(
+            tokens(create, token),
+            count,
+            "structural: creation provenance {token}"
+        );
+    }
+}
+
+fn structural_effect_routes() {
+    let files = structural_code(include_str!("u41_files.rs"));
+    let controls = strip(include_str!("u41_files_controls.rs"), true);
+    let child = strip(include_str!("u41_create_controls.rs"), true);
+    // Anchor at the preceding import so attributes (including derives) count.
+    // Exact ControlKey budgets in all three modules exclude impls and factories.
+    once(
+        &controls,
+        "use std::thread; pub(super) struct ControlKey(()); #[path = \"\"] mod creation;",
+        "private key and child",
+    );
+    once(
+        &structural_code(include_str!("u41_files_controls.rs")),
+        "#[path = \"u41_create_controls.rs\"] mod creation;",
+        "control placement",
+    );
+    assert_eq!(
+        tokens(&controls, "ControlKey"),
+        1,
+        "structural: key definition"
+    );
+    once(
+        &files,
+        "#[cfg(test)] use crate::file_controls::ControlKey;",
+        "control key import",
+    );
+    once(&files,"pub fn mkdir(&mut self,path:&Path,role:Role)->Result<(),Reject> { self.mkdir_inner(path,role,|_| {}) }
+        #[cfg(test)] pub(super) fn mkdir_observed(&mut self,key:ControlKey,path:&Path,role:Role,observe:impl FnMut(Phase),)->Result<(),Reject> {
+        let _ = key; self.mkdir_inner(path,role,observe) }", "directory wrappers");
+    once(&files,"pub fn create(&mut self,path:&Path,role:Role,bytes:&[u8],writer:&mut Writer<'_>,reader:&mut Reader<'_>,)->Result<Grant,Reject> {
+        self.create_inner(path,role,bytes,(writer,reader),|_| {}) }
+        #[cfg(test)] pub(super) fn create_observed(&mut self,key:ControlKey,path:&Path,role:Role,bytes:&[u8],streams:(&mut Writer<'_>,&mut Reader<'_>),observe:impl FnMut(Phase),)->Result<Grant,Reject> {
+        let _ = key; self.create_inner(path,role,bytes,streams,observe) }", "file wrappers");
+    let keys = tokens(&child, "ControlKey");
+    assert_eq!(keys, 7, "structural: all key uses");
+    for (name, count) in [("mkdir_observed", 1), ("create_observed", 6)] {
+        assert_eq!(tokens(&child, name), count, "structural: child {name}");
+        assert_eq!(tokens(&controls, name), 0, "structural: no parent {name}");
+    }
+    once(
+        &files,
+        "#[cfg(test)] #[derive(Clone, Copy, Debug, Eq, PartialEq)] pub(super) enum Phase { Vacant, Directory, Staged, Written, Sealed, Checked, Published, }",
+        "phase visibility",
+    );
+    assert_eq!(
+        files.matches("\nfn new_stage(").count(),
+        1,
+        "structural: stage helper placement"
+    );
+    for method in ["mkdir_inner", "create_inner"] {
+        assert_eq!(
+            files.matches(&format!("\n    fn {method}(")).count(),
+            1,
+            "structural: private {method}"
+        );
+    }
+    assert_eq!(
+        compact(&child).matches("ControlKey(())").count(),
+        keys,
+        "structural: key construction"
+    );
+    assert_eq!(
+        tokens(&child, "mkdir_observed") + tokens(&child, "create_observed"),
+        keys,
+        "structural: observer callers"
+    );
+    for (token, count) in [
+        ("ControlKey", 3),
+        ("mkdir_inner", 3),
+        ("create_inner", 3),
+        ("mkdir_observed", 1),
+        ("create_observed", 1),
+        ("FnMut", 4),
+        ("commit", 3),
+        ("pub", 17),
+    ] {
+        assert_eq!(
+            tokens(&files, token),
+            count,
+            "structural: authority {token}"
+        );
+    }
+    let code = strip(include_str!("u41_files.rs"), true);
+    for (name, count) in [
+        ("write", 2),
+        ("transfer", 5),
+        ("create_dir", 1),
+        ("rename", 1),
+        ("remove_file", 1),
+        ("set_permissions", 3),
+        ("try_clone", 1),
+        ("read", 4),
+        ("read_at", 1),
+        ("read_to_end", 1),
+        ("create_new", 1),
+        ("create", 1),
+        ("copy", 0),
+        ("append", 0),
+        ("set_len", 0),
+        ("truncate", 0),
+        ("hard_link", 0),
+        ("symlink", 0),
+        ("write_all", 0),
+        ("write_at", 0),
+        ("write_vectored", 0),
+        ("read_between_checks", 2),
+        ("reader", 16),
+        ("writer", 4),
+    ] {
+        assert_eq!(tokens(&code, name), count, "structural: effect {name}");
+    }
+    // Count entire families, including positional, vectored and generic
+    // forms. The exact counts above exhaust the allowed identifiers.
+    for (prefix, count) in [("read", 24), ("write", 6)] {
+        assert_eq!(
+            identifiers(&code)
+                .filter(|name| name.starts_with(prefix))
+                .count(),
+            count,
+            "structural: effect {prefix} family"
+        );
+    }
+    once(&files,"fn collision(error: io::Error) -> Reject {
+        match error.kind() { ErrorKind::AlreadyExists => Reject::Occupied, other => Reject::Io(other), }
+    }", "exclusive error mapping");
+    once(&files,"fn program_for(role: Role, bytes: &[u8]) -> Option<Program> {
+        (role == Role::Program).then(|| Program { length: bytes.len(), digest: karpal_verify::hash::sha256_hex(bytes), })
+    }", "actual program content");
+    once(&files,"fn commit(&mut self, binding: Binding, program: Option<Program>) -> Grant {
+        let slot = self.entries.len(); self.entries.push(Entry { binding, program }); Grant { owner: Rc::clone(&self.owner), slot, }
+    }", "single immutable commitment");
+    once(
+        &files,
+        "File::from(OwnedFd::from(pin.handle.try_clone()?)).set_permissions(Permissions::from_mode(0o700))?;",
+        "descriptor directory mode",
+    );
+    let create = section(&files, "fn create_inner(", "\n    }");
+    once(create,"vault.recheck(&names)?; vault.vacant(parent,&names)?; file.check(parent,stage)?;
+        file.handle.set_permissions(Permissions::from_mode(0o600))?;
+        observe(Phase::Staged);
+        vault.recheck(&names)?; vault.vacant(parent,&names)?; require_mode(&file.check(parent,stage)?,0o600)?;
+        let result = writer.write(&mut file.handle,bytes); observe(Phase::Written); result.map_err(Reject::Stream)?;
+        vault.recheck(&names)?; vault.vacant(parent,&names)?; require_mode(&file.check(parent,stage)?,0o600)?;
+        file.handle.set_permissions(Permissions::from_mode(role.mode()))?;
+        require_mode(&file.check(parent,stage)?,role.mode())?;
+        Pin::<File>::acquire(parent,stage,id,|| {})", "exclusive write through seal");
+    once(create,"let published = (|| {
+        vault.recheck(&names)?; vault.vacant(parent,&names)?; binding.check(&vault.claim)?;
+        let actual = binding.transfer(&vault.claim,reader,bytes.len(),|| {},|| observe(Phase::Checked),)?;
+        if actual != bytes { return Err(Reject::Content); }
+        let program = program_for(role,&actual);
+        vault.recheck(&names)?; binding.check(&vault.claim)?; vault.vacant(parent,&names)?;
+        parent.rename(stage,parent,name)?; Ok(program)
+        })(); let program = published.map_err(|first| vault.cleanup(&names,parent,stage,&binding.leaf,first))?;", "readback and same-parent publication");
+    once(
+        &files,
+        "fn cleanup(&self, names: &[OsString], parent: &Dir, stage: &OsStr,
+            pin: &Pin<File>, first: Reject,) -> Reject {
+            let removed = (|| -> Result<(), Reject> {
+                self.recheck(names)?; pin.check(parent,stage)?; parent.remove_file(stage)?; Ok(())
+            })();
+            match removed { Ok(()) => first, Err(_cleanup_failed) => first, }
+        }",
+        "verified cleanup",
+    );
+    structural_creation_opens(&files);
 }
 
 #[test]
@@ -1271,12 +1555,20 @@ fn does_not_publish_after_a_swap() {
                 || {},
                 || {
                     restore.directory(&sibling);
-                    assert_eq!(links(), original + 1);
+                    assert_eq!(
+                        links(),
+                        original + 1,
+                        "missing prerequisite: parent nlink must grow by one for a sibling directory during read"
+                    );
                 },
             );
         } else {
             restore.directory(&sibling);
-            assert_eq!(links(), original + 1);
+            assert_eq!(
+                links(),
+                original + 1,
+                "missing prerequisite: parent nlink must grow by one for a sibling directory before read"
+            );
             let _ = a.healthy(&grant, Evidence);
         }
         drop(restore);
@@ -1425,6 +1717,7 @@ fn program_digest_is_live() {
 
 #[test]
 fn faults_reach_the_file_read() {
+    creation::use_faults();
     let mut twin = Case::new();
     let path = twin.leaf(Evidence);
     let mut grant = None;
@@ -1503,6 +1796,8 @@ fn diagnostics_are_one_binary_safe_line() {
         (Duplicate, "duplicate"),
         (Mode, "mode"),
         (Content, "content"),
+        (Reject::Unbound, "unbound"),
+        (Reject::Occupied, "occupied"),
         (Io(ErrorKind::Other), "io"),
         (Stream(FAULT), "stream"),
     ] {

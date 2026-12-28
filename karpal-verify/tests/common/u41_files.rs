@@ -1,13 +1,28 @@
 // Copyright (C) 2026 Industrial Algebra
 // SPDX-License-Identifier: Apache-2.0
 
-use crate::effects::{Failure, Reader};
+use crate::effects::{Failure, Reader, Writer};
+#[cfg(test)]
+use crate::file_controls::ControlKey;
+
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Phase {
+    Vacant,
+    Directory,
+    Staged,
+    Written,
+    Sealed,
+    Checked,
+    Published,
+}
 use crate::fixture::OwnedFixtureDir;
 use std::ffi::{OsStr, OsString};
-use std::fs::{Dir, File, Metadata, OpenOptions};
+use std::fs::{Dir, File, Metadata, OpenOptions, Permissions};
 use std::io::{self, ErrorKind, Read};
+use std::os::fd::OwnedFd;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -34,6 +49,8 @@ pub enum Reject {
     Duplicate,
     Mode,
     Content,
+    Unbound,
+    Occupied,
     Io(ErrorKind),
     Stream(Failure),
 }
@@ -291,7 +308,7 @@ impl Claim {
         self.names().map_err(|_| Reject::Claim)
     }
 
-    fn relative(&self, path: &Path, role: Role) -> Result<Vec<OsString>, Reject> {
+    fn relative(&self, path: &Path, role: Role, directory: bool) -> Result<Vec<OsString>, Reject> {
         let mut names = spelling(path)?;
         let bytes = path.as_os_str().as_bytes();
         let root = self.owner.path().as_os_str().as_bytes();
@@ -302,7 +319,7 @@ impl Claim {
             return Err(Reject::Outside);
         }
         let relative = names.split_off(self.parents.len() + 1);
-        if relative.len() < 2 || relative[0] != role.namespace() {
+        if (!directory && relative.len() < 2) || relative[0] != role.namespace() {
             return Err(Reject::Role);
         }
         Ok(relative)
@@ -363,6 +380,38 @@ struct Program {
     digest: String,
 }
 
+fn program_for(role: Role, bytes: &[u8]) -> Option<Program> {
+    (role == Role::Program).then(|| Program {
+        length: bytes.len(),
+        digest: karpal_verify::hash::sha256_hex(bytes),
+    })
+}
+
+fn require_mode(metadata: &Metadata, bits: u32) -> Result<(), Reject> {
+    if metadata.mode() & 0o7777 != bits {
+        return Err(Reject::Mode);
+    }
+    Ok(())
+}
+
+fn collision(error: io::Error) -> Reject {
+    match error.kind() {
+        ErrorKind::AlreadyExists => Reject::Occupied,
+        other => Reject::Io(other),
+    }
+}
+
+fn new_stage(parent: &Dir, stage: &OsStr) -> io::Result<File> {
+    let mut options = OpenOptions::new();
+    options
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .nofollow(true)
+        .nonblocking(true);
+    parent.open_file_with(stage, &options)
+}
+
 struct Entry {
     binding: Binding,
     program: Option<Program>,
@@ -372,6 +421,7 @@ pub struct Vault {
     claim: Claim,
     owner: Rc<()>,
     entries: Vec<Entry>,
+    directories: Vec<(Vec<OsString>, Rc<Pin<Dir>>)>,
     outcome: Result<(), Reject>,
 }
 
@@ -387,6 +437,7 @@ impl Vault {
             claim: Claim::open(owner).map_err(|_| Reject::Claim)?,
             owner: Rc::new(()),
             entries: Vec::new(),
+            directories: Vec::new(),
             outcome: Ok(()),
         })
     }
@@ -423,25 +474,97 @@ impl Vault {
             .find(|b| b.names.starts_with(prefix))
     }
 
-    fn bind(&self, path: &Path, role: Role, before_open: impl FnOnce()) -> Result<Binding, Reject> {
-        self.claim.check()?;
-        let names = self.claim.relative(path, role)?;
-        let (name, ancestors) = names.split_last().ok_or(Reject::Role)?;
+    fn provisioned(&self, names: &[OsString]) -> Option<&Rc<Pin<Dir>>> {
+        self.directories
+            .iter()
+            .find(|(path, _)| path == names)
+            .map(|(_, pin)| pin)
+    }
+
+    // A trusted registration may cross a previously unbound directory, but
+    // doesn't thereby confer authority to create another child there.
+    fn walk(&self, names: &[OsString], creating: bool) -> Result<Vec<Rc<Pin<Dir>>>, Reject> {
+        let (_, ancestors) = names.split_last().ok_or(Reject::Role)?;
         let mut dirs = Vec::new();
         let mut parent = &self.claim.root.handle;
         for (i, component) in ancestors.iter().enumerate() {
             let id = Pin::<Dir>::observe(parent, component)?;
-            let dir = if let Some(prior) = self.prior(&names[..=i]) {
+            let prefix = &names[..=i];
+            let issued = self.provisioned(prefix);
+            let dir = if let Some(pin) = issued {
+                let metadata = pin.compare(id)?;
+                if creating {
+                    require_mode(&metadata, 0o700)?;
+                }
+                Rc::clone(pin)
+            } else if let Some(prior) = self.prior(prefix) {
                 let pin = prior.dirs.get(i).ok_or(Reject::Replaced)?;
                 pin.compare(id)?;
+                if creating {
+                    return Err(Reject::Unbound);
+                }
                 Rc::clone(pin)
+            } else if creating {
+                return Err(Reject::Unbound);
             } else {
                 Rc::new(Pin::<Dir>::acquire(parent, component, id, || {})?)
             };
             dirs.push(dir);
             parent = &dirs.last().unwrap().handle;
         }
+        Ok(dirs)
+    }
+
+    fn parent<'a>(&'a self, dirs: &'a [Rc<Pin<Dir>>]) -> &'a Dir {
+        dirs.last()
+            .map_or(&self.claim.root.handle, |pin| &pin.handle)
+    }
+
+    fn recheck(&self, names: &[OsString]) -> Result<(), Reject> {
+        self.claim.check()?;
+        self.walk(names, true)?;
+        Ok(())
+    }
+
+    fn vacant(&self, parent: &Dir, names: &[OsString]) -> Result<(), Reject> {
+        let pin = self.provisioned(names);
+        let prior = self.prior(names);
+        let bound = pin.is_some() || prior.is_some();
+        let metadata = match parent.symlink_metadata(names.last().unwrap()) {
+            Err(e) if e.kind() == ErrorKind::NotFound => {
+                return if bound { Err(Reject::Missing) } else { Ok(()) };
+            }
+            result => result?,
+        };
+        let same =
+            if let Some(dir) = pin.or_else(|| prior.and_then(|b| b.dirs.get(names.len() - 1))) {
+                metadata.is_dir()
+                    && identity(&metadata) == dir.id
+                    && identity(&dir.handle.stat()?) == dir.id
+            } else if let Some(binding) = prior {
+                metadata.is_file()
+                    && identity(&metadata) == binding.leaf.id
+                    && identity(&binding.leaf.handle.stat()?) == binding.leaf.id
+            } else {
+                return Err(Reject::Occupied);
+            };
+        Err(if same {
+            Reject::Duplicate
+        } else {
+            Reject::Replaced
+        })
+    }
+
+    fn bind(&self, path: &Path, role: Role, before_open: impl FnOnce()) -> Result<Binding, Reject> {
+        self.claim.check()?;
+        let names = self.claim.relative(path, role, false)?;
+        let dirs = self.walk(&names, false)?;
+        let parent = self.parent(&dirs);
+        let name = names.last().unwrap();
         let id = Pin::<File>::observe(parent, name)?;
+        if self.provisioned(&names).is_some() {
+            return Err(Reject::Replaced);
+        }
         if let Some(prior) = self.prior(&names) {
             if prior.path.as_os_str() != path.as_os_str() {
                 return Err(Reject::Replaced);
@@ -450,9 +573,7 @@ impl Vault {
             return Err(Reject::Duplicate);
         }
         let leaf = Pin::<File>::acquire(parent, name, id, before_open)?;
-        if self.entries.iter().any(|e| e.binding.leaf.id == leaf.id) {
-            return Err(Reject::Duplicate);
-        }
+        self.unique(leaf.id)?;
         Ok(Binding {
             path: path.to_owned(),
             names,
@@ -460,6 +581,213 @@ impl Vault {
             leaf,
             role,
             mode: role.mode(),
+        })
+    }
+
+    fn unique(&self, id: Identity) -> Result<(), Reject> {
+        if self.entries.iter().any(|e| e.binding.leaf.id == id) {
+            return Err(Reject::Duplicate);
+        }
+        Ok(())
+    }
+
+    fn commit(&mut self, binding: Binding, program: Option<Program>) -> Grant {
+        let slot = self.entries.len();
+        self.entries.push(Entry { binding, program });
+        Grant {
+            owner: Rc::clone(&self.owner),
+            slot,
+        }
+    }
+
+    pub fn mkdir(&mut self, path: &Path, role: Role) -> Result<(), Reject> {
+        self.mkdir_inner(path, role, |_| {})
+    }
+
+    #[cfg(test)]
+    pub(super) fn mkdir_observed(
+        &mut self,
+        key: ControlKey,
+        path: &Path,
+        role: Role,
+        observe: impl FnMut(Phase),
+    ) -> Result<(), Reject> {
+        let _ = key;
+        self.mkdir_inner(path, role, observe)
+    }
+
+    fn mkdir_inner(
+        &mut self,
+        path: &Path,
+        role: Role,
+        mut observe: impl FnMut(Phase),
+    ) -> Result<(), Reject> {
+        self.attempt(|vault| {
+            vault.claim.check()?;
+            let names = vault.claim.relative(path, role, true)?;
+            let dirs = vault.walk(&names, true)?;
+            let parent = vault.parent(&dirs);
+            let name = names.last().unwrap();
+            vault.vacant(parent, &names)?;
+            observe(Phase::Vacant);
+            vault.recheck(&names)?;
+            parent.create_dir(name).map_err(collision)?;
+            let id = Pin::<Dir>::observe(parent, name)?;
+            let pin = Pin::<Dir>::acquire(parent, name, id, || {})?;
+            observe(Phase::Directory);
+            vault.recheck(&names)?;
+            pin.check(parent, name)?;
+            File::from(OwnedFd::from(pin.handle.try_clone()?))
+                .set_permissions(Permissions::from_mode(0o700))?;
+            vault.recheck(&names)?;
+            require_mode(&pin.check(parent, name)?, 0o700)?;
+            vault.directories.push((names, Rc::new(pin)));
+            Ok(())
+        })
+    }
+
+    pub fn create(
+        &mut self,
+        path: &Path,
+        role: Role,
+        bytes: &[u8],
+        writer: &mut Writer<'_>,
+        reader: &mut Reader<'_>,
+    ) -> Result<Grant, Reject> {
+        self.create_inner(path, role, bytes, (writer, reader), |_| {})
+    }
+
+    #[cfg(test)]
+    pub(super) fn create_observed(
+        &mut self,
+        key: ControlKey,
+        path: &Path,
+        role: Role,
+        bytes: &[u8],
+        streams: (&mut Writer<'_>, &mut Reader<'_>),
+        observe: impl FnMut(Phase),
+    ) -> Result<Grant, Reject> {
+        let _ = key;
+        self.create_inner(path, role, bytes, streams, observe)
+    }
+
+    // Never remove by spelling alone. An uncertain or failed cleanup leaves
+    // residue for verified claim teardown, without replacing the first error.
+    fn cleanup(
+        &self,
+        names: &[OsString],
+        parent: &Dir,
+        stage: &OsStr,
+        pin: &Pin<File>,
+        first: Reject,
+    ) -> Reject {
+        let removed = (|| -> Result<(), Reject> {
+            self.recheck(names)?;
+            pin.check(parent, stage)?;
+            parent.remove_file(stage)?;
+            Ok(())
+        })();
+        match removed {
+            Ok(()) => first,
+            Err(_cleanup_failed) => first,
+        }
+    }
+
+    fn create_inner(
+        &mut self,
+        path: &Path,
+        role: Role,
+        bytes: &[u8],
+        (writer, reader): (&mut Writer<'_>, &mut Reader<'_>),
+        mut observe: impl FnMut(Phase),
+    ) -> Result<Grant, Reject> {
+        self.attempt(|vault| {
+            vault.claim.check()?;
+            let names = vault.claim.relative(path, role, false)?;
+            let dirs = vault.walk(&names, true)?;
+            let parent = vault.parent(&dirs);
+            let name = names.last().unwrap();
+            vault.vacant(parent, &names)?;
+            let stage = OsStr::new(if name == ".u41-part" {
+                ".u41-part-2"
+            } else {
+                ".u41-part"
+            });
+            let mut stage_names = names.clone();
+            *stage_names.last_mut().unwrap() = stage.to_owned();
+            vault.vacant(parent, &stage_names)?;
+            observe(Phase::Vacant);
+            vault.recheck(&names)?;
+            vault.vacant(parent, &names)?;
+            let handle = new_stage(parent, stage).map_err(collision)?;
+            let metadata = handle.metadata()?;
+            let id = identity(&metadata);
+            let mut file = Pin { handle, id };
+            let acquired = (|| {
+                File::inspect(&metadata)?;
+                file.check(parent, stage)?;
+                vault.recheck(&names)?;
+                vault.vacant(parent, &names)?;
+                file.check(parent, stage)?;
+                file.handle.set_permissions(Permissions::from_mode(0o600))?;
+                observe(Phase::Staged);
+                vault.recheck(&names)?;
+                vault.vacant(parent, &names)?;
+                require_mode(&file.check(parent, stage)?, 0o600)?;
+                let result = writer.write(&mut file.handle, bytes);
+                observe(Phase::Written);
+                result.map_err(Reject::Stream)?;
+                vault.recheck(&names)?;
+                vault.vacant(parent, &names)?;
+                require_mode(&file.check(parent, stage)?, 0o600)?;
+                file.handle
+                    .set_permissions(Permissions::from_mode(role.mode()))?;
+                require_mode(&file.check(parent, stage)?, role.mode())?;
+                Pin::<File>::acquire(parent, stage, id, || {})
+            })();
+            let leaf =
+                acquired.map_err(|first| vault.cleanup(&names, parent, stage, &file, first))?;
+            drop(file);
+            observe(Phase::Sealed);
+            let mut binding = Binding {
+                path: path.with_file_name(stage),
+                names: stage_names,
+                dirs: dirs.clone(),
+                leaf,
+                role,
+                mode: role.mode(),
+            };
+            let published = (|| {
+                vault.recheck(&names)?;
+                vault.vacant(parent, &names)?;
+                binding.check(&vault.claim)?;
+                let actual = binding.transfer(
+                    &vault.claim,
+                    reader,
+                    bytes.len(),
+                    || {},
+                    || observe(Phase::Checked),
+                )?;
+                if actual != bytes {
+                    return Err(Reject::Content);
+                }
+                let program = program_for(role, &actual);
+                vault.recheck(&names)?;
+                binding.check(&vault.claim)?;
+                // Under serialized ownership only: rename itself can replace.
+                vault.vacant(parent, &names)?;
+                parent.rename(stage, parent, name)?;
+                Ok(program)
+            })();
+            let program = published
+                .map_err(|first| vault.cleanup(&names, parent, stage, &binding.leaf, first))?;
+            observe(Phase::Published);
+            binding.path = path.to_owned();
+            binding.names = names;
+            vault.recheck(&binding.names)?;
+            binding.check(&vault.claim)?;
+            vault.unique(binding.leaf.id)?;
+            Ok(vault.commit(binding, program))
         })
     }
 
@@ -488,16 +816,8 @@ impl Vault {
             if bytes != expected {
                 return Err(Reject::Content);
             }
-            let program = (role == Role::Program).then(|| Program {
-                length: bytes.len(),
-                digest: karpal_verify::hash::sha256_hex(&bytes),
-            });
-            let slot = vault.entries.len();
-            vault.entries.push(Entry { binding, program });
-            Ok(Grant {
-                owner: Rc::clone(&vault.owner),
-                slot,
-            })
+            let program = program_for(role, &bytes);
+            Ok(vault.commit(binding, program))
         })
     }
 
@@ -577,6 +897,8 @@ pub fn diagnostic(error: Reject, operand: &[u8], detail: &[u8]) -> Vec<u8> {
         Reject::Duplicate => "duplicate",
         Reject::Mode => "mode",
         Reject::Content => "content",
+        Reject::Unbound => "unbound",
+        Reject::Occupied => "occupied",
         Reject::Io(_) => "io",
         Reject::Stream(_) => "stream",
     };
