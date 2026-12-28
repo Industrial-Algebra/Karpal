@@ -2,9 +2,24 @@
 // SPDX-License-Identifier: Apache-2.0
 #![cfg(feature = "std")]
 #![deny(unused_must_use)]
+#![cfg_attr(all(unix, target_os = "linux"), feature(dirfd))]
+#![cfg_attr(all(unix, target_os = "linux"), feature(open_options_nofollow))]
+#![cfg_attr(all(unix, target_os = "linux"), feature(file_nonblocking))]
 
 #[path = "common/u41_effects.rs"]
 mod effects;
+
+#[cfg(all(unix, target_os = "linux"))]
+#[path = "common/fixture.rs"]
+mod fixture;
+
+#[cfg(all(unix, target_os = "linux"))]
+#[path = "common/u41_files.rs"]
+mod files;
+
+#[cfg(all(unix, target_os = "linux"))]
+#[path = "common/u41_files_controls.rs"]
+mod file_controls;
 
 use effects::Failure::{Io, Length};
 use effects::Fault::{AfterOutput, ReadError, WriteError};
@@ -271,6 +286,41 @@ fn rejects_malformed_and_foreign_plans() {
         &[(1, Some(WriteError), INJECTED)],
         INJECTED,
     );
+
+    let k = site(C, 1, Kind::Write);
+    for prefix in [b"U6P".as_slice(), b"U6", b"U", b""] {
+        reject(&bytes(&[prefix, &k.key, b"w1"]));
+    }
+
+    fn malformed_length(bad: &[u8]) {
+        reject(bad);
+        let forged = Site {
+            key: bad[4..bad.len() - 2].to_vec(),
+            kind: Kind::Write,
+        };
+        assert_eq!(forged.plan(ReadError, Every).err(), Some(Encoding));
+    }
+    let wire = bytes(&[b"U6P1", &k.key, b"w1"]);
+    for (offset, n) in [(16, 1), (25, 3), (36, 4), (48, 4)] {
+        for length in [u64::MAX - 3, u64::MAX - 32, (1_u64 << 32) + n, 0] {
+            let mut bad = wire.clone();
+            bad[offset..offset + 8].copy_from_slice(&u(length));
+            malformed_length(&bad);
+        }
+        for count in 0..8 {
+            malformed_length(&bytes(&[&wire[..offset + count], b"w1"]));
+        }
+    }
+    let mut lane = Lane::new(C, None).expect("maximum expected length");
+    let failure = Length {
+        expected: usize::MAX,
+        actual: 5,
+    };
+    assert_eq!(
+        lane.reader().read(&mut Cursor::new(P), usize::MAX),
+        Err(failure)
+    );
+    let _ = single(lane, Kind::Read, &[(1, None, Err(failure))], Err(failure));
 }
 
 #[test]
@@ -510,6 +560,28 @@ fn whole_reads_reject_short_long_and_abnormal_end() {
         assert!(source.queried);
         let _ = single(lane, Kind::Read, &[(1, None, result)], result);
     }
+
+    struct Interrupted(usize);
+    impl Read for Interrupted {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            if buf.is_empty() {
+                return Ok(0);
+            }
+            self.0 += 1;
+            buf[0] = match self.0 {
+                1 => P[0],
+                2 => return Err(io::ErrorKind::Interrupted.into()),
+                3..=6 => P[self.0 - 2],
+                _ => return Ok(0),
+            };
+            Ok(1)
+        }
+    }
+    let mut source = Interrupted(0);
+    let mut lane = Lane::new(C, None).expect("interrupted");
+    assert_eq!(lane.reader().read(&mut source, 5), Ok(P.to_vec()));
+    assert_eq!(source.0, 7);
+    let _ = single(lane, Kind::Read, &[(1, None, Ok(()))], Ok(()));
 }
 
 #[test]
@@ -593,6 +665,58 @@ fn short_writes_flush_errors_and_first_error_win() {
     broken_then(None, None, Ok(()));
     let every = healthy.sites[0].plan(AfterOutput, Every).expect("every");
     broken_then(Some(&every), Some(AfterOutput), INJECTED);
+
+    fn after_output_plan() -> Vec<u8> {
+        let mut lane = Lane::new(C, None).expect("healthy write");
+        let mut sink = Sink::default();
+        assert_eq!(lane.writer().write(&mut sink, P), Ok(()));
+        assert_eq!(sink.bytes, P);
+        let report = single(lane, Kind::Write, &[(1, None, Ok(()))], Ok(()));
+        report.sites[0].plan(AfterOutput, Every).expect("every")
+    }
+    let plan = after_output_plan();
+    for (wire, fault, first, outcome) in [
+        (None, None, Ok(()), BROKEN),
+        (Some(plan.as_slice()), Some(AfterOutput), INJECTED, INJECTED),
+    ] {
+        let mut lane = Lane::new(C, wire).expect("then natural failure");
+        let mut writer = lane.writer();
+        let mut sink = Sink::default();
+        assert_eq!(writer.write(&mut sink, P), first);
+        assert_eq!(sink.bytes, P);
+        sink.broken = true;
+        assert_eq!(writer.write(&mut sink, P), BROKEN);
+        assert_eq!(sink.bytes, bytes(&[P, P]));
+        let _ = single(
+            lane,
+            Kind::Write,
+            &[(1, fault, first), (2, None, BROKEN)],
+            outcome,
+        );
+    }
+
+    struct NaturalOther(Vec<u8>);
+    impl Write for NaturalOther {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.0.write(buf)
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Err(Other.into())
+        }
+    }
+    let plan = after_output_plan();
+    for wire in [None, Some(plan.as_slice())] {
+        let mut lane = Lane::new(C, wire).expect("natural Other");
+        let mut sink = NaturalOther(Vec::new());
+        assert_eq!(lane.writer().write(&mut sink, P), Err(Io(Other)));
+        assert_eq!(sink.0, P);
+        let _ = single(
+            lane,
+            Kind::Write,
+            &[(1, None, Err(Io(Other)))],
+            Err(Io(Other)),
+        );
+    }
 }
 
 #[test]

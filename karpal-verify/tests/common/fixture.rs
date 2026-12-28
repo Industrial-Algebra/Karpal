@@ -520,3 +520,33 @@ pub fn verify_preexisting_sentinel_survives(test_name: &str, label: &str, legacy
         );
     }
 }
+
+// Appended as a block of its own so that every earlier line of this file keeps
+// its number: the Stage A5 discipline inventory in tests/fixture_discipline.rs
+// records exempted raw sites by line, and the fields this reads stay private
+// to this module.
+#[cfg(all(feature = "std", unix, target_os = "linux"))]
+impl OwnedFixtureDir {
+    #[cfg(all(feature = "std", unix, target_os = "linux"))]
+    pub(crate) fn matches_open_claim(&self, root: &fs::Metadata, marker: &fs::Metadata) -> bool {
+        self.handle_policy_enabled
+            && handle_identity_supported()
+            && handle_identity(&self.root_handle) == Some(self.root_identity)
+            && handle_identity(&self.marker_handle) == Some(self.marker_identity)
+            && handle_link_target(&self.root_handle)
+                .as_deref()
+                .map(Path::as_os_str)
+                == Some(self.canonical_root.as_os_str())
+            && handle_link_target(&self.marker_handle)
+                .as_deref()
+                .map(Path::as_os_str)
+                == Some(self.canonical_marker.as_os_str())
+            && root.is_dir()
+            && root.dev() == self.root_identity.dev
+            && root.ino() == self.root_identity.ino
+            && marker.is_file()
+            && marker.nlink() == 1
+            && marker.dev() == self.marker_identity.dev
+            && marker.ino() == self.marker_identity.ino
+    }
+}
