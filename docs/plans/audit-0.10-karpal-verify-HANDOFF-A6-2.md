@@ -70,7 +70,7 @@ Branch `verify-u41` pushed to both mirrors (GitHub and Forgejo via dual-push `or
 | Orchestrator r3 verification (gates, 192-case replay, `own.py`) | `trees/u41-a62b2-r3/orchestrator/REPORT.md`, `replay-summary.json`, `all-192-results.json`, `own.py.out` |
 | Orchestrator r3 finding reproduction (18/18 match) | `trees/u41-a62b2-r3/orchestrator/r3-findings-replay.json` and `r3-findings-logs/` |
 | Fix-round-2 implementer evidence (lean copy, 222 MB, build dirs removed) | `trees/u41-a62b2-r3/implementer-logs/` (`INDEX.md`, `check.py`, `replay/` 65 final cases) |
-| Fix-round-2 brief and S/T r2→r3 diffs | `trees/u41-a62b2-r3/orchestrator/fix2-brief.md` (or `../u41-a62b2-r2/orchestrator/fix2-brief.md` for fix2 brief; r3 orchestrator dir has `S.r2-r3.diff`, `T.r2-r3.diff`) |
+| Fix-round-2 brief and S/T r2→r3 diffs | Brief: `trees/u41-a62b2-r2/orchestrator/fix2-brief.md`; diffs: `trees/u41-a62b2-r3/orchestrator/S.r2-r3.diff` and `T.r2-r3.diff` |
 | Prior round (r2) frozen tree and review | `trees/u41-a62b2-r2/tree`, `trees/u41-a62b2-r2/evidence/REVIEW.md` |
 | Fix-round-1 orchestrator report (r2) | `trees/u41-a62b2-r2/orchestrator/REPORT.md` |
 | Fresh r3 gate logs in worktree | `<worktree>/target/gates/u41-a62b2-r3/` (and `-proj`, `-orchestrator.out`, `-projection.out`) |
@@ -240,9 +240,12 @@ Options for the operator:
   - Moments are fire-and-forget: dispatch, end turn, act on completion message, never poll. If a
     moment errors from a filter, check `evidence/REVIEW.md` on disk first; if incomplete, start a
     **fresh** synthesis moment over saved `row.json`/logs (do not resume a filter-flagged session).
-- **Carried standing P3s outside A6.2b2 (do not patch):** directory link-count probe filesystem
-  dependence; evidence-index `Some`/`Err` typo (earlier A6.2b item — confirm status log); constructor
-  count literal masking note was addressed for open inventory per B1 rules.
+- **Carried standing advisories outside A6.2b2 (do not patch):** directory link-count probe requires a
+  filesystem reporting the transition (ext4 yes, btrfs no); A6.2b evidence-index `Some(Unbound)` vs
+  `Err(Unbound)` text typo in old fix-round logs (assertions fail correctly, A6.2b status log item 1);
+  A6.2b's constructor-count literal note was handled for the B2b2 `OpenOptions::new()` inventory via
+  the `strip(..., true)` literal-mask check and passing `literal` decoy. P3 #8 from r3 (`long-no-reads`)
+  is carried only while A6.2b2 remains unaccepted.
 
 ## 10. Open operator questions already on the books (untouched by this handoff)
 
